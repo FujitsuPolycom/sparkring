@@ -1,5 +1,7 @@
 # SparkRing
 
+*If you're not looking for vllm/sglang/other specific ring support, I highly recommend [Hyperflare](https://github.com/NVIDIA/hyperflare-inference)*
+
 SparkRing's profiles run three models created by Local Inference Lab, Inc. and
 licensed under the Local Inference Lab License, Version 1.0:
 [GLM-5.3-Flash-NVFP4-MXFP8-CSF-QAD](https://huggingface.co/local-inference-lab/GLM-5.3-Flash-NVFP4-MXFP8-CSF-QAD)
