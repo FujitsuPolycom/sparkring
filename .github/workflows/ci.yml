@@ -32,11 +32,46 @@ jobs:
       - name: Lint maintained Python trees
         run: ruff check --select E,F,W --ignore E501 spark_transport runtime scripts performance integrations
 
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check active shell scripts with bash -n and shellcheck
+        run: |
+          # Scope shellcheck -S warning to top-level active entry points so CI stays green while
+          # historical performance/records and jovian-r33 build scripts remain untouched. Run bash -n
+          # syntax checks across active entry points, launcher scripts, and transport tools.
+          entry_scripts=(
+            install.sh
+            bootstrap.sh
+          )
+          syntax_scripts=(
+            "${entry_scripts[@]}"
+            scripts/nccl_ib_gid_policy.sh
+            scripts/deepseek_v41_cycle_serve.sh
+            scripts/deepseek_v4_cycle_serve.sh
+            scripts/deepseek_v4_pair_serve.sh
+            scripts/qwen38_dgx2_serve.sh
+            scripts/qwen38_dgx4_serve.sh
+            scripts/qwen38_pair_serve.sh
+            scripts/qwen38_ring4_serve.sh
+            spark_transport/libsircl/tools/emulation_suite.sh
+            spark_transport/libsircl/tools/nccl_tests_pair.sh
+            spark_transport/nccl/probe_dcp4_entrypoint.sh
+            spark_transport/nccl/probe_entrypoint.sh
+          )
+          for script in "${syntax_scripts[@]}"; do
+            bash -n "$script"
+          done
+          shellcheck -S warning "${entry_scripts[@]}"
+
   tests:
     name: tests
     runs-on: ubuntu-latest
-    # The suite took 26 to 39 minutes in October 2026 runs; 60 leaves room without hiding a hang.
-    timeout-minutes: 60
+    # Runs parallelized across all runner cores with pytest-xdist (-n auto --dist loadfile).
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -52,6 +87,7 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --disable-pip-version-check -r requirements-dev.txt
+          python -m pip install --disable-pip-version-check pytest-xdist==3.6.1
           python -m pip install --disable-pip-version-check \
             --index-url https://download.pytorch.org/whl/cpu \
             "torch==${TORCH_VERSION}"
@@ -63,19 +99,56 @@ jobs:
       - name: Check image composition contracts
         run: |
           python runtime/images/composition.py runtime/images/sparkring-r35
-          python -m pytest runtime/images -q
-      - name: Test maintained Python trees
+          python -m pytest -n auto --dist loadfile runtime/images -q -rs
+      - name: Test isolated-import Python suites
         run: |
-          # The glm53full_speedups and glm_dsa_indexer_split tests import the GLM-5.3 image's vLLM and B12X
-          # sources while they are collected, from the directory SPARKRING_GLM53_IMAGE_SOURCES names (their
-          # READMEs). The runner has no image, so without that variable they are left out, with a notice;
-          # the glm_dcp_decode_comm tests skip the checks that need the image themselves.
+          # runtime/glm53-flash-e10536a/test_contract.py shares a module basename with
+          # runtime/glm53-spark-mtp3-mesh/performance/reasoning/test_contract.py.
+          python -m pytest runtime/glm53-flash-e10536a -q -rs
+          # Vendored SparkCache deploy/contract tests expect integrations/sparkcache/4a17f1f5198e on PYTHONPATH.
+          # The two omitted files require unvendored upstream sparkcache repository files
+          # (RELEASING.md/.github/workflows/ci.yml and sparkcache.test_qwen38_installer_topology).
+          PYTHONPATH=integrations/sparkcache/4a17f1f5198e python -m pytest -n auto --dist loadfile \
+            integrations/sparkcache/4a17f1f5198e/deploy \
+            --ignore=integrations/sparkcache/4a17f1f5198e/deploy/deployment_contract/test_release_hardening.py \
+            -q -rs
+      - name: Test auto-discovered Python suites
+        run: |
+          # Auto-discover all Python tests from the repository root so newly added test_*.py files
+          # are never silently skipped (enforced by scripts/test_ci_checks.py).
+          #
+          # Excluded here because another step or dedicated CI job owns them (zero duplicate runs):
+          #   - runtime/images, runtime/glm53-flash-e10536a, integrations/sparkcache/4a17f1f5198e (steps above)
+          #   - spark_transport/sircl (sircl job: isolated /sys/class/infiniband mount namespace)
+          #   - integrations/lil (lil-bridge job: built pinned Go CLI)
+          #   - scripts/compose_builder (compose-builder job: Node 22 + SPARKRING_REQUIRE_NODE=1)
+          #   - runtime/common/test_compose*.py, runtime/common/test_toolchain_profiles.py,
+          #     scripts/test_sparkring_compose.py (compose-profiles job: Docker Compose + SPARKRING_REQUIRE_COMPOSE=1)
+          #
+          # Excluded because they require external container/GPU/image sources unavailable on CPU runners:
+          #   - runtime/deepseek-v41-gb10/tools/test_engram_packed.py (imports container-only vllm.models.deepseek_v4_1)
+          #   - runtime/releases/shared-2026.09.0-rc.1/qualification (frozen b12x/GPU qualification fixtures)
+          #   - integrations/vllm/glm53full_speedups/tests and integrations/vllm/glm_dsa_indexer_split/tests
+          #     (require SPARKRING_GLM53_IMAGE_SOURCES pointing to the target image's vllm/ and b12x/ Python sources)
           image_tests=()
           if [ -z "${SPARKRING_GLM53_IMAGE_SOURCES:-}" ]; then
             echo "::notice title=GLM-5.3 plugin tests skipped::integrations/vllm/glm53full_speedups/tests and integrations/vllm/glm_dsa_indexer_split/tests need SPARKRING_GLM53_IMAGE_SOURCES, a directory of the target image's vllm/ and b12x/ Python sources"
             image_tests=(--ignore=integrations/vllm/glm53full_speedups/tests --ignore=integrations/vllm/glm_dsa_indexer_split/tests)
           fi
-          python -m pytest spark_transport --ignore=spark_transport/sircl runtime/exl3-r7 runtime/glm53-flash runtime/glm53-flash-jj-r8-gb10 runtime/glm53-spark-mtp3-mesh runtime/deepseek0731-gb10 runtime/qwen38 runtime/sparkring runtime/profiles runtime/transport_profiles runtime/test_public_overlay.py performance/harnesses scripts integrations/lil integrations/vllm integrations/b12x runtime/common runtime/host runtime/deepseek-v41-gb10/tools/test_packed_output_policy.py runtime/deepseek-v41-gb10/tools/test_prewarm5.py "${image_tests[@]}" -q -rs
+          python -m pytest . -n auto --dist loadfile \
+            --ignore=runtime/images \
+            --ignore=runtime/glm53-flash-e10536a \
+            --ignore=integrations/sparkcache/4a17f1f5198e \
+            --ignore=spark_transport/sircl \
+            --ignore=integrations/lil \
+            --ignore=scripts/compose_builder \
+            --ignore=runtime/common/test_compose.py \
+            --ignore=runtime/common/test_compose_envelope.py \
+            --ignore=runtime/common/test_toolchain_profiles.py \
+            --ignore=scripts/test_sparkring_compose.py \
+            --ignore=runtime/deepseek-v41-gb10/tools/test_engram_packed.py \
+            --ignore=runtime/releases/shared-2026.09.0-rc.1/qualification \
+            "${image_tests[@]}" -q -rs
 
   sircl:
     name: SIRCL ring sessions
