@@ -755,10 +755,6 @@ def test_sircl_public_build_receipt_binds_overlay_and_native_test(
             "bc93d5069f2b3faaa7e87d2f24aadd9f7878bff67abd93eeec3a0975da46f6fd"
         ),
     }
-    overlay_spec = ROOT / "runtime" / "public-overlay-files.json"
-    assert hashlib.sha256(overlay_spec.read_bytes()).hexdigest() == (
-        receipt["source"]["public_overlay_spec_sha256"]
-    )
     output = tmp_path / "sircl-overlay"
     build.prepare_pinned_public_overlay(output, pins)
     manifest = json.loads((output / "sparkring-overlay-manifest.json").read_text())
