@@ -4,7 +4,7 @@ Status: **qualified for the bounded collective checks below**. No model was
 loaded. This record does not qualify throughput, model serving, SparkCache
 restore, long-running stability or a profile default.
 
-The [sanitized rank receipts](rocenante-prepared-35cf12b2-20260918.json) bind image
+The `sanitized rank receipts` (archived in `sparkring-pre-diet-20261129.bundle`) bind image
 configuration ID `sha256:35cf12b2d644661a9e1443d8afc388742e9d516305e5014f21be1c20f7e50340`,
 the prepared transport manifest and the archived
 executed probe source (`transport-probe-be8d5f7d.tar.gz`, `probe.py` in the archive).

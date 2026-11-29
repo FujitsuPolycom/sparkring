@@ -2,7 +2,7 @@
 
 Status: **research-only**. This record describes one four-rank serving run,
 not a comparison against another model, speculation method, or transport.
-The [sanitized numeric record](spark-mtp3-mesh-20260905.json) preserves the
+The `sanitized numeric record` (archived in `sparkring-pre-diet-20261129.bundle`) preserves the
 source values needed to reproduce the tables.
 
 ## Conditions
@@ -60,7 +60,7 @@ confidence interval can be calculated from one sample per cell.
 
 ## Result
 
-![Native-MTP3 hybrid mesh prefill and concurrency results](assets/mtp3-mesh-throughput.png)
+`Native-MTP3 hybrid mesh prefill and concurrency results` (archived in `sparkring-pre-diet-20261129.bundle`)
 
 The screenshot's MTP-normalized rates are derived token/acceptance ratios,
 not directly measured GPU forward-pass counts. Numeric tables follow.

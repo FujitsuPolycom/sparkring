@@ -24,7 +24,7 @@ streaming completion endpoint. Each variant ran three requests at each length,
 at concurrency one and temperature zero, with one output token. The engine
 reported zero cached tokens for every timed request. Rates divide the server's
 prompt token count by client time to the first nonempty text delta.
-See the [raw observations](row-owned-indexer-ring-20261119.jsonl) for the
+See the `raw observations` (archived in `sparkring-pre-diet-20261129.bundle`) for the
 sample times, token counts, and plugin digests.
 
 A PyTorch trace on each rank captured one late 8,192-token chunk during a

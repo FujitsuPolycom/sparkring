@@ -37,14 +37,14 @@ used 20 fixed prompts, including four roughly 12–15K prompts, first-token top-
 log probabilities, and 48-token greedy continuations. The truncated token sets
 do not define full-vocabulary probability distributions.
 
-Raw observations: [replay-off prefill](sglang-decoder-replay-20260911/prefill-sgl-replay0.json),
-[replay-on prefill](sglang-decoder-replay-20260911/prefill-sgl-replay1.json),
-[replay-off decode](sglang-decoder-replay-20260911/decode-sgl-replay0.json),
-[replay-on decode](sglang-decoder-replay-20260911/decode-sgl-replay1.json),
-[off quality](sglang-decoder-replay-20260911/sgl-replay0.json),
-[on quality](sglang-decoder-replay-20260911/sgl-replay1.json),
-[off needle](sglang-decoder-replay-20260911/needle-sgl-replay0.json), and
-[on needle](sglang-decoder-replay-20260911/needle-sgl-replay1.json).
+Raw observations: `replay-off prefill` (archived in `sparkring-pre-diet-20261129.bundle`),
+`replay-on prefill` (archived in `sparkring-pre-diet-20261129.bundle`),
+`replay-off decode` (archived in `sparkring-pre-diet-20261129.bundle`),
+`replay-on decode` (archived in `sparkring-pre-diet-20261129.bundle`),
+`off quality` (archived in `sparkring-pre-diet-20261129.bundle`),
+`on quality` (archived in `sparkring-pre-diet-20261129.bundle`),
+`off needle` (archived in `sparkring-pre-diet-20261129.bundle`), and
+`on needle` (archived in `sparkring-pre-diet-20261129.bundle`).
 Endpoint addresses are sanitized; numerical observations are retained.
 
 ## Result

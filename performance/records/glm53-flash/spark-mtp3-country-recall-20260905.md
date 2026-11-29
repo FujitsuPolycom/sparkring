@@ -23,7 +23,7 @@ temperature 1.0, seed base 1000, concurrency eight, and an output limit of
 
 ## Measurement
 
-The [numeric record](spark-mtp3-country-recall-20260905.json) retains all
+The `numeric record` (archived in `sparkring-pre-diet-20261129.bundle`) retains all
 30 per-request token counts, durations, scores, and completion flags without
 publishing response text or site addresses. Its original benchmark JSON has
 SHA-256 `3812663acfb7dba1e2cf0ef675f6be180732796fc169556823f326e9bed6a63c`.
@@ -51,7 +51,7 @@ sustained aggregate decode metric in the [throughput matrix](spark-mtp3-mesh-202
 | Request-time-weighted generation rate | 23.8 tok/s |
 | Mean per-request generation rate | 23.6 tok/s |
 
-![Country-recall benchmark at concurrency eight](assets/mtp3-mesh-country-recall.png)
+`Country-recall benchmark at concurrency eight` (archived in `sparkring-pre-diet-20261129.bundle`)
 
 The screenshot preserves the harness's original labels. The definition above
 clarifies the scope of its aggregate-generation row.

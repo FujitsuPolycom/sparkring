@@ -26,7 +26,7 @@ source, and warm-up policy were not retained, so the observation remains
 research-only.
 
 The machine-readable observation is
-[`performance/receipts/glm53-flash/sparkcache-dflash2-bf16-tp4-20g-20260829/observation.json`](../../receipts/glm53-flash/sparkcache-dflash2-bf16-tp4-20g-20260829/observation.json).
+``performance/receipts/glm53-flash/sparkcache-dflash2-bf16-tp4-20g-20260829/observation.json`` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Result
 

@@ -7,14 +7,14 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 ## Conditions
 
 - **Profile and image:** `qwen38-flash-next-qad-tp4` on installer image `dev-20261001-kraken-cuda1342-nccl2323-status034`, selected by [`release.json`](../../../runtime/releases/dev-20261001-kraken-cuda1342-nccl2323-status034/release.json); API port 8015.
-- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 570.1 s ([installer phases](dev-20261001-kraken-qwen38-flash-next-qad-tp4-qad-step5500-mxfp8-attention-20261002/install-phases.txt)).
+- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 570.1 s (`installer phases` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Derived checkpoint:** this installation wrote it. Node 0 already held
   step 4000's two donor files, so nothing was downloaded; every Spark
   hard-linked 48 files from step 5500, Node 0 derived the 6 others (5.6 GiB)
   in 39.5 s, and Nodes 1 and 3 received them from Node 0 and Node 2 from
   Node 1 over the fabric in 7.7 to 9.2 s, every file matching the
   [manifest](../../../profiles/checkpoints/sparkring-derived--Qwen3.8-Flash-Next-NVFP4-QAD5500-MXFP8-Attention/648b194a96e5f130ab62702113242d8e1ddd6e76.json)
-  ([installer phases](dev-20261001-kraken-qwen38-flash-next-qad-tp4-qad-step5500-mxfp8-attention-20261002/install-phases.txt)).
+  (`installer phases` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Paired control:** right after this run, the same ring, image, source
   commit and harness settings installed and measured stock step 5500
   (`qad-step5500-ple1000`) ([record](dev-20261001-kraken-qwen38-flash-next-qad-tp4-20261002.md)).
@@ -30,9 +30,9 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 
 ## Result
 
-**Correctness.** 7 of 7 functional checks passed ([output](dev-20261001-kraken-qwen38-flash-next-qad-tp4-qad-step5500-mxfp8-attention-20261002/functional.txt)). The screen returned 256 responses in 82.9 s: 0 degenerate, 0 failed and 2 wrong, to questions `a7` ([summary](dev-20261001-kraken-qwen38-flash-next-qad-tp4-qad-step5500-mxfp8-attention-20261002/stress.json)).
+**Correctness.** 7 of 7 functional checks passed (`output` (archived in `sparkring-pre-diet-20261129.bundle`)). The screen returned 256 responses in 82.9 s: 0 degenerate, 0 failed and 2 wrong, to questions `a7` (`summary` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
-**Throughput** (matrices: [run 1](dev-20261001-kraken-qwen38-flash-next-qad-tp4-qad-step5500-mxfp8-attention-20261002/tp4-matrix-run1.json), [run 2](dev-20261001-kraken-qwen38-flash-next-qad-tp4-qad-step5500-mxfp8-attention-20261002/tp4-matrix-run2.json)):
+**Throughput** (matrices: `run 1` (archived in `sparkring-pre-diet-20261129.bundle`), `run 2` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Decode 1 / 8 / 16 streams (tok/s) | Steps/s | Tokens/step | Prefill 8K / 64K / 128K (tok/s) |
 |---|---|---|---|

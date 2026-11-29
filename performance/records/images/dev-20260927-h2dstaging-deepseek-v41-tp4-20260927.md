@@ -38,22 +38,22 @@ Spark's 121.7 GiB.
   deployment on the same four Sparks: image, network, NCCL and container
   limits from the installer's Compose files, the checkpoint copy already on
   each Spark and the arguments in
-  [`variants/`](dev-20260927-h2dstaging-deepseek-v41-tp4-20260927/variants/),
+  ``variants/`` (archived in `sparkring-pre-diet-20261129.bundle`),
   one group of settings added per variant.
-  [`ds-probe.sh`](dev-20260927-h2dstaging-deepseek-v41-tp4-20260927/programs/ds-probe.sh)
-  ran [`prefill_probe.py`](dev-20260927-h2dstaging-deepseek-v41-tp4-20260927/programs/prefill_probe.py)
+  ``ds-probe.sh`` (archived in `sparkring-pre-diet-20261129.bundle`)
+  ran ``prefill_probe.py`` (archived in `sparkring-pre-diet-20261129.bundle`)
   (one cold prompt of about 8K, 16K, 32K, 64K and 128K tokens, one output
   token, then 16K and 64K again),
-  [`decode_probe.py`](dev-20260927-h2dstaging-deepseek-v41-tp4-20260927/programs/decode_probe.py)
+  ``decode_probe.py`` (archived in `sparkring-pre-diet-20261129.bundle`)
   (512-token greedy decode by prompt type, two runs) and
-  [`ngram_probe.py`](dev-20260927-h2dstaging-deepseek-v41-tp4-20260927/programs/ngram_probe.py)
+  ``ngram_probe.py`` (archived in `sparkring-pre-diet-20261129.bundle`)
   (16K prompts of new and repeated random text).
 - **Matrices:** [llm-inference-bench](https://github.com/local-inference-lab/llm-inference-bench)
   `llm_decode_bench.py` 0.6.2 at temperature 1.0 with exact token targeting,
   20 s per cell after a 5 s warm-up, up to 2,048 output tokens. Prefill is one
   cold prompt's length divided by its time to first token. Decode cells give
   aggregate output tokens/s, then verification steps/s × tokens per step.
-- **Correctness:** [`stress.py`](dev-20260927-h2dstaging-deepseek-v41-tp4-20260927/programs/stress.py)
+- **Correctness:** ``stress.py`` (archived in `sparkring-pre-diet-20261129.bundle`)
   sends rounds of 32 requests (24 short questions with known answers, 8
   questions about a code hidden in about 6K tokens) through 16 threads and
   counts degenerate (one word repeated 8 or more times), wrong and failed
@@ -150,7 +150,7 @@ nothing:
 | Rank 0 start step | 1.0 s | 3.7 s, including the memory release |
 | Rank 0 weight loading (74.6 GiB per rank) | 30.5 s | 37.4 s, all read from disk |
 | Rank 0 API readiness | 741.4 s | 652.7 s |
-| [`functional.py`](dev-20260927-h2dstaging-deepseek-v41-tp4-20260927/programs/functional.py) | 7 of 7 | 7 of 7 |
+| ``functional.py`` (archived in `sparkring-pre-diet-20261129.bundle`) | 7 of 7 | 7 of 7 |
 
 The functional checks are counting, arithmetic, code, an automatic and a forced
 tool call, an image, and thinking on.
@@ -263,11 +263,11 @@ at 8K / 64K / 128K.
 On the first variant (Engram overlap on), 256 requests (8 rounds of
 `stress.py`) returned no degenerate, wrong or failed response, and a repeated
 20K-token prompt reused 19,712 cached tokens: time to first token fell from
-9.26 s to 0.26 s ([`prefix_check.py`](dev-20260927-h2dstaging-deepseek-v41-tp4-20260927/programs/prefix_check.py)).
+9.26 s to 0.26 s (``prefix_check.py`` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
 ## Files
 
-The [measurement directory](dev-20260927-h2dstaging-deepseek-v41-tp4-20260927/)
+The `measurement directory` (archived in `sparkring-pre-diet-20261129.bundle`)
 holds the variants, the probe output of the settings search
 (`tp4-probes.txt`, rank addresses replaced by `r0`-`r3`), the installed
 deployment's probe output (`tp4-probes-installed.txt`), both candidate

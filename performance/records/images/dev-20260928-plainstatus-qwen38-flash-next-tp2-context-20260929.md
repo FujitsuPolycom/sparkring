@@ -40,9 +40,9 @@ brackets. Prefill (tok/s) per context length.
 Coding peak: 73.0 tok/s mean over 5 of 5 runs (70.1–75.8).
 Tool calling was not measured for this profile.
 
-Files: [matrices](dev-20260928-plainstatus-qwen38-flash-next-tp2-context-20260929/run1-matrix.json) (runs [1](dev-20260928-plainstatus-qwen38-flash-next-tp2-context-20260929/run1-matrix.json), [2](dev-20260928-plainstatus-qwen38-flash-next-tp2-context-20260929/run2-matrix.json), [3](dev-20260928-plainstatus-qwen38-flash-next-tp2-context-20260929/run3-matrix.json)), [coding peak](dev-20260928-plainstatus-qwen38-flash-next-tp2-context-20260929/coding-peak.json).
+Files: `matrices` (archived in `sparkring-pre-diet-20261129.bundle`) (runs `1` (archived in `sparkring-pre-diet-20261129.bundle`), `2` (archived in `sparkring-pre-diet-20261129.bundle`), `3` (archived in `sparkring-pre-diet-20261129.bundle`)), `coding peak` (archived in `sparkring-pre-diet-20261129.bundle`).
 
-![Decode and prefill by context](dev-20260928-plainstatus-qwen38-flash-next-tp2-context-20260929/matrix.png)
+`Decode and prefill by context` (archived in `sparkring-pre-diet-20261129.bundle`)
 
 ## Conclusion
 

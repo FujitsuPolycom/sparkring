@@ -98,7 +98,7 @@ image/configuration. The running test stack has not been replaced.
 
 ## Reproduction artifacts
 
-[Raw evidence](issue224-dgx4-evidence.json) contains probe and stress observations
+`Raw evidence` (archived in `sparkring-pre-diet-20261129.bundle`) contains probe and stress observations
 and artifact hashes. The [GPU harnesses](../../harnesses/indexer_barrier/README.md)
 and the image builder's
 [checked transform](../../../runtime/glm53-flash-jj-r8-gb10/patch_indexer_barrier.py)

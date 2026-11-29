@@ -8,7 +8,7 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 
 - **Profile and image:** `glm53-flash-nvfp4-spark-tp2` on installer image `dev-20260928-plainstatus-cuda1342-nccl2323-status033`, selected by [`release.json`](../../../runtime/releases/dev-20260928-plainstatus-cuda1342-nccl2323-status033/release.json); API port 8000.
 - **Serving settings:** the profile's [`config.json`](../../../profiles/glm53-flash-nvfp4-spark-tp2/config.json) (SHA-256 `c280885d4ad25bdf4b2df32fb03f85a02615fdae8f3a0a3c37de81b47b349432`): a 1,048,576-token context window, 10 GiB of KV cache per Spark (`--kv-cache-memory-bytes 10737418240`) in 2,048-token pages, 8 requests at once, and up to 8 images and 1 video per request. The [GLM memory record](../glm53-flash/installer-memory-20260929.md) measures these settings under image, video and text load.
-- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 181.1 s ([installer phases](dev-20260928-plainstatus-glm53-flash-tp2-20260929/install-phases.txt)).
+- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 181.1 s (`installer phases` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Cluster:** one directly cabled Spark pair (`direct-pair-2`).
 - **Client:** a separate machine on Node A's network sent every request.
 - **Harness:** [`accept_profile.py`](../../../performance/harnesses/acceptance/accept_profile.py) as of main commit `59b253fd`.
@@ -24,9 +24,9 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 
 **KV capacity.** The engine reported `GPU KV cache size: 1,530,566 tokens, Maximum concurrency for 1,048,576 tokens per request: 1.46x`.
 
-**Correctness.** 7 of 7 functional checks passed ([output](dev-20260928-plainstatus-glm53-flash-tp2-20260929/functional.txt)). The screen returned 256 responses in 185.5 s: 0 degenerate, 0 failed and 1 wrong ([summary](dev-20260928-plainstatus-glm53-flash-tp2-20260929/stress.json)). The wrong response answered question `a4` (x + 2x + 3x = 48) with 6 in round 1; the other seven answers to that question were 8.
+**Correctness.** 7 of 7 functional checks passed (`output` (archived in `sparkring-pre-diet-20261129.bundle`)). The screen returned 256 responses in 185.5 s: 0 degenerate, 0 failed and 1 wrong (`summary` (archived in `sparkring-pre-diet-20261129.bundle`)). The wrong response answered question `a4` (x + 2x + 3x = 48) with 6 in round 1; the other seven answers to that question were 8.
 
-**Throughput** ([matrix](dev-20260928-plainstatus-glm53-flash-tp2-20260929/tp2-matrix.json)):
+**Throughput** (`matrix` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Decode 1 / 8 / 16 streams (tok/s) | Steps/s | Tokens/step | Prefill 8K / 64K / 128K (tok/s) |
 |---|---|---|---|

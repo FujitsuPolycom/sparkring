@@ -97,8 +97,11 @@ kept separate from transport or model claims:
 
 ## Status and retention
 
-Evidence applies only to the conditions written in its record. Preserve raw
-machine-readable records when changing summaries so reviewers can verify the
-aggregation.
+Evidence applies only to the conditions written in its record. Human-readable
+Markdown summary records and active measurement harnesses remain tracked in
+this tree; bulky raw historical run dumps (multi-MB JSON/JSONL traces, raw log
+captures, unreferenced PNGs, and raw receipt batches) were retired during the
+post-Flare repository diet and remain archived in full in the pre-diet Git
+bundle (`sparkring-pre-diet-20261129.bundle`).
 
 [Profile validation: performance, accuracy, and restart checks](../docs/PROFILE_VALIDATION.md).

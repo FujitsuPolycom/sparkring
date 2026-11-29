@@ -293,6 +293,6 @@ attempt ID. Restore another stack from its retained launch specification.
 ## Results and receipts
 
 See the [full benchmark result](../../performance/records/qwen38-27b/normalized-tp2-1m-probmtp-temp1-20260823.md) and
-[sanitized command receipts](../../performance/receipts/qwen38-27b/temp1/20260823-tp2).
+[sanitized command receipts archive](../../performance/receipts/README.md).
 
 [Profile validation: performance, accuracy, and restart checks](../../docs/operations/profile-validation.md).

@@ -40,9 +40,9 @@ FFmpeg decoded the blue frame to mean RGB [0, 0, 253]; the runtime's own
 Glm5NextVideoBackend decoded two selected frames to mean RGB [0, 0, 255]. Those
 decoder observations were captured separately from model inference.
 
-Raw records: [installation/cache/video](tp2-public-image-install-20260906.json),
-[eight chat responses](tp2-public-image-text-20260906.json), and
-[still-image response](tp2-public-image-image-20260906.json).
+Raw records: `installation/cache/video` (archived in `sparkring-pre-diet-20261129.bundle`),
+`eight chat responses` (archived in `sparkring-pre-diet-20261129.bundle`), and
+`still-image response` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Result
 

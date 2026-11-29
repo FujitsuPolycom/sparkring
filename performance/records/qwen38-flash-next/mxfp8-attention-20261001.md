@@ -21,7 +21,7 @@ output quality?
 ## Conditions
 
 - **Derived checkpoint.**
-  [transplant_mxfp8_attention.py](mxfp8-attention-20261001/transplant_mxfp8_attention.py)
+  `transplant_mxfp8_attention.py` (archived in `sparkring-pre-diet-20261129.bundle`)
   (SHA-256 `802769f24515dd89ef2b3682a54f8c7adcfd92abd2926fd80fc6e5f6e5f39055`)
   reads the step-5500 directory and the step-4000 donor and writes only a new
   output directory. For each projection it quantizes the step-5500 BF16
@@ -37,7 +37,7 @@ output quality?
     tensors (SHA-256 `94994a8d5484…`, equal to the hash Hugging Face serves).
     The index and `config.json` hashes equal the `qad-step-4000` pins of the
     profile's [config.json](../../../profiles/qwen38-flash-next-tp2/config.json)
-    ([donor-files.sha256](mxfp8-attention-20261001/donor-files.sha256)).
+    (`donor-files.sha256` (archived in `sparkring-pre-diet-20261129.bundle`)).
   - The program ran in installer image
     `dev-20260930-spinwait-cuda1342-nccl2323-status033` (`sha256:fcb20b0ce839`),
     CPU only and without network, as root: the pinned checkpoint's shards are
@@ -50,7 +50,7 @@ output quality?
   spark-a rank 1). Three deployments:
   - stock, installer: `install.sh --profile qwen38-flash-next-tp2`;
   - stock, research Compose: each rank's installer Compose file changed by
-    [research_compose.py](mxfp8-attention-20261001/research_compose.py)
+    `research_compose.py` (archived in `sparkring-pre-diet-20261129.bundle`)
     (project and container names, the deployment label, no runtime-binding
     file), with the pinned checkpoint mounted;
   - MXFP8 attention: the same research Compose files with the derived
@@ -72,12 +72,12 @@ output quality?
   Steps per second is tokens per second divided by the server's MTP accept
   length. Each run also measures one prefill at 8K, 64K and 128K tokens.
 - **Acceptance.**
-  [spec_accept_probe.py](mxfp8-attention-20261001/spec_accept_probe.py): vLLM's
+  `spec_accept_probe.py` (archived in `sparkring-pre-diet-20261129.bundle`): vLLM's
   `/metrics` speculative-decoding counters around 48 seeded chat requests at
   temperature 1.0 (24 prompts, two seeds, at most 384 tokens, four in flight),
   twice per deployment.
 - **Output quality.**
-  [logprob_probe.py](mxfp8-attention-20261001/logprob_probe.py): the
+  `logprob_probe.py` (archived in `sparkring-pre-diet-20261129.bundle`): the
   log-probability of every token of six fixed texts (the first 6,000
   characters of six SparkRing `9f39a9f6` files, 9,708 tokens), from
   `prompt_logprobs` at temperature 0, twice per deployment; mean negative
@@ -95,8 +95,8 @@ output quality?
 Derived checkpoint: the requantization check passed for all 240 projections.
 Shards 17 (75 projections) and 18 (165) were rewritten and 39 hard-linked;
 the checkpoint holds 100.13 GiB against 102.53 GiB
-([derivation.json](mxfp8-attention-20261001/derivation.json),
-[derived-own-files.sha256](mxfp8-attention-20261001/derived-own-files.sha256)).
+(`derivation.json` (archived in `sparkring-pre-diet-20261129.bundle`),
+`derived-own-files.sha256` (archived in `sparkring-pre-diet-20261129.bundle`)).
 `export-manifest.json` is copied from the source and still describes the
 attention projections as BF16; nothing reads it when serving.
 
@@ -148,17 +148,17 @@ deployment):
 
 In the first paired pass, the MXFP8 NLL was higher on five of the six texts,
 by 0.004 to 0.016, and lower on one, by 0.008
-([logprob-comparisons.json](mxfp8-attention-20261001/measurements/logprob-comparisons.json)).
+(`logprob-comparisons.json` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
 Correctness: both passed 7 of 7 functional checks. The 256-request screens had
 no degenerate response and no error; stock answered one question wrong and
 MXFP8 attention two, all the same question ("the remainder when 1000 is
 divided by 7", answered 5), which each of the four screens run on this pair
 on 2026-09-30 and 2026-10-01 missed at least once
-([screens](mxfp8-attention-20261001/measurements/)).
+(`screens` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
 Per-run values and the SHA-256 of each raw output are in
-[results.json](mxfp8-attention-20261001/measurements/results.json); the raw
+`results.json` (archived in `sparkring-pre-diet-20261129.bundle`); the raw
 outputs, rank logs and Compose files stay on spark-b under
 `~/mxattn-results/`.
 

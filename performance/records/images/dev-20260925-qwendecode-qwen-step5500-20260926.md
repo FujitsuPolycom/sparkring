@@ -122,7 +122,7 @@ acceptance follows the generated text, not the deployment.
 
 ## Files
 
-The [measurement directory](dev-20260925-qwendecode-qwen-step5500-20260926/)
+The `measurement directory` (archived in `sparkring-pre-diet-20261129.bundle`)
 holds each probe's output (`*-probe.txt`, `*-probe.json`,
 `*-probe-temperature1.txt`) and each matrix (`*-matrix-installer.json` and
 `*-matrix-installer-prefill128k.json` for the installer deployments,

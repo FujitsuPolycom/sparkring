@@ -45,7 +45,7 @@ and Sparks.
 - **Audit:** the warm-up start's requests (fingerprints, prompt log-probabilities, short decode and prefill
   cells), then every rank's container stopped at once with `docker stop -t 180` and its log saved. The
   plugin logs each check's counters, `audit cuda:N: <check>: C calls, W words compared, D differ`, when they
-  change; [audit.json](dev-20261009-kraken-csf-sircl-libsircl-plugins-dcp-decode-ab-20261009/mx-glm53-dcp-audit/audit.json)
+  change; `audit.json` (archived in `sparkring-pre-diet-20261129.bundle`)
   holds each rank's enable line, `PatchRefused` count and last counters.
 - **Decode comparison:** the [serving A/B runner](../../harnesses/serving_ab/README.md)'s `phase1-16k`
   metrics: decode engine steps per second from vLLM's speculative-decoding counters, in 30 s cells at
@@ -53,7 +53,7 @@ and Sparks.
   concurrent streams; each cell's aggregate output rate and accepted tokens per step; three samples of the
   time to first token of a cold 8K, 16K and 32K prompt. Each run directory holds `tables.txt` and
   `summary.json` as the runner wrote them and the identifying fields of its `plan.json`
-  ([directory](dev-20261009-kraken-csf-sircl-libsircl-plugins-dcp-decode-ab-20261009/)).
+  (`directory` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
 ## Result
 

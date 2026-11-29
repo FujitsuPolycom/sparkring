@@ -27,7 +27,7 @@ The image's GLM split-page support stores each linear-attention state across sev
 
 ## Result
 
-**Capacity and cache hits** ([probe](dev-20260927-mimovision-glm53-flash-tp2-pages-20260928/cache-probe.json)):
+**Capacity and cache hits** (`probe` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Page (tokens) | KV cache (tokens) | Concurrency at 262,144 | Cached on repeat: 2K / 8K / 20K / 32K prompt |
 |---|---|---|---|
@@ -37,9 +37,9 @@ The image's GLM split-page support stores each linear-attention state across sev
 
 Every hit matches (⌊(P − 1) / B⌋ − 1) × B. With a warm cache, the 32K prompt's reply time fell from 13.7 s cold to 1.3 s at 1,024-token pages and 0.9 s at 512.
 
-**Correctness.** Both split-page variants passed 7 of 7 functional checks ([512](dev-20260927-mimovision-glm53-flash-tp2-pages-20260928/pages-512/functional.txt), [1,024](dev-20260927-mimovision-glm53-flash-tp2-pages-20260928/pages-1024/functional.txt)). Each screen returned 256 responses: 0 degenerate, 0 failed and 0 wrong ([512](dev-20260927-mimovision-glm53-flash-tp2-pages-20260928/pages-512/stress.json), [1,024](dev-20260927-mimovision-glm53-flash-tp2-pages-20260928/pages-1024/stress.json)).
+**Correctness.** Both split-page variants passed 7 of 7 functional checks (`512` (archived in `sparkring-pre-diet-20261129.bundle`), `1,024` (archived in `sparkring-pre-diet-20261129.bundle`)). Each screen returned 256 responses: 0 degenerate, 0 failed and 0 wrong (`512` (archived in `sparkring-pre-diet-20261129.bundle`), `1,024` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
-**Throughput** ([512](dev-20260927-mimovision-glm53-flash-tp2-pages-20260928/pages-512/tp2-matrix.json), [1,024](dev-20260927-mimovision-glm53-flash-tp2-pages-20260928/pages-1024/tp2-matrix.json)):
+**Throughput** (`512` (archived in `sparkring-pre-diet-20261129.bundle`), `1,024` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Page (tokens) | Decode 1 / 8 / 16 streams (tok/s) | Steps/s | Tokens/step | Prefill 8K / 64K / 128K (tok/s) |
 |---|---|---|---|---|

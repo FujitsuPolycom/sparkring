@@ -26,7 +26,7 @@ physical cables remained connected. The benchmark was
 
 ## Measurement
 
-[Per-pass observations](tp2-single-dac-source-20260908.json) preserve the
+`Per-pass observations` (archived in `sparkring-pre-diet-20261129.bundle`) preserve the
 selected raw benchmark fields and hashes of their original files. The copied
 observations omit host inventory and freeform logs. Decode used C1/C8 at
 context 0/8192, 512-token output limits, and nominal 15-second windows after

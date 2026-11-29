@@ -44,5 +44,5 @@ See the [benchmark table, screenshot, and machine-readable data](../../performan
   makes raw vLLM `auto` equivalent to this profile.
 - Patched NCCL is active; SparkRing custom collectives are not.
 
-The sanitized evidence is in
-[`performance/receipts/qwen38-27b/temp1/20260823-tp2/`](../../performance/receipts/qwen38-27b/temp1/20260823-tp2/).
+The sanitized evidence is indexed in
+[`performance/receipts/README.md`](../../performance/receipts/README.md).

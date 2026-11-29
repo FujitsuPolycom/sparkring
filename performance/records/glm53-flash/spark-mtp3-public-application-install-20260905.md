@@ -37,7 +37,7 @@ hash every byte of the weight files.
 
 ## Measurement
 
-The [sanitized JSON record](spark-mtp3-public-application-install-20260905.json)
+The `sanitized JSON record` (archived in `sparkring-pre-diet-20261129.bundle`)
 preserves aggregate observations and SHA-256 fingerprints for 40 private raw
 receipts. Full host inspection, resolved addresses, secrets, and private
 filesystem paths are not included. The retained receipts cover inventory,

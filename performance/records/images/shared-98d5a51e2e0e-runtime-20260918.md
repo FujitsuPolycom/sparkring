@@ -68,7 +68,7 @@ remain separate.
 
 The metadata-only publication candidate has Docker configuration ID
 `sha256:5252600fb91bd1f999856f31cc382ca91934d45fa3043429344aa8fd18ad01d3`.
-Its [equivalence summary](shared-5252600fb91b-metadata-equivalence-20260918.json)
+Its `equivalence summary` (archived in `sparkring-pre-diet-20261129.bundle`)
 records identical ordered filesystem layers (123) and identical raw/runtime
 image configuration except labels. Installed payloads and the native receipt
 are unchanged. These facts associate the runtime-build evidence with the

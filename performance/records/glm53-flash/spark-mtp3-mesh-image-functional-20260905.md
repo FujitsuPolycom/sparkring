@@ -2,7 +2,7 @@
 
 Status: **research-only**. Individual functional checks below passed; this
 record is not a throughput benchmark or a recommendation to replace another
-serving profile. The [machine-readable record](spark-mtp3-mesh-image-functional-20260905.json)
+serving profile. The `machine-readable record` (archived in `sparkring-pre-diet-20261129.bundle`)
 contains identities, selected measurements, harness hashes, and source-receipt
 hashes. Operational receipts containing site details remain private.
 

@@ -1,7 +1,7 @@
 # Shared serving candidate: bounded image validation
 
 Status: **qualified for the checks below; model serving pending; unpublished**.
-The [sanitized evidence](shared-a75bd02ffc1d-validation-20260918.json) binds
+The `sanitized evidence` (archived in `sparkring-pre-diet-20261129.bundle`) binds
 runtime-build configuration ID
 `sha256:cc4f6c8f7665a45307f846e7332953ed0d1aae0ebd6842c94109e743ae12b8aa`
 to metadata-only candidate ID

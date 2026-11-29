@@ -87,16 +87,16 @@ starts' receipts, which differ only in layout and SIRCL fabric fields.
 
 ### Raw files
 
-The [raw directory](release-2026.10.2-speed-32k-20261012/)
+The `raw directory` (archived in `sparkring-pre-diet-20261129.bundle`)
 holds one subdirectory per run directory named above, each with:
 
 - `bench-result.json`: llm-inference-bench's result file, including per-request samples;
 - `bench-output.txt`: its console output;
 - `run-timeline.txt`: the install, receipt and benchmark times of the run.
 
-[`cells.json`](release-2026.10.2-speed-32k-20261012/cells.json)
+``cells.json`` (archived in `sparkring-pre-diet-20261129.bundle`)
 lists every README cell at full precision with its file and field.
-[`sources.json`](release-2026.10.2-speed-32k-20261012/sources.json)
+``sources.json`` (archived in `sparkring-pre-diet-20261129.bundle`)
 gives each file's path and SHA-256 in the operator's research archive, which is not part of this
 repository. The copies replace three LAN addresses, the workstation's host name and the archive's local
 path with the placeholders `sources.json` lists; no measured value is changed.

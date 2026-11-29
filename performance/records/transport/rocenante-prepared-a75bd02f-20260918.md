@@ -1,7 +1,7 @@
 # Prepared RoCEnante: two/four-rank qualification
 
 Status: **qualified for bounded collective correctness and graph replay**.
-The [sanitized receipts](rocenante-prepared-a75bd02f-20260918.json) identify image
+The `sanitized receipts` (archived in `sparkring-pre-diet-20261129.bundle`) identify image
 `sha256:a75bd02ffc1dd29713f97f599ccb10a88ba76bb5cd9d3554a98c875e96c0b942`,
 manifest `7d8beed57e541c756995b73b0909a826642cef7c00f8147316cc8cd97a2f905c`
 and archived executed probe (`transport-probe-15e522b0.tar.gz`)
