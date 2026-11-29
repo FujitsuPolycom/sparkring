@@ -42,12 +42,13 @@ resolve ``ncclGetVersion`` in libsircl, ``libtorch_cuda.so``'s runtime
 ``torch.cuda.nccl.version()``), and libsircl must be the only mapped file
 with the SONAME ``libnccl.so.2``.
 """
+from dataclasses import dataclass
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 
-from runtime.common import libsircl, stock_image_probe, transport
-from runtime.common.container_spec import Bind, ContainerSpec
+from runtime.common import libsircl, parallel_groups, stock_image_probe
 
 ROOT = Path(__file__).resolve().parents[2]
 TREE = ROOT / "spark_transport" / "libsircl"
@@ -79,6 +80,8 @@ SGLANG_REFUSED_FLAGS = ("--enable-dp-attention", "--enable-dp-lm-head", "--disag
 # _MOE_EP = _TP"), so it adds no communicator, and the deployment's own ring carries it. A narrower width
 # forms groups of every moe_tp-th rank, which no ring order connects (parallel_groups.assignment finds none).
 SGLANG_EP_FLAGS = ("--ep-size", "--expert-parallel-size", "--ep")
+SGLANG_PP_FLAGS = ("--pp-size", "--pipeline-parallel-size")
+SGLANG_DP_FLAGS = ("--dp-size", "--data-parallel-size")
 # The MoE dispatch backend PyNccl alone carries: SGLang's own all-gatherv and reduce_scatterv, grouped
 # broadcasts and reductions. Every other backend dispatches through DeepEP's NVSHMEM, NIXL, Mooncake, MORI
 # or FlashInfer's symmetric memory, none of which an image without them can run.
@@ -89,7 +92,26 @@ IO_URING_FORMATS = ("fastsafetensors", "instanttensor")
 MODEL_TARGET = "/model"
 API_PORT = 8000
 MASTER_PORT = 29511
+# Fallback RoCE GID index used only when neither explicit argument, site rank config,
+# nor SIRCL_GID_INDEX environment override supplies a GID index.
+DEFAULT_GID_INDEX = 3
 RECEIPTS = "receipts"
+
+
+@dataclass(frozen=True)
+class SglangParallelPlan:
+    """Planned SGLang parallelism widths and ring/process-group verification from ``parallel_groups``."""
+    world_size: int
+    tp: int
+    pp: int = 1
+    dp: int = 1
+    ep: int = 1
+    moe_dp: int = 1
+    attn_cp: int = 1
+    enable_dp_attention: bool = False
+    groups: tuple[parallel_groups.Group, ...] = ()
+    ring_problems: tuple[str, ...] = ()
+    ring_assignment: dict[int, int] | None = None
 
 
 class StockImageError(libsircl.LibsirclError):
@@ -200,42 +222,202 @@ def owned_arguments(arguments, runtime="vllm"):
     return sorted({flag for flag in flags for item in arguments if item == flag or item.startswith(flag + "=")})
 
 
-def expert_parallel_problems(arguments, size):
-    """Why this expert width does not match the tensor-parallel width; empty when it does.
+def _has_flag(arguments, *flags):
+    return any(item == flag or item.startswith(flag + "=") for flag in flags for item in arguments)
 
-    SGLang makes the expert group the tensor-parallel group itself only when
-    ``--ep-size`` equals ``--tp-size`` (``parallel_state.py``: ``if moe_ep_size
-    == tensor_model_parallel_size: _MOE_EP = _TP``), adding no communicator.
-    Every narrower width forms strided or open-arc expert groups that fail under
-    ``LIBSIRCL_RING_ONLY=1`` (``parallel_groups.assignment`` finds no order).
 
-    ``size`` is the group's Spark count; when pipeline parallelism is set, the
-    tensor width is ``size // pp`` (``size`` when ``pp == 1``). Without ``size``
-    the width cannot be compared, and any ``--ep-size`` above one is refused.
+def resolve_gid_index(*, gid_index=None, gid=None, row=None, env=None):
+    """Resolve ``SIRCL_GID_INDEX`` from explicit args, site rank config, env override, or documented fallback.
+
+    Precedence:
+    1. Explicit ``gid_index`` argument.
+    2. Explicit ``gid`` argument (legacy alias; must agree if both are given).
+    3. Site rank row ``row["gid_index"]`` or ``row["gid"]``.
+    4. Process environment variable ``SIRCL_GID_INDEX``.
+    5. Documented fallback ``DEFAULT_GID_INDEX`` (3).
     """
+    if gid_index is not None and gid is not None and str(gid_index) != str(gid):
+        raise StockImageError(f"conflicting GID index values: gid_index={gid_index!r}, gid={gid!r}")
+    value = gid_index if gid_index is not None else gid
+    if value is None and isinstance(row, dict):
+        value = row.get("gid_index") if row.get("gid_index") is not None else row.get("gid")
+    if value is None:
+        source_env = os.environ if env is None else env
+        raw_env = source_env.get("SIRCL_GID_INDEX")
+        if raw_env is not None and str(raw_env).strip() != "":
+            value = str(raw_env).strip()
+    if value is None:
+        value = DEFAULT_GID_INDEX
+    if isinstance(value, bool):
+        raise StockImageError(f"SIRCL_GID_INDEX must be an integer from 0 to 255, got {value!r}")
     try:
-        ep = libsircl._count(arguments, *SGLANG_EP_FLAGS)
-    except libsircl.LibsirclError as error:
-        return [str(error)]
+        parsed = int(value)
+    except (TypeError, ValueError):
+        raise StockImageError(f"SIRCL_GID_INDEX must be an integer from 0 to 255, got {value!r}") from None
+    _require(0 <= parsed <= 255, f"SIRCL_GID_INDEX must be an integer from 0 to 255, got {parsed}")
+    return parsed
+
+
+def _parse_sglang_widths(arguments):
+    """Parse SGLang parallelism widths from CLI arguments; returns ``(widths_dict, parse_problems)``."""
+    problems = []
+    values = {}
+    specs = (
+        ("pp", SGLANG_PP_FLAGS),
+        ("dp", SGLANG_DP_FLAGS),
+        ("ep", SGLANG_EP_FLAGS),
+        ("moe_dp", ("--moe-dp-size",)),
+        ("attn_cp", ("--attn-cp-size",)),
+    )
+    for key, flags in specs:
+        try:
+            count = libsircl._count(arguments, *flags)
+        except libsircl.LibsirclError as error:
+            problems.append(str(error))
+            values[key] = 1
+            continue
+        if count < 1:
+            problems.append(f"{flags[0]} must be a positive integer, got {count}")
+            values[key] = 1
+            continue
+        values[key] = count
+    values["enable_dp_attention"] = _has_flag(arguments, "--enable-dp-attention")
+    return values, problems
+
+
+def sglang_parallel_plan(arguments, size, *, positions=None, ring_only=False):
+    """Compute SGLang's process-group plan and ring closure checks via ``parallel_groups``.
+
+    Derives ``tp = size // (pp * (1 if enable_dp_attention else dp))``, builds
+    every communicator SGLang's ``initialize_model_parallel`` creates, and runs
+    ``parallel_groups.arc_problems`` and ``parallel_groups.assignment`` on them.
+    """
+    _require(isinstance(size, int) and not isinstance(size, bool) and size >= 1,
+             f"SGLang parallel planning requires a positive Spark count, got {size!r}")
+    widths, parse_problems = _parse_sglang_widths(arguments)
+    _require(not parse_problems, "; ".join(parse_problems))
+    pp = widths["pp"]
+    dp = widths["dp"]
+    ep = widths["ep"]
+    moe_dp = widths["moe_dp"]
+    attn_cp = widths["attn_cp"]
+    enable_dp_attention = widths["enable_dp_attention"]
+    divisor = pp if enable_dp_attention else dp * pp
+    _require(
+        size % divisor == 0,
+        f"a group of {size} Sparks is not divisible by pipeline parallelism {pp}"
+        + ("" if enable_dp_attention else f" x data parallelism {dp}"),
+    )
+    tp = size // divisor
+    world = parallel_groups.sglang_world_size(tp=tp, pp=pp, dp=dp, enable_dp_attention=enable_dp_attention)
+    _require(world == size, f"SGLang world size {world} differs from group size {size}")
+    try:
+        groups = tuple(parallel_groups.sglang_groups(
+            tp=tp, pp=pp, dp=dp, enable_dp_attention=enable_dp_attention,
+            attn_cp=attn_cp, moe_ep=ep, moe_dp=moe_dp,
+        ))
+    except ValueError as error:
+        raise StockImageError(str(error)) from None
+    pos = list(range(size)) if positions is None else list(positions)
+    try:
+        ring_problems = tuple(parallel_groups.arc_problems(groups, pos))
+        ring_assignment = parallel_groups.assignment(groups, size)
+    except ValueError as error:
+        raise StockImageError(str(error)) from None
+    return SglangParallelPlan(
+        world_size=size,
+        tp=tp,
+        pp=pp,
+        dp=dp,
+        ep=ep,
+        moe_dp=moe_dp,
+        attn_cp=attn_cp,
+        enable_dp_attention=enable_dp_attention,
+        groups=groups,
+        ring_problems=ring_problems,
+        ring_assignment=ring_assignment,
+    )
+
+
+def expert_parallel_problems(arguments, size, *, positions=None):
+    """Why this expert width cannot run on the deployment's ring; empty when it can.
+
+    Backed by ``parallel_groups.sglang_groups`` and ``parallel_groups.arc_problems``:
+    SGLang aliases ``_MOE_EP = _TP`` only when ``--ep-size`` equals the derived
+    tensor-parallel width ``tp = size // (pp * (1 if enable_dp_attention else dp))``.
+    Every narrower width forms strided or open-arc expert groups whose
+    communicators fail ring closure under ``LIBSIRCL_RING_ONLY=1``.
+    """
+    widths, parse_problems = _parse_sglang_widths(arguments)
+    ep = widths["ep"]
+    if parse_problems and any(flag in problem for problem in parse_problems for flag in SGLANG_EP_FLAGS):
+        return [problem for problem in parse_problems if any(flag in problem for flag in SGLANG_EP_FLAGS)]
     if ep <= 1:
         return []
     if size is None:
         return [f"expert parallelism {ep} runs at the deployment's tensor width, which the plan sets from the "
                 "group's Spark count; this check has no group to compare it with"]
-    try:
-        pp = libsircl._count(arguments, "--pp-size", "--pipeline-parallel-size")
-    except libsircl.LibsirclError:
-        pp = 1
-    if pp > 1 and size % pp == 0:
-        tp = size // pp
-        if ep == tp:
+    pp = widths["pp"]
+    dp = widths["dp"]
+    divisor = pp if widths["enable_dp_attention"] else dp * pp
+    if size % divisor != 0:
+        return [f"expert parallelism {ep} against a group of {size} Sparks: group size is not divisible by "
+                f"pipeline parallelism {pp}" + ("" if widths["enable_dp_attention"] else f" x data parallelism {dp}")]
+    tp = size // divisor
+    if ep == tp:
+        try:
+            plan = sglang_parallel_plan(arguments, size, positions=positions)
+        except StockImageError as error:
+            return [f"expert parallelism {ep} against tensor width {tp}: {error}"]
+        tp_sets = {group.ranks for group in plan.groups if group.name == "tp"}
+        ep_sets = {group.ranks for group in plan.groups if group.name == "moe_ep"}
+        if ep_sets <= tp_sets:
             return []
+        return [f"expert parallelism {ep} does not alias the tensor-parallel groups {sorted(tp_sets)}"]
+    if pp > 1:
         return [f"expert parallelism {ep} against tensor width {tp} (group of {size} Sparks with pipeline "
                 f"parallelism {pp}): the expert group aliases the tensor-parallel group only at --ep-size {tp}"]
-    if ep == size:
-        return []
     return [f"expert parallelism {ep} against a group of {size} Sparks: the plan sets the tensor width to the "
-            f"group's Spark count, so the expert group is the deployment's ring only at --ep-size {size}"]
+            f"group's Spark count, so the expert group is the deployment's ring only at --ep-size {tp}"]
+
+
+def sglang_parallel_problems(arguments, size, *, positions=None, ring_only=False):
+    """Single authoritative parallelism refusal check for SGLang stock-image plans.
+
+    Refuses unsupported pipeline/data parallelism in one place without emitting
+    contradictory EP diagnostics, and validates all supported TP/EP/MoE/CP
+    process-group shapes through ``parallel_groups``.
+    """
+    widths, problems = _parse_sglang_widths(arguments)
+    pp, dp, ep = widths["pp"], widths["dp"], widths["ep"]
+    moe_dp, attn_cp = widths["moe_dp"], widths["attn_cp"]
+    if pp > 1:
+        problems.append(f"pipeline parallelism {pp} is not covered by libsircl stock-image SGLang plans")
+    if dp > 1:
+        problems.append(f"data parallelism {dp} is not covered by libsircl stock-image SGLang plans")
+    if pp > 1 or dp > 1:
+        # Unsupported PP/DP is already refused above; avoid contradictory EP checks against an unsupported shape.
+        return problems
+    if size is None:
+        if ep > 1:
+            problems += expert_parallel_problems(arguments, None)
+        if moe_dp > 1:
+            problems.append(f"MoE data parallelism {moe_dp} requires a group size to validate against the ring")
+        if attn_cp > 1:
+            problems.append(f"attention context parallelism {attn_cp} requires a group size to validate against the ring")
+        return problems
+    ep_issues = expert_parallel_problems(arguments, size, positions=positions)
+    if ep_issues:
+        problems += ep_issues
+        return problems
+    try:
+        plan = sglang_parallel_plan(arguments, size, positions=positions, ring_only=ring_only)
+    except StockImageError as error:
+        problems.append(str(error))
+        return problems
+    if (ring_only or moe_dp > 1 or attn_cp > 1) and plan.ring_problems:
+        problems.extend(plan.ring_problems)
+    return problems
 
 
 def moe_a2a_problems(arguments):
@@ -252,7 +434,7 @@ def moe_a2a_problems(arguments):
     return problems
 
 
-def sglang_refusals(environment, arguments, *, size=None):
+def sglang_refusals(environment, arguments, *, size=None, positions=None, ring_only=False):
     """Why an SGLang stock image or its arguments cannot run with libsircl; empty when it can."""
     problems = []
     owned = libsircl.owned_settings(environment)
@@ -260,16 +442,7 @@ def sglang_refusals(environment, arguments, *, size=None):
         problems.append(f"the image sets {owned}, which the libsircl transport owns")
     if environment.get("SGLANG_DISABLE_PYNCCL", "").lower() in ("1", "true", "yes"):
         problems.append("the image sets SGLANG_DISABLE_PYNCCL, which bypasses PyNccl")
-    for label, flags in (("pipeline parallelism", ("--pp-size", "--pipeline-parallel-size")),
-                         ("data parallelism", ("--dp-size", "--data-parallel-size"))):
-        try:
-            count = libsircl._count(arguments, *flags)
-        except libsircl.LibsirclError as error:
-            problems.append(str(error))
-            continue
-        if count > 1:
-            problems.append(f"{label} {count} is not covered by libsircl stock-image SGLang plans")
-    problems += expert_parallel_problems(arguments, size)
+    problems += sglang_parallel_problems(arguments, size, positions=positions, ring_only=ring_only)
     problems += moe_a2a_problems(arguments)
     for flag in SGLANG_REFUSED_FLAGS:
         if any(item == flag or item.startswith(flag + "=") for item in arguments):
@@ -279,7 +452,7 @@ def sglang_refusals(environment, arguments, *, size=None):
     return problems
 
 
-def _check_vllm(image, facts, arguments, library, manifest):
+def _check_vllm(image, facts, arguments, library, manifest, *, size=None, positions=None, ring_only=False):
     problems = []
     vllm = facts["vllm"]
     if not (vllm.get("nccl_so_path") and vllm.get("find_reads_nccl_so_path")):
@@ -305,10 +478,30 @@ def _check_vllm(image, facts, arguments, library, manifest):
     if owned:
         problems.append(f"the vLLM arguments set {', '.join(owned)}, which the plan sets on every rank")
     problems += libsircl.refusals(image_environment(image), arguments)
+    if size is not None and ring_only:
+        try:
+            pp = libsircl._count(arguments, "--pipeline-parallel-size", "-pp")
+            dp = libsircl._count(arguments, "--data-parallel-size", "-dp")
+            pcp = libsircl._count(arguments, "--prefill-context-parallel-size")
+            dcp = libsircl._count(arguments, "--decode-context-parallel-size", "-dcp")
+        except libsircl.LibsirclError:
+            pp = dp = pcp = dcp = 1
+        divisor = pp * dp * pcp
+        if divisor > 0 and size % divisor == 0:
+            tp = size // divisor
+            enable_ep = _has_flag(arguments, "--enable-expert-parallel", "-ep")
+            try:
+                groups = parallel_groups.vllm_groups(
+                    tp=tp, pp=pp, dp=dp, pcp=pcp, dcp=dcp, enable_expert_parallel=enable_ep,
+                )
+                pos = list(range(size)) if positions is None else list(positions)
+                problems += parallel_groups.arc_problems(groups, pos)
+            except ValueError as error:
+                problems.append(str(error))
     return problems
 
 
-def _check_sglang(image, facts, arguments, library, manifest, *, size=None):
+def _check_sglang(image, facts, arguments, library, manifest, *, size=None, positions=None, ring_only=False):
     problems = []
     sglang = facts["sglang"]
     if not (sglang.get("nccl_so_path") and sglang.get("find_reads_nccl_so_path")):
@@ -334,11 +527,12 @@ def _check_sglang(image, facts, arguments, library, manifest, *, size=None):
     owned = owned_arguments(arguments, "sglang")
     if owned:
         problems.append(f"the SGLang arguments set {', '.join(owned)}, which the plan sets on every rank")
-    problems += sglang_refusals(image_environment(image), arguments, size=size)
+    problems += sglang_refusals(image_environment(image), arguments, size=size, positions=positions,
+                                ring_only=ring_only)
     return problems
 
 
-def preflight(image, facts, arguments, *, packs=None, manifest=None, size=None):
+def preflight(image, facts, arguments, *, packs=None, manifest=None, size=None, positions=None, ring_only=False):
     """What stops ``image`` with ``facts`` (``stock_image_probe.probe``) from running ``arguments`` on libsircl;
     empty when nothing does."""
     packs = architectures() if packs is None else packs
@@ -386,9 +580,11 @@ def preflight(image, facts, arguments, *, packs=None, manifest=None, size=None):
     elif runtime == "both":
         problems.append("the image has both vllm and sglang packages; stock-image plans require one serving runtime")
     elif runtime == "sglang":
-        problems += _check_sglang(image, facts, arguments, library, manifest, size=size)
+        problems += _check_sglang(image, facts, arguments, library, manifest, size=size, positions=positions,
+                                  ring_only=ring_only)
     else:
-        problems += _check_vllm(image, facts, arguments, library, manifest)
+        problems += _check_vllm(image, facts, arguments, library, manifest, size=size, positions=positions,
+                                ring_only=ring_only)
     return problems
 
 
@@ -455,20 +651,13 @@ def compilation_arguments(arguments, facts):
                                                separators=(",", ":"))]
 
 
-def rank_command(image, facts, arguments, *, rank, size, master):
-    entrypoint = (image.get("Config") or {}).get("Entrypoint") or []
-    if framework(facts) == "sglang":
-        distributed = ["--model-path", MODEL_TARGET, "--tp-size", str(size), "--nnodes", str(size),
-                       "--node-rank", str(rank), "--dist-init-addr", f"{master}:{MASTER_PORT}",
-                       libsircl.CUSTOM_ALL_REDUCE_OFF]
-        if rank == 0:
-            distributed += ["--host", "0.0.0.0", "--port", str(API_PORT)]
-        return sglang_command(entrypoint, [*distributed, *arguments])
-    distributed = ["--tensor-parallel-size", str(size), "--nnodes", str(size), "--node-rank", str(rank),
-                   "--master-addr", master, "--master-port", str(MASTER_PORT), libsircl.CUSTOM_ALL_REDUCE_OFF]
-    distributed += ["--headless"] if rank else ["--host", "0.0.0.0", "--port", str(API_PORT)]
-    return serve_command(entrypoint, [MODEL_TARGET, *arguments, *distributed,
-                                      *compilation_arguments(arguments, facts)])
+def rank_command(image, facts, arguments, *, rank, size, master, positions=None, ring_only=False):
+    from runtime.common import engine_adapter
+    runtime = framework(facts) or "vllm"
+    return engine_adapter.get_engine_adapter(runtime).build_rank_command(
+        image, facts, arguments, rank=rank, size=size, master=master,
+        positions=positions, ring_only=ring_only,
+    )
 
 
 def loader_policy_needed(facts, arguments):
@@ -479,46 +668,22 @@ def loader_policy_needed(facts, arguments):
 
 
 def rank_spec(image, facts, arguments, *, name, reference, rank, row, master, size, routes, host_library, version,
-              model_path, directory, gid=3):
+              model_path, directory, gid=None, gid_index=None, positions=None, ring_only=False):
     """Rank ``rank``'s container: the image's own entrypoint with libsircl as its NCCL.
 
-    ``row`` is the rank's site row (``host``, ``fabric_ip``, ``interface``);
-    ``directory`` the plan's directory on every Spark, which holds the
-    receipts and, when the loader needs it, the seccomp policy.
+    ``row`` is the rank's site row (``host``, ``fabric_ip``, ``interface``,
+    and optional ``gid`` / ``gid_index``); ``directory`` is the plan's
+    directory on every Spark, which holds the receipts and, when the loader
+    needs it, the seccomp policy.
     """
-    runtime = framework(facts)
-    if runtime == "sglang":
-        off = {}
-        # SGLang unconditionally imports deep_ep at server startup; deep_ep.check_nccl_so scans
-        # /proc/self/maps for the literal substring "libnccl" and crashes when only libsircl is mapped.
-        runtime_env = {"SGLANG_NCCL_SO_PATH": library_target(version), "EP_SUPPRESS_NCCL_CHECK": "1"}
-    else:
-        switches = (facts.get("vllm") or {}).get("switches") or []
-        off = {key: value for key, value in libsircl.INDEPENDENT_TRANSPORTS_OFF.items() if key in switches}
-        if "VLLM_ENABLE_ROCE_ALLREDUCE" in switches:
-            off["VLLM_ENABLE_ROCE_ALLREDUCE"] = "0"
-        runtime_env = {"VLLM_NCCL_SO_PATH": library_target(version), "VLLM_HOST_IP": row["fabric_ip"]}
-    library = {libsircl.FAIL_STOP_VARIABLE: "1", "LIBSIRCL_NCCL_API_VERSION": str(libsircl.NCCL_API_VERSION),
-               "LIBSIRCL_TRANSPORT": "verbs", "LIBSIRCL_RECEIPT": libsircl.RECEIPT_PREFIX}
-    environment = {
-        **image_environment(image), **library, **off, **routes, **runtime_env,
-        "LD_PRELOAD": preloads(image, version),
-        "SIRCL_BOOTSTRAP_ADDR": row["fabric_ip"], "SIRCL_GID_INDEX": str(gid),
-        "GLOO_SOCKET_IFNAME": row["interface"], "NCCL_SOCKET_IFNAME": row["interface"],
-        "NCCL_DEBUG": "INFO", "NCCL_DEBUG_SUBSYS": "INIT",
-    }
-    shadows = tuple(Bind(host_library, path, True) for path in nccl_shadow_paths(facts, version))
-    mounts = (Bind(host_library, library_target(version), True), *shadows, Bind(model_path, MODEL_TARGET, True),
-              Bind(str(PurePosixPath(directory) / RECEIPTS), transport.RECEIPT_TARGET, False))
-    security = ()
-    if loader_policy_needed(facts, arguments):
-        security = ("seccomp=" + str(PurePosixPath(directory) / "loader-seccomp.json"),)
-    return ContainerSpec(name=f"{name}-r{rank}", image_id=reference,
-                         entrypoint=tuple((image.get("Config") or {}).get("Entrypoint") or ()),
-                         command=tuple(rank_command(image, facts, arguments, rank=rank, size=size, master=master)),
-                         environment=environment, mounts=mounts, cap_add=("IPC_LOCK",), security_opt=security,
-                         labels={"io.sparkring.stock-plan": name, "io.sparkring.rank": str(rank),
-                                 "io.sparkring.status": libsircl.STATUS})
+    from runtime.common import engine_adapter
+    runtime = framework(facts) or "vllm"
+    return engine_adapter.get_engine_adapter(runtime).build_container_spec(
+        image, facts, arguments, name=name, reference=reference, rank=rank, row=row,
+        master=master, size=size, routes=routes, host_library=host_library, version=version,
+        model_path=model_path, directory=directory, gid=gid, gid_index=gid_index,
+        positions=positions, ring_only=ring_only,
+    )
 
 
 def compose_text(spec, reference):

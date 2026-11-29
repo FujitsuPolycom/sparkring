@@ -819,3 +819,39 @@ def test_swift_follows_the_qwen_profile_except_its_checkpoint_format(swift_id, q
     # Compile caches and container names stay separate from the Qwen checkpoint's.
     assert spec.name == f"swift15-qwen38-flash-next-tp{nodes}-r0"
     assert spec.environment["B12X_COMPILE_CACHE_DIR"].startswith("/cache/swift15-qwen38-flash-next-cuda")
+
+
+def test_canonical_caches_json_reads_by_mtime_and_invalidates_on_change(tmp_path, monkeypatch):
+    profile = adapter.read(PROFILE)
+    adapter.clear_canonical_cache()
+    reads = []
+    real_read = adapter.read
+
+    def counting_read(path):
+        reads.append(str(path))
+        return real_read(path)
+
+    monkeypatch.setattr(adapter, "read", counting_read)
+    assert adapter.canonical(profile) is profile
+    first_call_reads = len(reads)
+    assert first_call_reads > 0
+    # Subsequent calls hit the mtime-keyed cache and perform zero disk JSON reads.
+    for _ in range(5):
+        assert adapter.canonical(profile) is profile
+    assert len(reads) == first_call_reads
+
+    # Modifying a watched canonical file's content/mtime invalidates the cache automatically.
+    custom_dir = tmp_path / "profiles" / "qwen38-flash-next-tp2"
+    custom_dir.mkdir(parents=True)
+    custom_config = custom_dir / "config.json"
+    edited = copy.deepcopy(profile)
+    edited["served_model_name"] = "Cached-Custom-TP2"
+    custom_config.write_text(json.dumps(edited), encoding="utf-8")
+    monkeypatch.setattr(adapter, "CONFIG_ROOT", custom_dir)
+    assert adapter.canonical(edited) is edited
+    after_swap = len(reads)
+    assert after_swap > first_call_reads
+    assert adapter.canonical(edited) is edited
+    assert len(reads) == after_swap
+    adapter.clear_canonical_cache()
+
