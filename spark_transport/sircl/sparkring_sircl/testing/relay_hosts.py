@@ -89,7 +89,8 @@ class SimSpark:
     """One simulated Spark."""
 
     def __init__(self, name: str, position: int, netdevs: Sequence[Netdev], *, style: str = "iproute2-6",
-                 lan_address: str = "192.0.2.1", marker_path: str | None = "/var/tmp/ring8-mesh-marker") -> None:
+                 lan_address: str = "192.0.2.1",
+                 marker_path: str | None = "/usr/local/libexec/sparkring/ring8-mesh-marker") -> None:
         if style not in STYLES:
             raise ValueError(f"style must be one of {STYLES}")
         self.name = name
@@ -108,8 +109,14 @@ class SimSpark:
         self.filters: dict[str, list[Filter]] = {n.name: [] for n in netdevs}
         self.processes: dict[int, dict] = {}
         self.files: dict[str, str] = {}
+        self.file_meta: dict[str, tuple[int, int, int]] = {}
         if marker_path:
-            self.files[marker_path] = "\x7fELF ring8-mesh-marker"
+            content = "\x7fELF ring8-mesh-marker"
+            self.files[marker_path] = content
+            self.file_meta[marker_path] = (0, 0, 0o755)
+            digest = hashlib.sha256(content.encode()).hexdigest()
+            self.files[f"{marker_path}.sha256"] = f"{digest}  {marker_path}\n"
+            self.file_meta[f"{marker_path}.sha256"] = (0, 0, 0o644)
         self.next_pid = 4100
         self.mutations: list[str] = []
         self.reachable = True
@@ -320,7 +327,19 @@ class SimSpark:
             self._mutate(line)
             self.files[record.group(2)] = shlex.split(record.group(1))[0] + "\n"
             return 0
-        if line in ("work=$(mktemp -d)", "trap 'rm -rf \"$work\"' EXIT"):
+        if line in ("work=$(mktemp -d)", "trap 'rm -rf \"$work\"' EXIT") or re.match(
+                r"^work=\$\(mktemp -d /\S+\)$", line):
+            return 0
+        if line == 'rm -f "$work/marker"':
+            self.files.pop("$work/marker", None)
+            return 0
+        sha_redirect = re.match(r'^sha256sum (\S+) > "\$work/marker\.sha256"$', line)
+        if sha_redirect:
+            path = shlex.split(sha_redirect.group(1))[0]
+            if path not in self.files:
+                return 1
+            digest = hashlib.sha256(self.files[path].encode()).hexdigest()
+            self.files["$work/marker.sha256"] = f"{digest}  {path}\n"
             return 0
         compile_line = re.match(r'^cc -O2 -Wall -Wextra "\$work/mesh_marker\.c" -o "\$work/marker" -libverbs -lmlx5$',
                                 line)
@@ -335,6 +354,23 @@ class SimSpark:
         if install:
             self._mutate(line)
             self.files[install.group(1)] = self.files["$work/marker"]
+            self.file_meta[install.group(1)] = (1000, 1000, 0o755)
+            return 0
+        sudo_install_dir = re.match(r"^sudo -n install -d -o root -g root -m ([0-7]+) (\S+)$", line)
+        if sudo_install_dir:
+            self._mutate(line)
+            return 0
+        sudo_install = re.match(r'^sudo -n install -o root -g root -m ([0-7]+) "(\$work/\S+)" (\S+)$', line)
+        if sudo_install:
+            self._mutate(line)
+            mode = int(sudo_install.group(1), 8)
+            src = sudo_install.group(2)
+            dst = shlex.split(sudo_install.group(3))[0]
+            if src not in self.files:
+                err.append(f"install: cannot stat {src}")
+                return 1
+            self.files[dst] = self.files[src]
+            self.file_meta[dst] = (0, 0, mode)
             return 0
         words = shlex.split(line)
         tolerant = False
@@ -404,6 +440,12 @@ class SimSpark:
             if words[1] not in self.files:
                 return 1
             out.append(f"{hashlib.sha256(self.files[words[1]].encode()).hexdigest()}  {words[1]}")
+            return 0
+        if words[:2] == ["stat", "-c"] and len(words) == 4 and words[2] == "%u %g %a":
+            if words[3] not in self.files:
+                return 1
+            uid, gid, mode = self.file_meta.get(words[3], (0, 0, 0o755))
+            out.append(f"{uid} {gid} {mode:o}")
             return 0
         if words[:2] == ["head", "-c"] and len(words) == 4:
             if words[3] not in self.files:

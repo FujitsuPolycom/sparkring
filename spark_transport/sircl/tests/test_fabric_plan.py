@@ -217,3 +217,65 @@ def test_tags_and_preferences():
     relay_filter = _plan(layout="ring8").groups[0].spark(0).filters[0]
     assert (relay_filter.pref, relay_filter.handle) == (10 + relay_filter.k, relay_filter.k)
     assert list(plan.RESERVED_PREFS) == list(range(11, 18))
+
+
+def _chain_facts(size: int) -> plan.Facts:
+    """Facts for an open chain of ``size`` Sparks where endpoints only have their single cabled port."""
+    sparks = []
+    for pos in range(size):
+        ports = []
+        if pos < size - 1:
+            ports.append(plan.Port("enp1s0f0np0", f"02:5c:{pos:02x}:00:00:01", f"198.18.{2 * pos}.1", 24))
+            ports.append(plan.Port("enP2p1s0f0np0", f"02:5c:{pos:02x}:00:01:01", f"198.18.{2 * pos + 1}.1", 24))
+        if pos > 0:
+            ports.append(plan.Port("enp1s0f1np1", f"02:5c:{pos:02x}:01:00:01", f"198.18.{2 * (pos - 1)}.2", 24))
+            ports.append(plan.Port("enP2p1s0f1np1", f"02:5c:{pos:02x}:01:01:01", f"198.18.{2 * (pos - 1) + 1}.2", 24))
+        sparks.append(plan.SparkFacts(pos, f"chain{pos}", tuple(ports)))
+    return plan.Facts(sparks)
+
+
+def test_open_chain_relay_planning_for_2_3_and_4_nodes():
+    # 2-node open chain: direct pair, no relays or markers.
+    facts2 = _chain_facts(2)
+    plan2 = plan.build_chain_plan((0, 1), facts2)
+    assert plan2.group.label == "pair:0-1"
+    assert all(not s.routes and not s.filters and not s.markers for s in plan2.sparks)
+    assert plan2.per_peer_bytes is None
+    assert plan.isolation_problems([plan2]) == []
+
+    # 3-node open chain: endpoints 0 and 2 have only 1 neighbor and relay exclusively via 1.
+    facts3 = _chain_facts(3)
+    plan3 = plan.build_chain_plan((0, 1, 2), facts3)
+    assert plan3.group.label == "path:0-1-2"
+    counts3 = {s.position: (len(s.routes), len(s.filters), len(s.markers)) for s in plan3.sparks}
+    assert counts3 == {0: (2, 0, 2), 1: (0, 4, 0), 2: (2, 0, 2)}
+    assert {r.netdev for r in plan3.spark(0).routes} == {"enp1s0f0np0", "enP2p1s0f0np0"}
+    assert {r.netdev for r in plan3.spark(2).routes} == {"enp1s0f1np1", "enP2p1s0f1np1"}
+    assert plan.isolation_problems([plan3]) == []
+
+    # 4-node open chain: endpoints 0 and 3 have 1 neighbor; inner nodes 1 and 2 relay both directions.
+    facts4 = _chain_facts(4)
+    plan4 = plan.build_chain_plan((0, 1, 2, 3), facts4)
+    assert plan4.group.label == "path:0-1-2-3"
+    counts4 = {s.position: (len(s.routes), len(s.filters), len(s.markers)) for s in plan4.sparks}
+    assert counts4 == {0: (4, 0, 2), 1: (2, 6, 2), 2: (2, 6, 2), 3: (4, 0, 2)}
+    assert plan.isolation_problems([plan4]) == []
+    sparks4 = {s.position: s for s in plan4.sparks}
+    for spark in plan4.sparks:
+        for route in spark.routes:
+            traced = plan.trace(sparks4, facts4, None, spark.position, route.destination,
+                                fabric=plan4.layout.fabric)
+            assert traced.outcome == "delivered" and traced.hops[-1] == (route.peer, route.peer_netdev)
+
+    # Trace on an open chain refuses to wrap around an uncabled endpoint port.
+    bad_route = plan.OriginRoute(
+        destination=facts4.port(3, "enp1s0f1np1").address, netdev="enp1s0f1np1", device="rocep1s0f1",
+        source=facts4.port(0, "enp1s0f0np0").address, next_mac=facts4.port(3, "enp1s0f1np1").mac,
+        tag=plan.tag(0), peer=3, peer_netdev="enp1s0f1np1", hops=1, relays=(), cables=(), owned_cables=())
+    bad_sparks = {0: plan.SparkPlan(0, "chain0", "path:0-1-2-3", (bad_route,), ())}
+    dropped = plan.trace(bad_sparks, facts4, 4, 0, bad_route.destination, fabric=plan4.layout.fabric)
+    assert dropped.outcome == "dropped" and "has no cable" in dropped.detail
+
+    # Disjoint/closed fabric is rejected by build_chain_plan.
+    with pytest.raises(FabricError, match="connected path fabric"):
+        plan.build_chain_plan((0, 1, 2, 3), FACTS, fabric=routes.Fabric.ring(4))

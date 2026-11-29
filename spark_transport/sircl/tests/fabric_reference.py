@@ -29,7 +29,7 @@ FUNCTIONS = {
     "secondary": {"port0": "enP2p1s0f0np0", "port1": "enP2p1s0f1np1", "dev0": "roceP2p1s0f0",
                   "dev1": "roceP2p1s0f1", "offset": 1},
 }
-MARKER = "/var/tmp/ring8-mesh-marker"
+MARKER = "/usr/local/libexec/sparkring/ring8-mesh-marker"
 MAX_RELAYS = N // 2 - 1
 
 

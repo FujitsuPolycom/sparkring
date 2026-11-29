@@ -420,6 +420,10 @@ class HostState:
     filters: dict[str, list[FilterEntry]] = dataclasses.field(default_factory=dict)
     markers: list[MarkerProcess] = dataclasses.field(default_factory=list)
     marker_binary: str | None = None
+    marker_uid: int | None = None
+    marker_gid: int | None = None
+    marker_mode: int | None = None
+    marker_expected_sha256: str | None = None
     marker_logs: dict[str, dict | None] = dataclasses.field(default_factory=dict)
     record: dict | None = None
     record_problem: str | None = None
@@ -502,6 +506,36 @@ class HostState:
         return ([route for route in self.relay_routes() if not route.owned],
                 [neighbour for neighbour in self.relay_neighbours() if not neighbour.owned])
 
+    def marker_problems(self, path: str, *, expected_sha256: str | None = None) -> list[str]:
+        """Integrity problems that stop running ``path`` as root (empty when safe)."""
+        if self.marker_binary is None:
+            return [f"the marker executable {path} is missing; build it with the `marker` command"]
+        problems: list[str] = []
+        if self.marker_uid is None or self.marker_mode is None:
+            problems.append(f"the marker executable {path} ownership and permissions could not be verified; "
+                            "reinstall it with the `marker --rebuild --apply` command")
+        else:
+            if self.marker_uid != 0:
+                problems.append(f"the marker executable {path} is owned by uid {self.marker_uid}, expected root "
+                                "(uid 0); reinstall it with the `marker --rebuild --apply` command")
+            if self.marker_mode & 0o022:
+                problems.append(f"the marker executable {path} has group/world-writable mode {self.marker_mode:04o}; "
+                                "reinstall it with the `marker --rebuild --apply` command")
+        expected_sources: list[tuple[str, str]] = []
+        if expected_sha256 is not None:
+            expected_sources.append(("configured", expected_sha256.lower()))
+        if self.marker_expected_sha256 is not None:
+            expected_sources.append(("recorded digest", self.marker_expected_sha256.lower()))
+        recorded = (self.record or {}).get("marker_sha256")
+        if isinstance(recorded, str) and len(recorded) == 64:
+            expected_sources.append(("state record", recorded.lower()))
+        actual = self.marker_binary.lower()
+        for label, expected in expected_sources:
+            if actual != expected:
+                problems.append(f"the marker executable {path} sha256 {actual} does not match {label} {expected}; "
+                                "reinstall it with the `marker --rebuild --apply` command")
+        return problems
+
 
 def parse_sections(stdout: str) -> dict[str, str]:
     """``@@<name>`` blocks of a script's output, by name."""
@@ -543,7 +577,23 @@ def parse(position: int, name: str, ssh: str, *, returncode: int, stdout: str, s
         state.filters[netdev] = parse_filters(raw.get(f"filters:{netdev}", ""), problems, netdev)
     state.markers = parse_markers(raw.get("markers", ""))
     binary = raw.get("marker-binary", "").split()
-    state.marker_binary = binary[0] if binary and len(binary[0]) == 64 else None
+    state.marker_binary = (binary[0].lower()
+                           if binary and len(binary[0]) == 64 and all(c in "0123456789abcdef" for c in binary[0].lower())
+                           else None)
+    meta = raw.get("marker-stat", "").split()
+    if len(meta) >= 3 and meta[0].isdigit() and meta[1].isdigit():
+        try:
+            state.marker_uid = int(meta[0])
+            state.marker_gid = int(meta[1])
+            state.marker_mode = int(meta[2], 8)
+        except ValueError:
+            pass
+    expected = raw.get("marker-sha256", "").split()
+    state.marker_expected_sha256 = (
+        expected[0].lower()
+        if expected and len(expected[0]) == 64 and all(c in "0123456789abcdef" for c in expected[0].lower())
+        else None
+    )
     for device in RDMA_DEVICES:
         text = raw.get(f"marker-log:{device}", "").strip()
         first = text.splitlines()[0] if text else ""

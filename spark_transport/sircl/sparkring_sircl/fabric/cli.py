@@ -106,7 +106,8 @@ def _marker_command(site: Site, positions: list[int], executor: ops.Executor, ar
                     marker: commands.MarkerConfig) -> int:
     states = ops.gather(site, positions, executor, marker)
     print(report.render_marker_status(states, marker))
-    targets = [p for p in positions if states[p].reachable and (args.rebuild or states[p].marker_binary is None)]
+    targets = [p for p in positions if states[p].reachable and (
+        args.rebuild or bool(states[p].marker_problems(marker.path, expected_sha256=marker.expected_sha256)))]
     if not targets:
         print("every reachable Spark has the marker executable")
         return 0 if all(states[p].reachable for p in positions) else 1
