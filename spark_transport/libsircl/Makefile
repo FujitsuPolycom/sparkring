@@ -50,7 +50,12 @@ LINKS_SOURCES = kernels/sircl_links.cu
 LINKS_FATBIN = $(PACK_DIR)/sircl_links.fatbin
 P2P_SOURCES = kernels/sircl_p2p.cu
 P2P_FATBIN = $(PACK_DIR)/sircl_p2p.fatbin
-PACKS = $(FATBIN) $(FOLD_FATBIN) $(LINKS_FATBIN) $(P2P_FATBIN)
+EP_SOURCES = kernels/sircl_ep.cu
+EP_FATBIN = $(PACK_DIR)/sircl_ep.fatbin
+PACKS = $(FATBIN) $(FOLD_FATBIN) $(LINKS_FATBIN) $(P2P_FATBIN) $(EP_FATBIN)
+EP_C_SOURCES = src/ep.c src/ep_pack.c
+EP_OBJECTS = $(EP_C_SOURCES:src/%.c=$(BUILD)/%.o) $(BUILD)/cuda_api.o $(BUILD)/ep_fatbin.o
+-include $(EP_C_SOURCES:src/%.c=$(BUILD)/%.d)
 # SIRCL's point-to-point native library is vendored byte-identical (src/transport/sircl_p2p_proxy.c, SHA-256
 # in its .sha256 file); the build refuses a copy of other contents. P2P_FEATURES=1 (the default) compiles the
 # engine's setup check of the library's local feature word (p2p_local_features bit 0: p2p_destroy counts
@@ -65,10 +70,10 @@ NVCCFLAGS = -O3 -std=c++17 -gencode arch=compute_120,code=sm_120 -gencode arch=c
 # The architectures the packs hold (the code= values), which a pack-load error names.
 comma := ,
 PACK_ARCHITECTURES = $(patsubst code=%,%,$(filter code=%,$(subst $(comma), ,$(NVCCFLAGS))))
-$(BUILD)/kernelpack.o: override CPPFLAGS += -DSCCL_PACK_ARCHITECTURES='"$(PACK_ARCHITECTURES)"'
+$(BUILD)/kernelpack.o $(BUILD)/ep_pack.o: override CPPFLAGS += -DSCCL_PACK_ARCHITECTURES='"$(PACK_ARCHITECTURES)"'
 
 .PHONY: all check clean generate kernels emulation-tools mpi-shim
-all: $(BUILD)/libsircl.so
+all: $(BUILD)/libsircl.so $(BUILD)/libsircl_ep.so
 
 $(BUILD) $(BUILD)/transport:
 	mkdir -p $@
@@ -128,6 +133,9 @@ $(LINKS_FATBIN): $(LINKS_SOURCES) $(KERNEL_HEADERS) | $(PACK_DIR)
 $(P2P_FATBIN): $(P2P_SOURCES) $(KERNEL_HEADERS) | $(PACK_DIR)
 	$(NVCC) $(NVCCFLAGS) -fatbin -o $@ $(P2P_SOURCES) || \
 	  { echo "building $@ needs nvcc (NVCC=$(NVCC); CUDA 13.3 or later)"; exit 1; }
+$(EP_FATBIN): $(EP_SOURCES) $(KERNEL_HEADERS) | $(PACK_DIR)
+	$(NVCC) $(NVCCFLAGS) -fatbin -o $@ $(EP_SOURCES) || \
+	  { echo "building $@ needs nvcc (NVCC=$(NVCC); CUDA 13.3 or later)"; exit 1; }
 kernels: $(PACKS)
 $(BUILD)/kernels_fatbin.c: $(FATBIN) tools/embed_fatbin.py | $(BUILD)
 	$(PYTHON) tools/embed_fatbin.py $(FATBIN) $@
@@ -137,7 +145,9 @@ $(BUILD)/links_fatbin.c: $(LINKS_FATBIN) tools/embed_fatbin.py | $(BUILD)
 	$(PYTHON) tools/embed_fatbin.py $(LINKS_FATBIN) $@ --symbol sccl_links_fatbin
 $(BUILD)/p2p_fatbin.c: $(P2P_FATBIN) tools/embed_fatbin.py | $(BUILD)
 	$(PYTHON) tools/embed_fatbin.py $(P2P_FATBIN) $@ --symbol sccl_p2p_fatbin
-$(BUILD)/kernels_fatbin.o $(BUILD)/fold_fatbin.o $(BUILD)/links_fatbin.o $(BUILD)/p2p_fatbin.o: $(BUILD)/%.o: $(BUILD)/%.c
+$(BUILD)/ep_fatbin.c: $(EP_FATBIN) tools/embed_fatbin.py | $(BUILD)
+	$(PYTHON) tools/embed_fatbin.py $(EP_FATBIN) $@ --symbol sccl_ep_fatbin
+$(BUILD)/kernels_fatbin.o $(BUILD)/fold_fatbin.o $(BUILD)/links_fatbin.o $(BUILD)/p2p_fatbin.o $(BUILD)/ep_fatbin.o: $(BUILD)/%.o: $(BUILD)/%.c
 	$(CC) -fPIC -O0 -c $< -o $@
 # The file is libsircl.so.<version>; its SONAME is the interface name libnccl.so.2, which the dynamic linker
 # and ctypes.CDLL("libnccl.so.2") resolve. libsircl.so is a development link to it.
@@ -147,6 +157,12 @@ $(BUILD)/libsircl.so: $(BUILD)/libsircl.so.$(VERSION)
 $(filter $(BUILD)/transport/%.o,$(OBJECTS)): Makefile
 $(BUILD)/libsircl.so.$(VERSION): $(OBJECTS) exports.map $(BUILD)/entries.ok Makefile
 	$(CC) -shared -pthread $(LDFLAGS) $(HARDENING_LDFLAGS) -Wl,-soname,libnccl.so.2 -Wl,-Bsymbolic-functions -Wl,--version-script=exports.map -o $@ $(OBJECTS) -ldl
+# Companion SIRCL-EP shared library: strictly isolated from libnccl.so.2, linked against libnccl.so.2 via
+# the generic sirclP2pChannelExec bridge and exporting only sirclEp* symbols (exports_ep.map).
+$(BUILD)/libsircl_ep.so: $(BUILD)/libsircl_ep.so.$(VERSION)
+	ln -sf libsircl_ep.so.$(VERSION) $@
+$(BUILD)/libsircl_ep.so.$(VERSION): $(EP_OBJECTS) $(BUILD)/libsircl.so.$(VERSION) exports_ep.map $(BUILD)/entries.ok Makefile
+	$(CC) -shared -pthread $(LDFLAGS) $(HARDENING_LDFLAGS) -Wl,-soname,libsircl_ep.so.0 -Wl,-Bsymbolic-functions -Wl,--version-script=exports_ep.map -Wl,-rpath,'$$ORIGIN' -o $@ $(EP_OBJECTS) $(BUILD)/libsircl.so.$(VERSION) -ldl
 
 # The kernel-entry check (tests/check_entries.c): the library's pack loader runs on the embedded fatbins
 # through a stand-in CUDA driver (tests/fake_cuda.c) that reads their cubins offline, so every entry the
@@ -155,8 +171,9 @@ ARCHITECTURES = $(words $(filter -gencode,$(NVCCFLAGS)))
 $(BUILD)/fake-cuda/libcuda.so.1: tests/fake_cuda.c | $(BUILD)
 	mkdir -p $(BUILD)/fake-cuda
 	$(CC) -std=c11 -O2 -fPIC -Wall -Wextra -Werror -fvisibility=hidden -shared -Wl,-soname,libcuda.so.1 -o $@ $<
-$(BUILD)/check_entries: tests/check_entries.c $(BUILD)/kernelpack.o $(BUILD)/cuda_api.o $(BUILD)/kernels_fatbin.o \
-                        $(BUILD)/fold_fatbin.o $(BUILD)/links_fatbin.o $(BUILD)/p2p_fatbin.o
+$(BUILD)/check_entries: tests/check_entries.c $(BUILD)/kernelpack.o $(BUILD)/ep_pack.o $(BUILD)/cuda_api.o \
+                        $(BUILD)/kernels_fatbin.o $(BUILD)/fold_fatbin.o $(BUILD)/links_fatbin.o \
+                        $(BUILD)/p2p_fatbin.o $(BUILD)/ep_fatbin.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ -o $@ -ldl
 $(BUILD)/entries.ok: $(BUILD)/check_entries $(BUILD)/fake-cuda/libcuda.so.1
 	LD_LIBRARY_PATH=$(abspath $(BUILD)/fake-cuda) $(BUILD)/check_entries $(ARCHITECTURES)

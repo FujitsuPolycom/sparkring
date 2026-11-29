@@ -60,6 +60,7 @@ import os
 import threading
 import weakref
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -87,6 +88,7 @@ except ImportError:  # offline imports: install() refuses this base
     ALL2ALL_BASE_IS_STUB = True
 
 ENV_FLAG = "SIRCL_EP_ALL2ALL"
+ENV_EP_LIB = "SIRCL_EP_LIB"
 ENV_MAX_TOKENS = "SIRCL_EP_MAX_TOKENS"
 ENV_PREALLOC_TOKENS = "SIRCL_EP_PREALLOC_TOKENS"
 ENV_STATIC_A2A = "SIRCL_EP_STATIC_A2A"
@@ -318,6 +320,7 @@ class _ActiveEpCall:
     dtype: torch.dtype = torch.bfloat16
     device: torch.device | None = None
     lib: Any = None
+    nccl_lib: Any = None
     comm: Any = None
     arena: _EpArena | None = None
     workspace: Any = None
@@ -329,9 +332,10 @@ class _ActiveEpCall:
 class SirclEpAll2AllManager(_AgRsAll2AllManager):
     """Drop-in ``AgRsAll2AllManager`` replacement backed by ``sirclEpDispatch``/``sirclEpCombine``."""
 
-    def __init__(self, cpu_group, tcp_store_group=None, device_comm=None):
+    def __init__(self, cpu_group, tcp_store_group=None, device_comm=None, ep_lib=None):
         super().__init__(cpu_group, tcp_store_group)
         self._device_comm = device_comm
+        self._ep_lib = ep_lib
         self._workspace: torch.Tensor | None = None
         self._workspace_bytes: int = 0
         self._retired: list[torch.Tensor] = []
@@ -464,7 +468,7 @@ class SirclEpAll2AllManager(_AgRsAll2AllManager):
 
     def _resolve_sircl(self, dist_group: Any):
         if self._disabled_reason is not None:
-            return None, None, 0, 0
+            return None, None, None, 0, 0
         comm_obj = None
         if self._device_comm is not None:
             comm_obj = getattr(self._device_comm, "pynccl_comm", None)
@@ -473,21 +477,28 @@ class SirclEpAll2AllManager(_AgRsAll2AllManager):
             if dcomm is not None:
                 comm_obj = getattr(dcomm, "pynccl_comm", None)
         if comm_obj is None or getattr(comm_obj, "disabled", False):
-            return None, None, 0, 0
+            return None, None, None, 0, 0
         nccl_wrap = getattr(comm_obj, "nccl", None)
-        lib = getattr(nccl_wrap, "lib", None) if nccl_wrap is not None else None
+        nccl_lib = getattr(nccl_wrap, "lib", None) if nccl_wrap is not None else None
         comm = getattr(comm_obj, "comm", None)
-        if lib is None or comm is None:
-            return None, None, 0, 0
-        if not _bind_ep_prototypes(lib):
-            self._disabled_reason = "libsircl lacks sirclEpDispatch/sirclEpCombine"
-            logger.warning("SirclEpAll2AllManager disabled: %s", self._disabled_reason)
-            return None, None, 0, 0
+        if nccl_lib is None or comm is None:
+            return None, None, None, 0, 0
         world = int(getattr(comm_obj, "world_size", dist_group.world_size))
         rank = int(getattr(comm_obj, "rank", dist_group.rank_in_group))
         if world < 3 or world > 8 or world != int(dist_group.world_size):
-            return None, None, 0, 0
-        return lib, comm, world, rank
+            return None, None, None, 0, 0
+        ep_lib = self._ep_lib
+        if ep_lib is None:
+            if not isinstance(nccl_lib, ctypes.CDLL) and _has_ep_symbols(nccl_lib):
+                ep_lib = nccl_lib
+            else:
+                ep_lib = load_ep_library(nccl_lib)
+            self._ep_lib = ep_lib
+        if not _bind_ep_prototypes(ep_lib, nccl_lib=nccl_lib):
+            raise RuntimeError(
+                "SIRCL-EP companion library lacks sirclEpWorkspaceBytes/sirclEpDispatch/sirclEpCombine"
+            )
+        return ep_lib, nccl_lib, comm, world, rank
 
     def _ensure_workspace(
         self,
@@ -564,7 +575,7 @@ class SirclEpAll2AllManager(_AgRsAll2AllManager):
     ):
         meta = getattr(_ACTIVE_META, "current", None)
         dist_group = self._get_comm_group(is_sequence_parallel)
-        lib, comm, world, rank = self._resolve_sircl(dist_group)
+        lib, nccl_lib, comm, world, rank = self._resolve_sircl(dist_group)
         can_use = (
             lib is not None
             and extra_tensors is None
@@ -687,7 +698,7 @@ class SirclEpAll2AllManager(_AgRsAll2AllManager):
             )
         )
         if rc != 0:
-            err_text = _last_error(lib, comm)
+            err_text = _last_error(nccl_lib, comm)
             if self.sircl_dispatches == 0:
                 self._disabled_reason = f"sirclEpDispatch returned rc={rc}" + (
                     f" ({err_text})" if err_text else ""
@@ -740,6 +751,7 @@ class SirclEpAll2AllManager(_AgRsAll2AllManager):
             dtype=h_in.dtype,
             device=hidden_states.device,
             lib=lib,
+            nccl_lib=nccl_lib,
             comm=comm,
             arena=arena,
             workspace=ws,
@@ -779,7 +791,7 @@ class SirclEpAll2AllManager(_AgRsAll2AllManager):
             )
         )
         if rc != 0:
-            err_text = _last_error(call.lib, call.comm)
+            err_text = _last_error(call.nccl_lib or call.lib, call.comm)
             raise RuntimeError(
                 f"sirclEpCombine failed with rc={rc}"
                 f" (rank={call.rank} num_tokens={call.num_tokens} max_tokens={call.max_tokens}"
@@ -792,53 +804,124 @@ class SirclEpAll2AllManager(_AgRsAll2AllManager):
         return h_out
 
 
-def _bind_ep_prototypes(lib: ctypes.CDLL) -> bool:
-    if not (
+def _has_ep_symbols(lib: Any) -> bool:
+    return bool(
         hasattr(lib, "sirclEpWorkspaceBytes")
         and hasattr(lib, "sirclEpDispatch")
         and hasattr(lib, "sirclEpCombine")
-    ):
+    )
+
+
+def _ep_library_candidates(nccl_lib: Any = None) -> list[str]:
+    candidates: list[str] = []
+    seen: set[str] = set()
+    raw_name = getattr(nccl_lib, "_name", "") if nccl_lib is not None else ""
+    if isinstance(raw_name, str) and raw_name:
+        lib_path = Path(raw_name)
+        if lib_path.parent != Path(".") or os.sep in raw_name:
+            for base in (lib_path, Path(os.path.realpath(raw_name))):
+                sibling = str(base.with_name("libsircl_ep.so"))
+                if sibling not in seen:
+                    seen.add(sibling)
+                    candidates.append(sibling)
+    if "libsircl_ep.so" not in seen:
+        candidates.append("libsircl_ep.so")
+    return candidates
+
+
+def load_ep_library(nccl_lib: Any = None, environ=None, loader=ctypes.CDLL) -> Any:
+    """Load companion ``libsircl_ep.so`` (fail-closed if missing or incomplete).
+
+    Resolution order:
+    1. ``SIRCL_EP_LIB`` when set (exact path; fails closed if missing/unloadable).
+    2. Sibling ``libsircl_ep.so`` next to the loaded ``libsircl.so`` (and its realpath).
+    3. Dynamic linker search path (``libsircl_ep.so``).
+    """
+    env = os.environ if environ is None else environ
+    explicit = env.get(ENV_EP_LIB, "").strip()
+    if explicit:
+        try:
+            ep_lib = loader(explicit)
+        except OSError as exc:
+            raise RuntimeError(
+                f"SIRCL-EP companion library {ENV_EP_LIB}={explicit!r} could not be loaded: {exc}"
+            ) from exc
+        if not _bind_ep_prototypes(ep_lib, nccl_lib=nccl_lib):
+            raise RuntimeError(
+                f"SIRCL-EP companion library {ENV_EP_LIB}={explicit!r} lacks "
+                "sirclEpWorkspaceBytes/sirclEpDispatch/sirclEpCombine"
+            )
+        return ep_lib
+
+    errors: list[str] = []
+    candidates = _ep_library_candidates(nccl_lib)
+    for candidate in candidates:
+        if candidate != "libsircl_ep.so" and not Path(candidate).exists():
+            errors.append(f"{candidate} (not found)")
+            continue
+        try:
+            ep_lib = loader(candidate)
+        except OSError as exc:
+            errors.append(f"{candidate} ({exc})")
+            continue
+        if not _bind_ep_prototypes(ep_lib, nccl_lib=nccl_lib):
+            raise RuntimeError(
+                f"SIRCL-EP companion library {candidate!r} lacks "
+                "sirclEpWorkspaceBytes/sirclEpDispatch/sirclEpCombine"
+            )
+        return ep_lib
+
+    searched = ", ".join(errors) if errors else ", ".join(candidates)
+    raise RuntimeError(
+        "SIRCL-EP requires companion library libsircl_ep.so (split from libnccl.so.2), "
+        f"but it could not be loaded (searched: {searched}); set {ENV_EP_LIB}=/path/to/libsircl_ep.so "
+        "or place libsircl_ep.so beside libsircl.so"
+    )
+
+
+def _bind_ep_prototypes(lib: Any, nccl_lib: Any = None) -> bool:
+    if not _has_ep_symbols(lib):
         return False
-    if getattr(lib, "_sircl_ep_bound", False):
-        return True
-    lib.sirclEpWorkspaceBytes.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_size_t]
-    lib.sirclEpWorkspaceBytes.restype = ctypes.c_size_t
-    lib.sirclEpDispatch.argtypes = [
-        ctypes.c_void_p,  # hidden_in
-        ctypes.c_void_p,  # topk_ids_in
-        ctypes.c_void_p,  # topk_weights_in
-        ctypes.c_void_p,  # hidden_out
-        ctypes.c_void_p,  # topk_ids_out
-        ctypes.c_void_p,  # topk_weights_out
-        ctypes.c_void_p,  # recv_counts_out
-        ctypes.c_void_p,  # workspace
-        ctypes.c_size_t,  # workspace_bytes
-        ctypes.c_int,     # num_tokens
-        ctypes.c_int,     # max_tokens
-        ctypes.c_size_t,  # hidden_bytes
-        ctypes.c_int,     # top_k
-        ctypes.c_int,     # num_experts
-        ctypes.c_void_p,  # comm
-        ctypes.c_void_p,  # stream
-    ]
-    lib.sirclEpDispatch.restype = ctypes.c_int
-    lib.sirclEpCombine.argtypes = [
-        ctypes.c_void_p,  # expert_out_in
-        ctypes.c_void_p,  # hidden_out
-        ctypes.c_void_p,  # workspace
-        ctypes.c_size_t,  # workspace_bytes
-        ctypes.c_int,     # num_tokens
-        ctypes.c_int,     # max_tokens
-        ctypes.c_size_t,  # hidden_dim
-        ctypes.c_int,     # datatype
-        ctypes.c_void_p,  # comm
-        ctypes.c_void_p,  # stream
-    ]
-    lib.sirclEpCombine.restype = ctypes.c_int
-    if hasattr(lib, "ncclGetLastError"):
-        lib.ncclGetLastError.argtypes = [ctypes.c_void_p]
-        lib.ncclGetLastError.restype = ctypes.c_char_p
-    lib._sircl_ep_bound = True
+    if not getattr(lib, "_sircl_ep_bound", False):
+        lib.sirclEpWorkspaceBytes.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_size_t]
+        lib.sirclEpWorkspaceBytes.restype = ctypes.c_size_t
+        lib.sirclEpDispatch.argtypes = [
+            ctypes.c_void_p,  # hidden_in
+            ctypes.c_void_p,  # topk_ids_in
+            ctypes.c_void_p,  # topk_weights_in
+            ctypes.c_void_p,  # hidden_out
+            ctypes.c_void_p,  # topk_ids_out
+            ctypes.c_void_p,  # topk_weights_out
+            ctypes.c_void_p,  # recv_counts_out
+            ctypes.c_void_p,  # workspace
+            ctypes.c_size_t,  # workspace_bytes
+            ctypes.c_int,     # num_tokens
+            ctypes.c_int,     # max_tokens
+            ctypes.c_size_t,  # hidden_bytes
+            ctypes.c_int,     # top_k
+            ctypes.c_int,     # num_experts
+            ctypes.c_void_p,  # comm
+            ctypes.c_void_p,  # stream
+        ]
+        lib.sirclEpDispatch.restype = ctypes.c_int
+        lib.sirclEpCombine.argtypes = [
+            ctypes.c_void_p,  # expert_out_in
+            ctypes.c_void_p,  # hidden_out
+            ctypes.c_void_p,  # workspace
+            ctypes.c_size_t,  # workspace_bytes
+            ctypes.c_int,     # num_tokens
+            ctypes.c_int,     # max_tokens
+            ctypes.c_size_t,  # hidden_dim
+            ctypes.c_int,     # datatype
+            ctypes.c_void_p,  # comm
+            ctypes.c_void_p,  # stream
+        ]
+        lib.sirclEpCombine.restype = ctypes.c_int
+        lib._sircl_ep_bound = True
+    err_lib = nccl_lib if nccl_lib is not None else lib
+    if hasattr(err_lib, "ncclGetLastError"):
+        err_lib.ncclGetLastError.argtypes = [ctypes.c_void_p]
+        err_lib.ncclGetLastError.restype = ctypes.c_char_p
     return True
 
 

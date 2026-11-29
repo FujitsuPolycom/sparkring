@@ -492,17 +492,13 @@ struct sccl_engine {
   uint32_t p2p_window[MAX_WORLD][MAX_LANES];
   int p2p_windowed;
   sccl_CUfunction p2p_fn[2];
-  sccl_CUfunction ep_dispatch_fn, ep_combine_xfer_fn, ep_combine_reduce_fn[SCCL_DT_COUNT];
-  /* Cooperative co-residency verification for SIRCL-EP (computed once in p2p_open with e->ctx current). */
-  int ep_coop_ok;
-  char ep_coop_reason[256];
   p2p_channel p2p_ch[2][MAX_WORLD];
   sccl_CUevent p2p_ready;
   uint64_t p2p_check_ns;
   /* Lock-free safe publication of p2p_fault: 0=empty, 1=writing, 2=published (GCC atomics). */
   int p2p_fault_state;
   char p2p_fault[300];
-  _Atomic uint64_t p2p_staged, p2p_refused, ep_dispatches, ep_combines;
+  _Atomic uint64_t p2p_staged, p2p_refused, p2p_ext_ops[2];
   /* receipts */
   _Atomic uint64_t ops[SCCL_ALG_COUNT][SCCL_DT_COUNT];
   _Atomic uint64_t gather_calls, gather_ops, gather_bytes, gather_padded;
@@ -2040,48 +2036,9 @@ static int p2p_open(sccl_engine *e, const route_table *routes, char *err, size_t
   uint32_t p2p_wait = __atomic_load_n(&e->serving, __ATOMIC_ACQUIRE) ? s->serving_wait_us : s->startup_wait_us;
   __atomic_store_n((uint32_t *)&e->p2p_ctrl[P2P_C_WAIT_LIMIT_US], p2p_wait, __ATOMIC_RELEASE);
   if (sccl_kp_p2p_function(e->ctx, 1, (int)s->p2p_unroll, &e->p2p_fn[1]) ||
-      sccl_kp_p2p_function(e->ctx, 0, (int)s->p2p_unroll, &e->p2p_fn[0]) ||
-      sccl_kp_ep_functions(e->ctx, &e->ep_dispatch_fn, &e->ep_combine_xfer_fn, e->ep_combine_reduce_fn)) {
+      sccl_kp_p2p_function(e->ctx, 0, (int)s->p2p_unroll, &e->p2p_fn[0])) {
     put_error(err, len, "%s", sccl_kp_error());
     return -1;
-  }
-  /* Verify cooperative launch and full-grid co-residency (2 * world CTAs) once here while e->ctx is
-   * current, so sirclEpDispatch and sirclEpCombine can fail closed if the device cannot co-schedule
-   * all sender and receiver CTAs simultaneously without risking co-scheduling deadlock. */
-  e->ep_coop_ok = 0;
-  if (!cu->LaunchCooperativeKernel || !cu->OccupancyMaxActiveBlocksPerMultiprocessor) {
-    snprintf(e->ep_coop_reason, sizeof e->ep_coop_reason,
-             "CUDA driver lacks cuLaunchCooperativeKernel or cuOccupancyMaxActiveBlocksPerMultiprocessor");
-  } else {
-    int coop = 0, sm_count = 0, max_dispatch = 0, max_combine = 0;
-    sccl_CUresult r1 = cu->DeviceGetAttribute(&coop, SCCL_CU_DEVICE_ATTRIBUTE_COOPERATIVE_LAUNCH, e->device);
-    sccl_CUresult r2 = cu->DeviceGetAttribute(&sm_count, SCCL_CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, e->device);
-    sccl_CUresult r3 =
-        cu->OccupancyMaxActiveBlocksPerMultiprocessor(&max_dispatch, e->ep_dispatch_fn, SCCL_EP_THREADS, 0);
-    sccl_CUresult r4 =
-        cu->OccupancyMaxActiveBlocksPerMultiprocessor(&max_combine, e->ep_combine_xfer_fn, SCCL_EP_THREADS, 0);
-    unsigned need_ctas = (unsigned)(2 * e->world);
-    if (r1 != SCCL_CUDA_SUCCESS || r2 != SCCL_CUDA_SUCCESS || r3 != SCCL_CUDA_SUCCESS || r4 != SCCL_CUDA_SUCCESS) {
-      snprintf(e->ep_coop_reason, sizeof e->ep_coop_reason,
-               "querying cooperative launch occupancy failed (%s)",
-               sccl_cuda_result_text(r1 != SCCL_CUDA_SUCCESS   ? r1
-                                     : r2 != SCCL_CUDA_SUCCESS ? r2
-                                     : r3 != SCCL_CUDA_SUCCESS ? r3
-                                                               : r4));
-    } else if (!coop) {
-      snprintf(e->ep_coop_reason, sizeof e->ep_coop_reason,
-               "device %d does not support cooperative kernel launch (CU_DEVICE_ATTRIBUTE_COOPERATIVE_LAUNCH=0)",
-               e->device);
-    } else if (sm_count <= 0 || max_dispatch <= 0 || max_combine <= 0 ||
-               (uint64_t)sm_count * (uint64_t)max_dispatch < need_ctas ||
-               (uint64_t)sm_count * (uint64_t)max_combine < need_ctas) {
-      snprintf(e->ep_coop_reason, sizeof e->ep_coop_reason,
-               "device %d (%d SMs, dispatch=%d blocks/SM, combine=%d blocks/SM) cannot guarantee co-residency of "
-               "%u cooperative CTAs required for deadlock-free SIRCL-EP",
-               e->device, sm_count, max_dispatch, max_combine, need_ctas);
-    } else {
-      e->ep_coop_ok = 1;
-    }
   }
   if (cuda_check(cu->EventCreate(&e->p2p_ready, SCCL_CU_EVENT_DISABLE_TIMING), "creating the point-to-point "
                  "order event", err, len))
@@ -4716,36 +4673,31 @@ ncclResult_t sccl_engine_p2p(sccl_engine *e, const sccl_p2p_op *ops, unsigned co
   return end_call(e, &call, result, err, len);
 }
 
-/* -- SIRCL-EP: GPU-driven dynamic variable-length MoE dispatch & combine ------------------------------- */
+/* -- Generic P2P channel execution bridge for companion libraries ------------------------------------- */
 
-size_t sccl_engine_ep_workspace_bytes(int world, int max_tokens, size_t hidden_bytes) {
-  if (world < 1 || world > MAX_WORLD || max_tokens < 1 || hidden_bytes < PACK || (hidden_bytes % PACK) != 0) return 0;
-  uint64_t w = (uint64_t)world, m = (uint64_t)max_tokens, h = (uint64_t)hidden_bytes;
-  if (m > UINT64_MAX / w / 4u) return 0;
-  uint64_t idx_bytes = round_up(w * m * 4u, 64u);
-  if (h > (UINT64_MAX - 64u - 2u * idx_bytes) / (w * m)) return 0;
-  uint64_t recv_bytes = round_up(w * m * h, 64u);
-  return (size_t)(64u + 2u * idx_bytes + recv_bytes);
-}
-
-static ncclResult_t ep_check_ready(sccl_engine *e, const char *what, char *err, size_t len) {
-  if (e->world < 3 || !e->shared.p2p_on || !e->p2p) {
-    put_error(err, len, "%s: requires a communicator of 3 to %d ranks created with LIBSIRCL_P2P_CHANNELS=on", what,
-              MAX_WORLD);
+ncclResult_t sccl_engine_p2p_channel_exec(sccl_engine *e, cudaStream_t stream_handle, const char *op_name,
+                                          int min_world, int require_all_peers, unsigned counter_slot,
+                                          sircl_p2p_channel_fn fn, void *user_ctx, char *err, size_t len) {
+  const char *what = op_name && *op_name ? op_name : "sirclP2pChannelExec";
+  if (!fn) {
+    put_error(err, len, "%s: callback is NULL", what);
+    return ncclInvalidArgument;
+  }
+  int min_w = min_world > 2 ? min_world : 2;
+  if (e->world < min_w || !e->shared.p2p_on || !e->p2p) {
+    put_error(err, len, "%s: requires a communicator of %d to %d ranks created with LIBSIRCL_P2P_CHANNELS=on", what,
+              min_w, MAX_WORLD);
     return ncclInvalidUsage;
   }
-  if (!e->ep_coop_ok) {
-    put_error(err, len, "%s: cooperative co-scheduling unavailable: %s", what,
-              e->ep_coop_reason[0] ? e->ep_coop_reason : "unknown reason");
-    return ncclInvalidUsage;
-  }
-  for (int p = 0; p < e->world; ++p) {
-    if (p == e->rank) continue;
-    char why[400];
-    if (p2p_refusal(e, p, why, sizeof why)) {
-      atomic_fetch_add_explicit(&e->p2p_refused, 1, memory_order_relaxed);
-      put_error(err, len, "%s: rank %d: %s", what, p, why);
-      return ncclInvalidUsage;
+  if (require_all_peers) {
+    for (int p = 0; p < e->world; ++p) {
+      if (p == e->rank) continue;
+      char why[400];
+      if (p2p_refusal(e, p, why, sizeof why)) {
+        atomic_fetch_add_explicit(&e->p2p_refused, 1, memory_order_relaxed);
+        put_error(err, len, "%s: rank %d: %s", what, p, why);
+        return ncclInvalidUsage;
+      }
     }
   }
   char message[400];
@@ -4754,179 +4706,42 @@ static ncclResult_t ep_check_ready(sccl_engine *e, const char *what, char *err, 
     put_error(err, len, "%s", message);
     return health;
   }
-  return ncclSuccess;
-}
-
-static void ep_fill_common(const sccl_engine *e, sccl_ep_args *a, void *workspace, int num_tokens, int max_tokens,
-                           size_t hidden_bytes, int top_k, int num_experts, uint32_t wire_row_bytes) {
-  memset(a, 0, sizeof *a);
-  a->workspace = (sccl_CUdeviceptr)(uintptr_t)workspace;
-  a->p2p_dev = e->p2p_dev;
-  a->p2p_counters = e->p2p_counters;
-  a->layout_control = e->p2p_layout[P2P_L_CONTROL];
-  a->layout_block = e->p2p_layout[P2P_L_BLOCK];
-  a->slot_bytes = e->shared.p2p_slot_bytes;
-  a->recv_off = e->p2p_layout[P2P_L_RECV];
-  a->send_off = e->p2p_layout[P2P_L_SEND];
-  a->flag_off = e->p2p_layout[P2P_L_FLAG];
-  a->desc_off = e->p2p_layout[P2P_L_DESC];
-  a->ready_off = e->p2p_layout[P2P_L_READY];
-  a->consumed_off = e->p2p_layout[P2P_L_CONSUMED];
-  a->sent_off = e->p2p_layout[P2P_L_SENT];
-  a->world = e->world;
-  a->rank = e->rank;
-  a->num_tokens = num_tokens;
-  a->max_tokens = max_tokens;
-  a->hidden_bytes = (int32_t)hidden_bytes;
-  a->top_k = top_k;
-  a->num_experts = num_experts;
-  a->slots = e->shared.p2p_slots;
-  a->lanes = (uint32_t)e->lanes;
-  a->wire_row_bytes = wire_row_bytes;
-}
-
-ncclResult_t sccl_engine_ep_dispatch(sccl_engine *e, const void *hidden_in, const int *topk_ids_in,
-                                     const float *topk_weights_in, void *hidden_out, int *topk_ids_out,
-                                     float *topk_weights_out, int *recv_counts_out, void *workspace,
-                                     size_t workspace_bytes, int num_tokens, int max_tokens, size_t hidden_bytes,
-                                     int top_k, int num_experts, cudaStream_t stream_handle, char *err, size_t len) {
-  ncclResult_t ready = ep_check_ready(e, "sirclEpDispatch", err, len);
-  if (ready != ncclSuccess) return ready;
-  if (max_tokens < 1 || num_tokens < 0 || num_tokens > max_tokens) {
-    put_error(err, len, "sirclEpDispatch: invalid num_tokens=%d max_tokens=%d", num_tokens, max_tokens);
-    return ncclInvalidArgument;
-  }
-  if (hidden_bytes < PACK || (hidden_bytes % PACK) != 0 || hidden_bytes > (size_t)INT32_MAX) {
-    put_error(err, len, "sirclEpDispatch: hidden_bytes=%zu must be a positive multiple of 16", hidden_bytes);
-    return ncclInvalidArgument;
-  }
-  if (top_k < 1 || top_k > SCCL_EP_MAX_TOPK) {
-    put_error(err, len, "sirclEpDispatch: top_k=%d must be in 1..%d", top_k, SCCL_EP_MAX_TOPK);
-    return ncclInvalidArgument;
-  }
-  if (num_experts < e->world || (num_experts % e->world) != 0) {
-    put_error(err, len, "sirclEpDispatch: num_experts=%d must be a positive multiple of world=%d", num_experts,
-              e->world);
-    return ncclInvalidArgument;
-  }
-  uint64_t wire_row = round_up((uint64_t)hidden_bytes + (uint64_t)top_k * 8u, PACK);
-  if (wire_row > e->shared.p2p_slot_bytes || wire_row > UINT32_MAX) {
-    put_error(err, len, "sirclEpDispatch: wire row (%" PRIu64 " bytes) exceeds SIRCL_P2P_SLOT_BYTES (%" PRIu64 ")",
-              wire_row, e->shared.p2p_slot_bytes);
-    return ncclInvalidArgument;
-  }
-  size_t need = sccl_engine_ep_workspace_bytes(e->world, max_tokens, hidden_bytes);
-  if (!workspace || workspace_bytes < need || ((uintptr_t)workspace % PACK) != 0) {
-    put_error(err, len, "sirclEpDispatch: workspace must be 16-byte aligned and at least %zu bytes (got %zu)", need,
-              workspace_bytes);
-    return ncclInvalidArgument;
-  }
-  if (!hidden_out || !topk_ids_out || !topk_weights_out || ((uintptr_t)hidden_out % PACK) != 0) {
-    put_error(err, len, "sirclEpDispatch: output buffers must be non-NULL and hidden_out 16-byte aligned");
-    return ncclInvalidArgument;
-  }
-  if (num_tokens > 0 &&
-      (!hidden_in || !topk_ids_in || !topk_weights_in || ((uintptr_t)hidden_in % PACK) != 0)) {
-    put_error(err, len, "sirclEpDispatch: input buffers must be non-NULL and hidden_in 16-byte aligned");
-    return ncclInvalidArgument;
-  }
   sccl_CUstream stream = (sccl_CUstream)stream_handle;
   call_state call;
-  ncclResult_t result = begin_call(e, "sirclEpDispatch", stream, &call, err, len);
+  ncclResult_t result = begin_call(e, what, stream, &call, err, len);
   if (result != ncclSuccess) return result;
-  sccl_ep_args a;
-  ep_fill_common(e, &a, workspace, num_tokens, max_tokens, hidden_bytes, top_k, num_experts, (uint32_t)wire_row);
-  a.hidden_in = (sccl_CUdeviceptr)(uintptr_t)hidden_in;
-  a.topk_ids_in = (sccl_CUdeviceptr)(uintptr_t)topk_ids_in;
-  a.topk_weights_in = (sccl_CUdeviceptr)(uintptr_t)topk_weights_in;
-  a.hidden_out = (sccl_CUdeviceptr)(uintptr_t)hidden_out;
-  a.topk_ids_out = (sccl_CUdeviceptr)(uintptr_t)topk_ids_out;
-  a.topk_weights_out = (sccl_CUdeviceptr)(uintptr_t)topk_weights_out;
-  a.recv_counts_out = (sccl_CUdeviceptr)(uintptr_t)recv_counts_out;
-  if (cuda_check(sccl_kp_launch_ep_cooperative(e->ep_dispatch_fn, &a, (unsigned)(2 * e->world), SCCL_EP_THREADS,
-                                               stream),
-                 "launching sircl_ep_dispatch", err, len)) {
-    p2p_fault(e, err);
-    result = ncclUnhandledCudaError;
+  sircl_p2p_channel_info info;
+  memset(&info, 0, sizeof info);
+  info.abi_version = SIRCL_P2P_CHANNEL_ABI_VERSION;
+  info.struct_size = (uint32_t)sizeof info;
+  info.cuda_ctx = (void *)e->ctx;
+  info.device = e->device;
+  info.world = e->world;
+  info.rank = e->rank;
+  info.lanes = e->lanes;
+  info.slots = e->shared.p2p_slots;
+  info.slot_bytes = e->shared.p2p_slot_bytes;
+  info.p2p_dev = e->p2p_dev;
+  info.p2p_counters = e->p2p_counters;
+  info.layout_control = e->p2p_layout[P2P_L_CONTROL];
+  info.layout_block = e->p2p_layout[P2P_L_BLOCK];
+  info.recv_off = e->p2p_layout[P2P_L_RECV];
+  info.send_off = e->p2p_layout[P2P_L_SEND];
+  info.flag_off = e->p2p_layout[P2P_L_FLAG];
+  info.desc_off = e->p2p_layout[P2P_L_DESC];
+  info.ready_off = e->p2p_layout[P2P_L_READY];
+  info.consumed_off = e->p2p_layout[P2P_L_CONSUMED];
+  info.sent_off = e->p2p_layout[P2P_L_SENT];
+  info.capturing = call.capturing;
+  int faulted = 0;
+  result = fn(&info, user_ctx, err, len, &faulted);
+  if (result != ncclSuccess) {
+    if (faulted) p2p_fault(e, err);
   } else {
-    atomic_fetch_add_explicit(&e->ep_dispatches, 1, memory_order_relaxed);
-    if (call.capturing) atomic_fetch_add_explicit(&e->captured_calls, 1, memory_order_relaxed);
-  }
-  return end_call(e, &call, result, err, len);
-}
-
-ncclResult_t sccl_engine_ep_combine(sccl_engine *e, const void *expert_out_in, void *hidden_out, void *workspace,
-                                    size_t workspace_bytes, int num_tokens, int max_tokens, size_t hidden_dim,
-                                    ncclDataType_t datatype, cudaStream_t stream_handle, char *err, size_t len) {
-  ncclResult_t ready = ep_check_ready(e, "sirclEpCombine", err, len);
-  if (ready != ncclSuccess) return ready;
-  int dt = -1;
-  size_t elem_bytes = 0;
-  if (datatype == ncclFloat32) {
-    dt = SCCL_DT_F32;
-    elem_bytes = 4;
-  } else if (datatype == ncclFloat16) {
-    dt = SCCL_DT_F16;
-    elem_bytes = 2;
-  } else if (datatype == ncclBfloat16) {
-    dt = SCCL_DT_BF16;
-    elem_bytes = 2;
-  } else {
-    put_error(err, len, "sirclEpCombine: unsupported datatype %d (expected float32, float16, or bfloat16)",
-              (int)datatype);
-    return ncclInvalidArgument;
-  }
-  if (max_tokens < 1 || num_tokens < 0 || num_tokens > max_tokens) {
-    put_error(err, len, "sirclEpCombine: invalid num_tokens=%d max_tokens=%d", num_tokens, max_tokens);
-    return ncclInvalidArgument;
-  }
-  if (hidden_dim == 0 || hidden_dim > (size_t)INT32_MAX / elem_bytes) {
-    put_error(err, len, "sirclEpCombine: invalid hidden_dim=%zu", hidden_dim);
-    return ncclInvalidArgument;
-  }
-  size_t hidden_bytes = hidden_dim * elem_bytes;
-  if (hidden_bytes < PACK || (hidden_bytes % PACK) != 0 || hidden_bytes > e->shared.p2p_slot_bytes) {
-    put_error(err, len, "sirclEpCombine: hidden_bytes=%zu must be a positive multiple of 16 within slot bytes",
-              hidden_bytes);
-    return ncclInvalidArgument;
-  }
-  size_t need = sccl_engine_ep_workspace_bytes(e->world, max_tokens, hidden_bytes);
-  if (!workspace || workspace_bytes < need || ((uintptr_t)workspace % PACK) != 0) {
-    put_error(err, len, "sirclEpCombine: workspace must be 16-byte aligned and at least %zu bytes (got %zu)", need,
-              workspace_bytes);
-    return ncclInvalidArgument;
-  }
-  if (!expert_out_in || ((uintptr_t)expert_out_in % PACK) != 0) {
-    put_error(err, len, "sirclEpCombine: expert_out_in must be non-NULL and 16-byte aligned");
-    return ncclInvalidArgument;
-  }
-  if (num_tokens > 0 && (!hidden_out || ((uintptr_t)hidden_out % PACK) != 0)) {
-    put_error(err, len, "sirclEpCombine: hidden_out must be non-NULL and 16-byte aligned");
-    return ncclInvalidArgument;
-  }
-  sccl_CUstream stream = (sccl_CUstream)stream_handle;
-  call_state call;
-  ncclResult_t result = begin_call(e, "sirclEpCombine", stream, &call, err, len);
-  if (result != ncclSuccess) return result;
-  sccl_ep_args a;
-  ep_fill_common(e, &a, workspace, num_tokens, max_tokens, hidden_bytes, 0, 0, (uint32_t)hidden_bytes);
-  a.hidden_in = (sccl_CUdeviceptr)(uintptr_t)expert_out_in;
-  a.hidden_out = (sccl_CUdeviceptr)(uintptr_t)hidden_out;
-  if (cuda_check(sccl_kp_launch_ep_cooperative(e->ep_combine_xfer_fn, &a, (unsigned)(2 * e->world), SCCL_EP_THREADS,
-                                               stream),
-                 "launching sircl_ep_combine_xfer", err, len)) {
-    p2p_fault(e, err);
-    result = ncclUnhandledCudaError;
-  } else if (num_tokens > 0) {
-    unsigned grid = num_tokens < 64 ? (unsigned)num_tokens : 64u;
-    if (cuda_check(sccl_kp_launch_ep(e->ep_combine_reduce_fn[dt], &a, grid, SCCL_EP_THREADS, stream),
-                   "launching sircl_ep_combine_reduce", err, len)) {
-      p2p_fault(e, err);
-      result = ncclUnhandledCudaError;
-    }
-  }
-  if (result == ncclSuccess) {
-    atomic_fetch_add_explicit(&e->ep_combines, 1, memory_order_relaxed);
+    if (counter_slot == SIRCL_P2P_EXT_OP_0)
+      atomic_fetch_add_explicit(&e->p2p_ext_ops[0], 1, memory_order_relaxed);
+    else if (counter_slot == SIRCL_P2P_EXT_OP_1)
+      atomic_fetch_add_explicit(&e->p2p_ext_ops[1], 1, memory_order_relaxed);
     if (call.capturing) atomic_fetch_add_explicit(&e->captured_calls, 1, memory_order_relaxed);
   }
   return end_call(e, &call, result, err, len);
@@ -5154,7 +4969,7 @@ static void p2p_receipt_append(sccl_engine *e, json_buf *b) {
                 ",\"credits_sent\":%" PRIu64 ",\"writes_completed\":%" PRIu64 ",\"window_waits\":%" PRIu64
                 ",\"window_wait_max_ns\":%" PRIu64 ",\"window_max_unacked_bytes\":%" PRIu64
                 ",\"proven_bytes\":%" PRIu64 ",\"abort_from_rank\":%d}}",
-             atomic_load(&e->ep_dispatches), atomic_load(&e->ep_combines),
+             atomic_load(&e->p2p_ext_ops[0]), atomic_load(&e->p2p_ext_ops[1]),
              c ? t->stat(c, 0) : 0, c ? t->stat(c, 1) : 0, c ? t->stat(c, 2) : 0, c ? t->stat(c, 3) : 0,
              c ? t->stat(c, 4) : 0, c ? t->stat(c, 5) : 0, c ? t->stat(c, 7) : 0, c ? t->stat(c, 8) : 0,
              c ? t->stat(c, 9) : 0, c ? (int)t->stat(c, P2P_STAT_ABORT_FROM) - 1 : -1);

@@ -1035,3 +1035,84 @@ def test_retired_buffers_are_bounded_and_releasable(ep):
     assert released == stats["retired_buffers"]
     assert mgr.stats()["retired_buffers"] == 0
     assert mgr.stats()["retired_bytes"] == 0
+
+
+def test_load_ep_library_prefers_sircl_ep_lib_env(ep, tmp_path):
+    cluster = Cluster()
+    fake_ep = FakeLib(cluster, 0)
+    custom = tmp_path / "custom_ep.so"
+    custom.write_bytes(b"")
+    seen = []
+
+    def fake_loader(path):
+        seen.append(path)
+        return fake_ep
+
+    loaded = ep.load_ep_library(environ={"SIRCL_EP_LIB": str(custom)}, loader=fake_loader)
+    assert loaded is fake_ep
+    assert seen == [str(custom)]
+
+
+def test_load_ep_library_resolves_sibling_next_to_libsircl(ep, tmp_path):
+    cluster = Cluster()
+    fake_ep = FakeLib(cluster, 0)
+    nccl_path = tmp_path / "libsircl.so"
+    ep_path = tmp_path / "libsircl_ep.so"
+    nccl_path.write_bytes(b"")
+    ep_path.write_bytes(b"")
+    fake_nccl = types.SimpleNamespace(_name=str(nccl_path), ncclGetLastError=FakeLib._Fn(lambda comm: b"ok"))
+    seen = []
+
+    def fake_loader(path):
+        seen.append(path)
+        return fake_ep
+
+    loaded = ep.load_ep_library(nccl_lib=fake_nccl, environ={}, loader=fake_loader)
+    assert loaded is fake_ep
+    assert seen == [str(ep_path)]
+
+
+def test_load_ep_library_fails_closed_when_missing(ep, tmp_path):
+    nccl_path = tmp_path / "libsircl.so"
+    nccl_path.write_bytes(b"")
+    fake_nccl = types.SimpleNamespace(_name=str(nccl_path))
+
+    def missing_loader(path):
+        raise OSError(f"{path}: cannot open shared object file")
+
+    with pytest.raises(RuntimeError, match="libsircl_ep\\.so"):
+        ep.load_ep_library(nccl_lib=fake_nccl, environ={}, loader=missing_loader)
+
+    with pytest.raises(RuntimeError, match="SIRCL_EP_LIB"):
+        ep.load_ep_library(environ={"SIRCL_EP_LIB": str(tmp_path / "nope.so")}, loader=missing_loader)
+
+
+def test_load_ep_library_fails_closed_when_symbols_missing(ep, tmp_path):
+    bad = types.SimpleNamespace()
+    ep_path = tmp_path / "libsircl_ep.so"
+    ep_path.write_bytes(b"")
+    with pytest.raises(RuntimeError, match="lacks sirclEpWorkspaceBytes"):
+        ep.load_ep_library(environ={"SIRCL_EP_LIB": str(ep_path)}, loader=lambda _: bad)
+
+
+def test_split_ep_and_nccl_libraries_report_nccl_last_error(ep):
+    cluster = Cluster()
+    _inputs(cluster, [4, 4, 4, 4], seed=107)
+    full_fake = FakeLib(cluster, 0)
+    ep_only = types.SimpleNamespace(
+        sirclEpWorkspaceBytes=full_fake.sirclEpWorkspaceBytes,
+        sirclEpDispatch=full_fake.sirclEpDispatch,
+        sirclEpCombine=full_fake.sirclEpCombine,
+    )
+    nccl_only = types.SimpleNamespace(
+        ncclGetLastError=full_fake.ncclGetLastError,
+    )
+    node = Node(ep, cluster, 0, static_cap=0, sizes=[4, 4, 4, 4], expert_map=_expert_map(cluster, 0))
+    node.manager._device_comm.pynccl_comm.nccl.lib = nccl_only
+    node.manager._ep_lib = ep_only
+    cluster.error = b"bridge-reported error"
+    cluster.fail_next = 5
+    # First dispatch failure falls back with ncclGetLastError fetched from nccl_only (not ep_only).
+    node.dispatch()
+    assert "bridge-reported error" in (node.manager._disabled_reason or "")
+

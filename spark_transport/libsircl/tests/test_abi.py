@@ -63,10 +63,25 @@ class HostAbiTests(unittest.TestCase):
         expected |= {"p" + name for name in expected}
         self.assertEqual({name for name in exported if name.startswith(("nccl", "pnccl"))}, expected)
         self.assertFalse({name for name in exported if name.startswith("sccl_")}, "Internal helpers must be hidden")
-        # Beyond the NCCL API, the libsircl extension functions, by name (no sircl_fabric_* helpers).
+        # Beyond the NCCL API, only the generic libsircl extension & P2P bridge symbols
+        # (zero MoE/EP symbols in libnccl.so.2; sirclEp* live in companion libsircl_ep.so).
         self.assertEqual({name for name in exported if not name.startswith(("nccl", "pnccl"))},
-                         {"sirclGetInfo", "sirclSetWaitRegime", "sirclGetReceipt",
-                          "sirclEpWorkspaceBytes", "sirclEpDispatch", "sirclEpCombine"})
+                         {"sirclGetInfo", "sirclSetWaitRegime", "sirclGetReceipt", "sirclP2pChannelExec"})
+        self.assertFalse({name for name in exported if name.startswith("sirclEp")},
+                         "MoE EP symbols must live in companion libsircl_ep.so, not libnccl.so.2")
+
+    def test_companion_ep_library_exported_symbol_set(self):
+        ep_lib = LIBRARY.with_name(LIBRARY.name.replace("libsircl", "libsircl_ep", 1))
+        if not ep_lib.exists():
+            ep_lib = LIBRARY.parent / "libsircl_ep.so"
+        if not ep_lib.exists():
+            self.skipTest(f"companion EP library not found beside {LIBRARY}")
+        symbols = run("nm", "-D", "--defined-only", str(ep_lib))
+        exported = {line.split()[-1].split("@")[0] for line in symbols.splitlines() if line.split()}
+        self.assertEqual(exported, {"sirclEpWorkspaceBytes", "sirclEpDispatch", "sirclEpCombine"})
+        dynamic = run("readelf", "-d", str(ep_lib))
+        self.assertRegex(dynamic, r"\(SONAME\).*\[libsircl_ep\.so\.0\]")
+        self.assertRegex(dynamic, r"\(NEEDED\).*\[libnccl\.so\.2\]")
 
     def test_soname_and_runtime_dependencies(self):
         dynamic = run("readelf", "-d", str(LIBRARY))
