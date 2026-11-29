@@ -147,11 +147,26 @@ def prepare(public_key, *, run=subprocess.run, interfaces=None, stop=None, link_
                              "(for example: sudo systemctl disable --now dropbear) and repeat")
     node.call(["systemctl", "enable", "--now", "ssh.service"], run=run)
     control_node.write("/etc/sparkring/seed_keys", public_key.strip() + "\n")
+    # Bind only to the prepared fabric interfaces' link-local IPv6 addresses when present,
+    # avoiding wildcard exposure on LAN/global addresses.
+    listen_addresses = []
+    for interface in interfaces:
+        try:
+            observed6 = json.loads(node.call(["ip", "-j", "-6", "addr", "show", "dev", interface], run=run).stdout)
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+            continue
+        for row in observed6:
+            for addr in row.get("addr_info", []):
+                if addr.get("scope") == "link" and addr.get("local") and not addr.get("tentative"):
+                    scoped = f"{addr['local']}%{interface}"
+                    if scoped not in listen_addresses:
+                        listen_addresses.append(scoped)
+    listen_lines = "\n".join(f"ListenAddress {address}" for address in listen_addresses) if listen_addresses else "ListenAddress ::"
     # This separate SSH service accepts only Node A's public key. Existing SSH
     # authentication policy and authorized_keys files are preserved.
-    control_node.write("/etc/sparkring/seed_sshd_config", """Port 2222
+    control_node.write("/etc/sparkring/seed_sshd_config", f"""Port 2222
 AddressFamily inet6
-ListenAddress ::
+{listen_lines}
 HostKey /etc/ssh/ssh_host_ed25519_key
 PidFile /run/sparkring-seed.pid
 AuthorizedKeysFile /etc/sparkring/seed_keys
@@ -162,7 +177,11 @@ AuthenticationMethods publickey
 AllowUsers root
 UsePAM yes
 AllowAgentForwarding no
-AllowTcpForwarding yes
+AllowTcpForwarding no
+AllowStreamLocalForwarding no
+GatewayPorts no
+PermitTunnel no
+X11Forwarding no
 PermitUserRC no
 """)
     node.call(["/usr/sbin/sshd", "-t", "-f", "/etc/sparkring/seed_sshd_config"], run=run)

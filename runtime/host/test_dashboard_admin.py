@@ -317,9 +317,10 @@ def test_the_install_card_names_the_page_only_while_its_service_is_on(tmp_path, 
     monkeypatch.setattr(dashboard_admin, "DISABLED_PATH", tmp_path / "dashboard.disabled")
     monkeypatch.setattr(socket, "gethostname", lambda: "spark0")
     path = fabric_file(tmp_path)
-    page = f"http://{FABRIC_NODE_A_LAN}:8090/"
+    page = "http://127.0.0.1:8090/"
     assert REAL_PAGE_URL(run=UnitState("is-enabled"), fabric_path=path) == page
     assert REAL_PAGE_URL(run=UnitState("is-active"), fabric_path=path) == page     # running, though not enabled
+    assert dashboard.service_url(path, authenticated=True) == f"http://{FABRIC_NODE_A_LAN}:8090"
     off = UnitState()
     assert REAL_PAGE_URL(run=off, fabric_path=path) is None
     assert off.calls == [["is-enabled", "--quiet", dashboard_admin.UNIT], ["is-active", "--quiet", dashboard_admin.UNIT]]

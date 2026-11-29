@@ -628,10 +628,12 @@ def local_url(fabric_path: Path = dashboard.FABRIC_PATH) -> str:
 
 
 def default_urls(fabric_path: Path = dashboard.FABRIC_PATH) -> list:
-    """Loopback first, then the service's own listen address on this Spark when it differs."""
+    """Loopback first, then Node A's LAN listen address if the service was configured to expose it."""
     urls = [LOOPBACK_URL]
-    own = local_url(fabric_path)
-    return urls + ([own] if own not in urls else [])
+    for candidate in (local_url(fabric_path), dashboard.service_url(fabric_path, allow_unauthenticated_lan=True)):
+        if candidate not in urls:
+            urls.append(candidate)
+    return urls
 
 
 class Reader:

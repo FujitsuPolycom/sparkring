@@ -7,9 +7,17 @@ ConditionPathExists=/etc/sparkring/seed_sshd_config
 [Service]
 Type=simple
 ExecStartPre=/usr/bin/mkdir -p /run/sshd
-ExecStart=/usr/sbin/sshd -D -e -f /etc/sparkring/seed_sshd_config
+ExecStart=/usr/sbin/sshd -D -e -f /etc/sparkring/seed_sshd_config -o AllowTcpForwarding=no -o PermitTunnel=no -o GatewayPorts=no
 Restart=on-failure
 RestartSec=5
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET6 AF_UNIX
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target

@@ -8,6 +8,9 @@ read-only commands do not need any of those records directly. Members of the
 publish for them:
 
 - the host agent's observation, ``/run/sparkring/status.json`` (mode 0640);
+- the automatic recovery record, ``/var/lib/sparkring/recovery.json`` (mode 0640);
+- the dashboard site and cached node files under ``/var/lib/sparkring/dashboard``
+  (``site.json`` and ``nodes.json``, mode 0640);
 - the installation logs under ``/var/log/sparkring`` (mode 0640);
 - the operator view of the controller's status,
   ``/var/lib/sparkring/operator-status.json`` (mode 0640), whose site
