@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
 """Build a reproducible Linux ARM64 control-plane package from a clean commit.
 
-The package carries the commit's source tree, its history as a Git bundle and
-one program built from C: the relay marker (``sparkring-relay-marker``, from
-``spark_transport/fabric/relay_marker.c``), which the fabric relay table runs
-on every Spark. The marker ships prebuilt, so no Spark compiles it:
+By default the package stages an explicit runtime manifest (runtime code,
+transport, integrations, packaging, profiles, recipes, scripts, active release
+selection JSONs, and root license/entry-point files) and omits benchmark dumps
+(``performance/``), historical ``runtime/releases/*`` payloads, raw
+``.tar.gz``/``.gz`` archives, and the full Git history bundle
+(``source.bundle``). Pass ``--include-source-bundle`` to build the legacy
+full-source package carrying the entire ``git archive`` tree plus
+``source.bundle``.
+
+The package also carries one program built from C: the relay marker
+(``sparkring-relay-marker``, from ``spark_transport/fabric/relay_marker.c``),
+which the fabric relay table runs on every Spark. The marker ships prebuilt, so
+no Spark compiles it:
 
 - ``--relay-marker prebuilt`` (the default, and what ``install.sh`` runs)
   takes the published binary that the marker record
@@ -20,9 +29,9 @@ on every Spark. The marker ships prebuilt, so no Spark compiles it:
 
 Every mode except ``skip`` also writes the binary and its ``.sha256`` file
 beside the package, for publication. ``distribution.json`` records the
-binary's SHA-256 (``relay_marker``); the package's installation checks the
-installed binary against it, and every Spark checks it again before it runs
-the marker.
+SHA-256 of every packaged file and the binary's SHA-256 (``relay_marker``);
+the package's installation checks the installed tree and binary against it,
+and every Spark checks the marker again before it runs it.
 """
 import argparse
 import hashlib
@@ -54,6 +63,44 @@ MARKER_MODES = ("prebuilt", "require", "skip")
 MARKER_MAX_BYTES = 1 << 20
 # ELF header: 64-bit, little-endian, machine 183 (AArch64).
 AARCH64 = 183
+# Explicit runtime manifest for the default slim .deb payload.
+RUNTIME_TOP_DIRS = frozenset({
+    "runtime", "spark_transport", "integrations", "packaging",
+    "profiles", "recipes", "scripts", "third_party",
+})
+RUNTIME_ROOT_FILES = frozenset({
+    "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md",
+    "install.sh", "bootstrap.sh", "requirements-dev.txt",
+})
+ACTIVE_RELEASE_CONFIG_NAMES = frozenset({
+    "installer-image.json", "release.json", "publication.json", "glm-profile-contract.json",
+})
+EXCLUDED_ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".gz")
+EXCLUDED_SUBTREES = (
+    "performance/",
+    "runtime/glm53-spark-mtp3-mesh/performance/",
+)
+
+
+def is_runtime_manifest_path(relative):
+    """Whether ``relative`` (a POSIX archive member path) belongs in the slim runtime payload."""
+    normalized = str(relative).lstrip("./").rstrip("/")
+    if not normalized:
+        return False
+    if any(normalized == prefix.rstrip("/") or normalized.startswith(prefix) for prefix in EXCLUDED_SUBTREES):
+        return False
+    if normalized.lower().endswith(EXCLUDED_ARCHIVE_SUFFIXES):
+        return False
+    parts = normalized.split("/")
+    if len(parts) == 1:
+        return normalized in RUNTIME_ROOT_FILES
+    if parts[0] not in RUNTIME_TOP_DIRS:
+        return False
+    if parts[0] == "runtime" and len(parts) >= 2 and parts[1] == "releases":
+        if normalized == "runtime/releases/installer-releases.json":
+            return True
+        return len(parts) == 4 and parts[3] in ACTIVE_RELEASE_CONFIG_NAMES
+    return True
 
 
 def marker_record(root):
@@ -194,7 +241,8 @@ def package_file_name(version):
     return f"sparkring_{version.replace('~', '.')}_arm64.deb"
 
 
-def build(root, output, *, version=None, marker="prebuilt", marker_binary=None):
+def build(root, output, *, version=None, marker="prebuilt", marker_binary=None,
+          include_source_bundle=False):
     root, output = Path(root).resolve(), Path(output).resolve()
     revision = distribution.identity(root)
     epoch = int(subprocess.check_output(["git", "show", "-s", "--format=%ct", revision], cwd=root, text=True))
@@ -213,20 +261,27 @@ def build(root, output, *, version=None, marker="prebuilt", marker_binary=None):
         archive = work / "source.tar"
         subprocess.run(["git", "archive", "--format=tar", "-o", str(archive), revision], cwd=root, check=True)
         with tarfile.open(archive) as tar:
+            members = tar.getmembers()
             # Files shipped by the package must be regular source files.
-            if any(not m.isfile() and not m.isdir() for m in tar.getmembers()):
+            if any(not m.isfile() and not m.isdir() for m in members):
                 raise ValueError("Distribution source contains nonregular entries")
-            tar.extractall(payload, filter="data")
+            if include_source_bundle:
+                tar.extractall(payload, filter="data")
+            else:
+                selected = [m for m in members if m.isfile() and is_runtime_manifest_path(m.name)]
+                tar.extractall(payload, members=selected, filter="data")
         files = {p.relative_to(payload).as_posix(): distribution.digest(p) for p in sorted(payload.rglob("*")) if p.is_file()}
         # Built after the source files are recorded: distribution.installed
         # verifies the source tree, and relays.marker_artifact the binary.
         built = relay_marker(payload, mode=marker, binary=marker_binary)
-        bundle = payload / "source.bundle"
-        # A single-tip, deterministic pack avoids reflog/other-branch identities.
-        subprocess.run(["git", "-c", "pack.threads=1", "bundle", "create", str(bundle), "HEAD"], cwd=root, check=True, capture_output=True)
         record = {"schema": "sparkring-distribution/v1", "revision": revision, "version": version,
-                  "source_date_epoch": epoch, "architecture": "arm64", "files": files,
-                  "bundle_sha256": distribution.digest(bundle)}
+                  "source_date_epoch": epoch, "architecture": "arm64", "files": files}
+        if include_source_bundle:
+            bundle = payload / "source.bundle"
+            # A single-tip, deterministic pack avoids reflog/other-branch identities.
+            subprocess.run(["git", "-c", "pack.threads=1", "bundle", "create", str(bundle), "HEAD"],
+                           cwd=root, check=True, capture_output=True)
+            record["bundle_sha256"] = distribution.digest(bundle)
         if built is not None:
             record["relay_marker"] = built
         (payload / "distribution.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
@@ -312,10 +367,14 @@ def main(argv=None):
     parser.add_argument("--relay-marker-binary", type=Path, metavar="PATH",
                         help="with prebuilt: ship this relay marker binary instead of downloading the published one; "
                              "it must equal the published binary when the marker record names one")
+    parser.add_argument("--include-source-bundle", action="store_true",
+                        help="pack the full git archive tree (including performance/ and historical releases) and "
+                             "embed source.bundle instead of the slim runtime manifest")
     args = parser.parse_args(argv)
     try:
         print(json.dumps(build(ROOT, args.output, version=args.version, marker=args.relay_marker,
-                               marker_binary=args.relay_marker_binary), indent=2))
+                               marker_binary=args.relay_marker_binary,
+                               include_source_bundle=args.include_source_bundle), indent=2))
         return 0
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print("Package build: " + str(error), file=sys.stderr)
