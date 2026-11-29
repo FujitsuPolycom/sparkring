@@ -19,14 +19,16 @@ if(NOT LIBSIRCL_NVCC)
   message(FATAL_ERROR "libsircl's kernel packs need nvcc (CUDA 13.3 or later): set LIBSIRCL_NVCC")
 endif()
 set(LIBSIRCL_NVCC_EXTRA_FLAGS "" CACHE STRING "flags added to nvcc's (for example -DCCCL_DISABLE_CTK_COMPATIBILITY_CHECK)")
-set(LIBSIRCL_NVCCFLAGS -O3 -std=c++17 -gencode arch=compute_120,code=sm_120 -gencode arch=compute_121,code=sm_121)
-# The architectures each pack holds, for the kernel-entry check: the number of -gencode flags.
-set(LIBSIRCL_ARCHITECTURES 0)
-foreach(flag ${LIBSIRCL_NVCCFLAGS})
-  if(flag STREQUAL "-gencode")
-    math(EXPR LIBSIRCL_ARCHITECTURES "${LIBSIRCL_ARCHITECTURES} + 1")
-  endif()
-endforeach()
+# AOT SASS for sm_120 (RTX 5090) and sm_121 (DGX Spark GB10), plus compute_120 PTX fallback so newer
+# Blackwell/post-Blackwell GPUs JIT cleanly instead of failing with CUDA_ERROR_NO_BINARY_FOR_GPU.
+set(LIBSIRCL_NVCCFLAGS -O3 -std=c++17
+    -gencode arch=compute_120,code=sm_120
+    -gencode arch=compute_121,code=sm_121
+    -gencode arch=compute_120,code=compute_120)
+# The SASS cubin architectures each pack holds, for the offline kernel-entry check (PTX code=compute_*
+# provides forward-compatible JIT fallback without emitting an ELF cubin).
+string(REGEX MATCHALL "code=sm_[a-z0-9_]+" LIBSIRCL_SASS_CODES "${LIBSIRCL_NVCCFLAGS}")
+list(LENGTH LIBSIRCL_SASS_CODES LIBSIRCL_ARCHITECTURES)
 separate_arguments(LIBSIRCL_NVCC_EXTRA UNIX_COMMAND "${LIBSIRCL_NVCC_EXTRA_FLAGS}")
 # The architectures the packs hold (the code= values), which a pack-load error names.
 string(REGEX MATCHALL "code=[a-z0-9_]+" LIBSIRCL_PACK_CODES "${LIBSIRCL_NVCCFLAGS}")

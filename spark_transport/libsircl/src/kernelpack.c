@@ -23,7 +23,7 @@ enum { MAX_CONTEXTS = 16 };
 /* The GPU architectures the packs hold cubins for (the build's nvcc -gencode code= values), named when a
  * pack does not load, for example on a GPU of another architecture. */
 #ifndef SCCL_PACK_ARCHITECTURES
-#define SCCL_PACK_ARCHITECTURES "sm_120 sm_121"
+#define SCCL_PACK_ARCHITECTURES "sm_120 sm_121 compute_120"
 #endif
 typedef struct {
   sccl_CUcontext ctx;

@@ -68,7 +68,9 @@ P2P_FEATURES ?= 1
 ifeq ($(P2P_FEATURES),1)
 override CPPFLAGS += -DSCCL_P2P_LOCAL_FEATURES
 endif
-NVCCFLAGS = -O3 -std=c++17 -gencode arch=compute_120,code=sm_120 -gencode arch=compute_121,code=sm_121
+# AOT SASS for sm_120 (RTX 5090) and sm_121 (DGX Spark GB10), plus compute_120 PTX fallback so newer
+# Blackwell/post-Blackwell GPUs JIT cleanly instead of failing with CUDA_ERROR_NO_BINARY_FOR_GPU.
+NVCCFLAGS = -O3 -std=c++17 -gencode arch=compute_120,code=sm_120 -gencode arch=compute_121,code=sm_121 -gencode arch=compute_120,code=compute_120
 # The architectures the packs hold (the code= values), which a pack-load error names.
 comma := ,
 PACK_ARCHITECTURES = $(patsubst code=%,%,$(filter code=%,$(subst $(comma), ,$(NVCCFLAGS))))
@@ -169,7 +171,8 @@ $(BUILD)/libsircl_ep.so.$(VERSION): $(EP_OBJECTS) $(BUILD)/libsircl.so.$(VERSION
 # The kernel-entry check (tests/check_entries.c): the library's pack loader runs on the embedded fatbins
 # through a stand-in CUDA driver (tests/fake_cuda.c) that reads their cubins offline, so every entry the
 # loader names must be defined in every architecture's cubin. The library links only after it passes.
-ARCHITECTURES = $(words $(filter -gencode,$(NVCCFLAGS)))
+# The SASS cubin count per pack (code=sm_*; PTX code=compute_* provides JIT fallback without an ELF cubin).
+ARCHITECTURES = $(words $(filter code=sm_%,$(subst $(comma), ,$(NVCCFLAGS))))
 $(BUILD)/fake-cuda/libcuda.so.1: tests/fake_cuda.c | $(BUILD)
 	mkdir -p $(BUILD)/fake-cuda
 	$(CC) -std=c11 -O2 -fPIC -Wall -Wextra -Werror -fvisibility=hidden -shared -Wl,-soname,libcuda.so.1 -o $@ $<

@@ -1,8 +1,8 @@
-# The vendored SIRCL native sources (src/transport/sircl_roce_proxy.c and sircl_p2p_proxy.c) must be the
-# byte-identical LF copies whose SHA-256 is recorded beside them, with SIRCL change LF's local feature words.
+# The canonical C RDMA proxy sources (src/transport/sircl_roce_proxy.c and sircl_p2p_proxy.c) must keep
+# LF line endings, match the SHA-256 recorded beside each, and define their local feature words.
 # CMakeLists.txt includes this file at configure time and runs it as a script (cmake -P, with SOURCE_DIR and
 # P2P_FEATURES set) before every build of the library, as the Makefile's roce_source.ok and p2p_source.ok
-# rules do, so a copy changed after configuration fails the build.
+# rules do, so an unhashed or CRLF edit fails the build.
 if(NOT SOURCE_DIR)
   set(SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 endif()

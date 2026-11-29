@@ -39,12 +39,46 @@ class BuildFlagTests(unittest.TestCase):
     def test_the_library_is_linked_hardened(self):
         if not LIBRARY.exists():
             self.skipTest(f"{LIBRARY} is not built")
-        program = subprocess.run(["readelf", "-lW", str(LIBRARY)], capture_output=True, text=True, check=True).stdout
-        dynamic = subprocess.run(["readelf", "-dW", str(LIBRARY)], capture_output=True, text=True, check=True).stdout
-        self.assertIn("GNU_RELRO", program)
-        self.assertRegex(dynamic, r"\(FLAGS\)\s+BIND_NOW|\(FLAGS_1\)\s+Flags:.*\bNOW\b|\(BIND_NOW\)")
-        stack = next(row for row in program.splitlines() if "GNU_STACK" in row)
-        self.assertNotIn("E", stack.split()[-2], stack)
+        targets = [LIBRARY]
+        ep_lib = LIBRARY.with_name(LIBRARY.name.replace("libsircl", "libsircl_ep", 1))
+        if not ep_lib.exists():
+            ep_lib = LIBRARY.parent / "libsircl_ep.so"
+        if ep_lib.exists():
+            targets.append(ep_lib)
+        for target in targets:
+            with self.subTest(library=target.name):
+                program = subprocess.run(["readelf", "-lW", str(target)], capture_output=True, text=True, check=True).stdout
+                dynamic = subprocess.run(["readelf", "-dW", str(target)], capture_output=True, text=True, check=True).stdout
+                self.assertIn("GNU_RELRO", program)
+                self.assertRegex(dynamic, r"\(FLAGS\)\s+BIND_NOW|\(FLAGS_1\)\s+Flags:.*\bNOW\b|\(BIND_NOW\)")
+                stack = next(row for row in program.splitlines() if "GNU_STACK" in row)
+                self.assertNotIn("E", stack.split()[-2], stack)
+
+    def test_nvcc_flags_include_aot_sass_and_ptx_fallback(self):
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        for label, text in (("Makefile", makefile), ("CMakeLists.txt", cmake)):
+            with self.subTest(build_file=label):
+                for required in (
+                    "-gencode arch=compute_120,code=sm_120",
+                    "-gencode arch=compute_121,code=sm_121",
+                    "-gencode arch=compute_120,code=compute_120",
+                ):
+                    self.assertIn(required, text)
+        # Verify Makefile expands PACK_ARCHITECTURES to include compute_120 and passes ARCHITECTURES=2 (SASS cubins).
+        with tempfile.TemporaryDirectory() as build:
+            kp_out = subprocess.run(
+                ["make", "-n", "-C", str(ROOT), f"BUILD={build}", f"{build}/kernelpack.o"],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(kp_out.returncode, 0, kp_out.stderr)
+            self.assertIn('SCCL_PACK_ARCHITECTURES=\'"sm_120 sm_121 compute_120"\'', kp_out.stdout)
+            entries_out = subprocess.run(
+                ["make", "-n", "-C", str(ROOT), f"BUILD={build}", f"{build}/entries.ok"],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(entries_out.returncode, 0, entries_out.stderr)
+            self.assertIn(f"{build}/check_entries 2", entries_out.stdout)
 
     def test_make_check_and_ctest_run_the_same_suites(self):
         makefile = (ROOT / "Makefile").read_text()
