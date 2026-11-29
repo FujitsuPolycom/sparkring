@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import atexit
 import ctypes
+import inspect
 import logging
 import os
 import threading
@@ -90,7 +91,11 @@ ENV_MAX_TOKENS = "SIRCL_EP_MAX_TOKENS"
 ENV_PREALLOC_TOKENS = "SIRCL_EP_PREALLOC_TOKENS"
 ENV_STATIC_A2A = "SIRCL_EP_STATIC_A2A"
 ENV_STATIC_MAX_TOKENS = "SIRCL_EP_STATIC_A2A_MAX_TOKENS"
+ENV_MAX_RETIRED_BUFFERS = "SIRCL_EP_MAX_RETIRED_BUFFERS"
+ENV_MAX_RETIRED_BYTES = "SIRCL_EP_MAX_RETIRED_BYTES"
 DEFAULT_STATIC_MAX_TOKENS = 96
+DEFAULT_MAX_RETIRED_BUFFERS = 16
+DEFAULT_MAX_RETIRED_BYTES = 256 * 1024 * 1024
 
 # One greppable summary line per manager: first static dispatch, every STATS_INTERVAL
 # dispatches, and at process exit, so a benchmark can read the counters out of a container log.
@@ -330,6 +335,15 @@ class SirclEpAll2AllManager(_AgRsAll2AllManager):
         self._workspace: torch.Tensor | None = None
         self._workspace_bytes: int = 0
         self._retired: list[torch.Tensor] = []
+        self._retired_bytes: int = 0
+        self._max_retired_buffers: int = _parse_int_env(
+            ENV_MAX_RETIRED_BUFFERS, DEFAULT_MAX_RETIRED_BUFFERS
+        )
+        self._max_retired_bytes: int = _parse_int_env(
+            ENV_MAX_RETIRED_BYTES, DEFAULT_MAX_RETIRED_BYTES
+        )
+        self._has_captured: bool = False
+        self.retired_evictions: int = 0
         self._arenas: dict[tuple[int, int, torch.dtype, int, torch.device], _EpArena] = {}
         self._linear_map_cache: dict[tuple[int, int, int, int], bool] = {}
         self._active_call: _ActiveEpCall | None = None
@@ -369,6 +383,59 @@ class SirclEpAll2AllManager(_AgRsAll2AllManager):
     def _stream_ptr(self, device: torch.device) -> ctypes.c_void_p:
         return ctypes.c_void_p(torch.cuda.current_stream(device).cuda_stream)
 
+    def _synchronize_device(self, device: torch.device) -> None:
+        if device.type == "cuda" and torch.cuda.is_available() and not self._capturing():
+            torch.cuda.synchronize(device)
+
+    def _retire_buffers(self, tensors: list[torch.Tensor]) -> None:
+        """Retire displaced buffers under a bounded count/byte budget so memory cannot grow unbounded."""
+        if not tensors:
+            return
+        for tensor in tensors:
+            self._retired.append(tensor)
+            self._retired_bytes += int(tensor.numel()) * int(tensor.element_size())
+        if self._capturing():
+            return
+        evicted: list[torch.Tensor] = []
+        while len(self._retired) > self._max_retired_buffers or (
+            self._retired_bytes > self._max_retired_bytes and len(self._retired) > 1
+        ):
+            oldest = self._retired.pop(0)
+            self._retired_bytes = max(
+                0, self._retired_bytes - int(oldest.numel()) * int(oldest.element_size())
+            )
+            evicted.append(oldest)
+        if evicted:
+            synced_devices: set[torch.device] = set()
+            for tensor in evicted:
+                if tensor.device not in synced_devices:
+                    self._synchronize_device(tensor.device)
+                    synced_devices.add(tensor.device)
+            self.retired_evictions += len(evicted)
+            if self._has_captured:
+                logger.warning(
+                    "SIRCL-EP evicted %d retired buffer(s) after CUDA graph capture to stay within "
+                    "budget (%d buffers / %d bytes); recapture graphs if old shapes are replayed",
+                    len(evicted),
+                    self._max_retired_buffers,
+                    self._max_retired_bytes,
+                )
+
+    def release_retired(self) -> int:
+        """Synchronize device streams and release all retired buffers (no-op during capture)."""
+        if self._capturing() or not self._retired:
+            return 0
+        synced_devices: set[torch.device] = set()
+        for tensor in self._retired:
+            if tensor.device not in synced_devices:
+                self._synchronize_device(tensor.device)
+                synced_devices.add(tensor.device)
+        count = len(self._retired)
+        self._retired.clear()
+        self._retired_bytes = 0
+        self.retired_evictions += count
+        return count
+
     def stats(self) -> dict[str, int]:
         """Counters for a benchmark run: which path each call took and what it had to allocate."""
         return {
@@ -380,6 +447,8 @@ class SirclEpAll2AllManager(_AgRsAll2AllManager):
             "agrs_fallbacks": self.agrs_fallbacks,
             "arena_allocations": self.arena_allocations,
             "retired_buffers": len(self._retired),
+            "retired_bytes": self._retired_bytes,
+            "retired_evictions": self.retired_evictions,
             "last_num_tokens": self.last_num_tokens,
             "last_max_tokens": self.last_max_tokens,
         }
@@ -438,7 +507,7 @@ class SirclEpAll2AllManager(_AgRsAll2AllManager):
         alloc_tokens = max(max_tokens, min(self._prealloc_tokens, self._max_tokens_cap))
         alloc_bytes = int(lib.sirclEpWorkspaceBytes(world, alloc_tokens, hidden_bytes))
         if self._workspace is not None:
-            self._retired.append(self._workspace)
+            self._retire_buffers([self._workspace])
             self.arena_allocations += 1
         self._workspace = torch.empty((alloc_bytes,), dtype=torch.uint8, device=device)
         self._workspace_bytes = alloc_bytes
@@ -466,7 +535,7 @@ class SirclEpAll2AllManager(_AgRsAll2AllManager):
             return arena
         if self._capturing():
             return None
-        self._retired.extend(arena.grow(rows, max_tokens))
+        self._retire_buffers(arena.grow(rows, max_tokens))
         self.arena_allocations += 1
         return arena
 
@@ -517,6 +586,7 @@ class SirclEpAll2AllManager(_AgRsAll2AllManager):
             capacity = 0
             if self._static_max_tokens:
                 if self._capturing():
+                    self._has_captured = True
                     # Every rank captures the same sizes in lockstep, so the constant capacity
                     # applies; a capture size above it keeps its own size so that graph can run.
                     capacity = max(num_tokens, self._static_max_tokens)
@@ -773,14 +843,16 @@ def _bind_ep_prototypes(lib: ctypes.CDLL) -> bool:
 
 
 def install_sircl_ep_all2all() -> bool:
-    """Install ``SirclEpAll2AllManager`` on vLLM's ``CudaCommunicator``."""
+    """Install ``SirclEpAll2AllManager`` on vLLM's ``CudaCommunicator`` (fail-closed)."""
     global _INSTALLED
     if _INSTALLED:
         return True
 
     if ALL2ALL_BASE_IS_STUB:
-        logger.warning("SIRCL_EP_ALL2ALL requested but vllm all2all is unavailable")
-        return False
+        raise RuntimeError(
+            "SIRCL_EP_ALL2ALL requested but vllm.distributed.device_communicators.all2all."
+            "AgRsAll2AllManager could not be imported"
+        )
 
     try:
         from vllm.distributed.device_communicators.all2all import AgRsAll2AllManager
@@ -791,49 +863,80 @@ def install_sircl_ep_all2all() -> bool:
             MoEPrepareAndFinalizeNaiveDPEPModular,
         )
     except ImportError as exc:
-        logger.warning("SIRCL_EP_ALL2ALL requested but vllm all2all is unavailable: %s", exc)
-        return False
+        raise RuntimeError(
+            f"SIRCL_EP_ALL2ALL requested but required vLLM all2all symbols are unavailable: {exc}"
+        ) from exc
 
-    orig_prepare = MoEPrepareAndFinalizeNaiveDPEPModular.prepare
+    orig_prepare = getattr(MoEPrepareAndFinalizeNaiveDPEPModular, "prepare", None)
+    if orig_prepare is None:
+        raise RuntimeError(
+            "SIRCL_EP_ALL2ALL: MoEPrepareAndFinalizeNaiveDPEPModular.prepare is missing "
+            "(upstream API drift)"
+        )
+    prep_sig = inspect.signature(orig_prepare)
+    prep_has_named = (
+        "num_experts" in prep_sig.parameters and "expert_map" in prep_sig.parameters
+    )
+    prep_has_varargs = any(
+        p.kind == inspect.Parameter.VAR_POSITIONAL for p in prep_sig.parameters.values()
+    )
+    if not prep_has_named and not prep_has_varargs:
+        raise RuntimeError(
+            "SIRCL_EP_ALL2ALL: MoEPrepareAndFinalizeNaiveDPEPModular.prepare signature drifted; "
+            f"missing 'num_experts'/'expert_map' (found {list(prep_sig.parameters)!r})"
+        )
 
-    def _wrapped_prepare(
-        self,
-        a1,
-        topk_weights,
-        topk_ids,
-        num_experts,
-        expert_map,
-        apply_router_weight_on_input,
-        quant_config,
-        defer_input_quant=False,
-    ):
+    def _wrapped_prepare(self, *args, **kwargs):
+        if prep_has_named:
+            bound = prep_sig.bind(self, *args, **kwargs)
+            bound.apply_defaults()
+            num_experts = bound.arguments["num_experts"]
+            expert_map = bound.arguments["expert_map"]
+        else:
+            if "num_experts" in kwargs and "expert_map" in kwargs:
+                num_experts = kwargs["num_experts"]
+                expert_map = kwargs["expert_map"]
+            elif len(args) >= 5:
+                num_experts = args[3]
+                expert_map = args[4]
+            else:
+                raise RuntimeError(
+                    "SIRCL_EP_ALL2ALL: MoEPrepareAndFinalizeNaiveDPEPModular.prepare called "
+                    "without num_experts / expert_map"
+                )
         prev = getattr(_ACTIVE_META, "current", None)
         _ACTIVE_META.current = (int(num_experts), expert_map)
         try:
-            return orig_prepare(
-                self,
-                a1,
-                topk_weights,
-                topk_ids,
-                num_experts,
-                expert_map,
-                apply_router_weight_on_input,
-                quant_config,
-                defer_input_quant=defer_input_quant,
-            )
+            return orig_prepare(self, *args, **kwargs)
         finally:
             _ACTIVE_META.current = prev
 
     MoEPrepareAndFinalizeNaiveDPEPModular.prepare = _wrapped_prepare
 
-    orig_cc_init = CudaCommunicator.__init__
+    orig_cc_init = getattr(CudaCommunicator, "__init__", None)
+    if orig_cc_init is None:
+        raise RuntimeError("SIRCL_EP_ALL2ALL: CudaCommunicator.__init__ is missing")
+    cc_sig = inspect.signature(orig_cc_init)
+    cc_has_tcp = "tcp_store_group" in cc_sig.parameters
+    cc_has_varkw = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in cc_sig.parameters.values()
+    )
+    if not cc_has_tcp and not cc_has_varkw:
+        raise RuntimeError(
+            "SIRCL_EP_ALL2ALL: CudaCommunicator.__init__ signature drifted; missing "
+            f"'tcp_store_group' parameter (found {list(cc_sig.parameters)!r})"
+        )
 
     def _wrapped_cc_init(self, *args, **kwargs):
-        orig_cc_init(self, *args, **kwargs)
+        bound = cc_sig.bind(self, *args, **kwargs)
+        bound.apply_defaults()
+        tcp_store_group = (
+            bound.arguments["tcp_store_group"]
+            if cc_has_tcp
+            else kwargs.get("tcp_store_group")
+        )
+        orig_cc_init(*bound.args, **bound.kwargs)
         if self.use_all2all and isinstance(self.all2all_manager, AgRsAll2AllManager):
-            tcp_store_group = kwargs.get("tcp_store_group")
-            if tcp_store_group is None and len(args) >= 7:
-                tcp_store_group = args[6]
             self.all2all_manager = SirclEpAll2AllManager(
                 self.cpu_group,
                 tcp_store_group,

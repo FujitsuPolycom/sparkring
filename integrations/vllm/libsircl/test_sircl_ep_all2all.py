@@ -924,3 +924,114 @@ def test_install_leaves_a_different_all2all_manager_in_place(ep):
     communicator = CudaCommunicator.__new__(CudaCommunicator)
     CudaCommunicator.__init__(communicator, cpu_group, installed)
     assert communicator.all2all_manager is installed
+
+
+def test_install_fails_closed_when_all2all_base_is_stub(ep, monkeypatch):
+    monkeypatch.setattr(ep, "ALL2ALL_BASE_IS_STUB", True)
+    with pytest.raises(RuntimeError, match="AgRsAll2AllManager could not be imported"):
+        ep.install_sircl_ep_all2all()
+
+
+def test_install_binds_tcp_store_group_by_parameter_name(ep, monkeypatch):
+    """tcp_store_group is bound via inspect.signature regardless of positional index."""
+    sentinel_store = object()
+
+    class ConcreteCudaComm:
+        def __init__(self, cpu_group, all2all_manager, tcp_store_group=None, use_all2all=True):
+            self.cpu_group = cpu_group
+            self.all2all_manager = all2all_manager
+            self.use_all2all = use_all2all
+
+    class ConcretePrepare:
+        def prepare(
+            self,
+            a1,
+            topk_weights,
+            topk_ids,
+            num_experts,
+            expert_map,
+            apply_router_weight_on_input=False,
+            quant_config=None,
+        ):
+            return getattr(ep._ACTIVE_META, "current", None)
+
+    monkeypatch.setattr(
+        sys.modules["vllm.distributed.device_communicators.cuda_communicator"],
+        "CudaCommunicator",
+        ConcreteCudaComm,
+    )
+    monkeypatch.setattr(
+        sys.modules["vllm.model_executor.layers.fused_moe.prepare_finalize.naive_dp_ep"],
+        "MoEPrepareAndFinalizeNaiveDPEPModular",
+        ConcretePrepare,
+    )
+
+    assert ep.install_sircl_ep_all2all() is True
+    cpu_group = types.SimpleNamespace(world_size=4, rank_in_group=0)
+    comm = ConcreteCudaComm(cpu_group, AgRsAll2AllManager(cpu_group), sentinel_store)
+    assert isinstance(comm.all2all_manager, ep.SirclEpAll2AllManager)
+    assert comm.all2all_manager.tcp_store_group is sentinel_store
+
+    emap = torch.tensor([0, 1, -1, -1], dtype=torch.int32)
+    observed = ConcretePrepare().prepare(None, None, None, 4, emap)
+    assert observed == (4, emap)
+
+
+def test_install_fails_closed_on_cuda_communicator_signature_drift(ep, monkeypatch):
+    class DriftedCudaComm:
+        def __init__(self, cpu_group, all2all_manager, use_all2all=True):
+            self.cpu_group = cpu_group
+            self.all2all_manager = all2all_manager
+            self.use_all2all = use_all2all
+
+    monkeypatch.setattr(
+        sys.modules["vllm.distributed.device_communicators.cuda_communicator"],
+        "CudaCommunicator",
+        DriftedCudaComm,
+    )
+    with pytest.raises(RuntimeError, match="tcp_store_group"):
+        ep.install_sircl_ep_all2all()
+
+
+def test_install_fails_closed_on_prepare_signature_drift(ep, monkeypatch):
+    class DriftedPrepare:
+        def prepare(self, a1, topk_weights, topk_ids):
+            return None
+
+    monkeypatch.setattr(
+        sys.modules["vllm.model_executor.layers.fused_moe.prepare_finalize.naive_dp_ep"],
+        "MoEPrepareAndFinalizeNaiveDPEPModular",
+        DriftedPrepare,
+    )
+    with pytest.raises(RuntimeError, match="num_experts"):
+        ep.install_sircl_ep_all2all()
+
+
+def test_retired_buffers_are_bounded_and_releasable(ep):
+    cluster = Cluster()
+    _inputs(cluster, [4, 4, 4, 4], seed=103)
+    node = Node(ep, cluster, 0, static_cap=0, sizes=[4, 4, 4, 4], expert_map=_expert_map(cluster, 0))
+    mgr = node.manager
+    mgr._max_retired_buffers = 4
+    mgr._max_retired_bytes = 64 * 1024
+
+    # Repeatedly grow the arena across increasing shapes; _retired must stay within cap.
+    for size in (4, 16, 32, 64, 128, 256):
+        cluster.inputs[0] = (
+            torch.zeros((size, cluster.hidden_dim), dtype=cluster.dtype),
+            torch.zeros((size, cluster.top_k), dtype=torch.int32),
+            torch.zeros((size, cluster.top_k), dtype=torch.float32),
+        )
+        node.group.sizes = [size] * cluster.world
+        node.dispatch()
+        assert len(mgr._retired) <= mgr._max_retired_buffers
+
+    stats = mgr.stats()
+    assert stats["retired_buffers"] <= 4
+    assert stats["retired_evictions"] > 0
+    assert stats["retired_bytes"] > 0
+
+    released = mgr.release_retired()
+    assert released == stats["retired_buffers"]
+    assert mgr.stats()["retired_buffers"] == 0
+    assert mgr.stats()["retired_bytes"] == 0

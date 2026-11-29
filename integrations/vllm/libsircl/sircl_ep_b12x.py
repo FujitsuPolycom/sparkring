@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import dataclasses
+import functools
 import inspect
 import logging
 import math
@@ -199,8 +200,29 @@ def _is_ep_parallel_supported(moe_parallel_config: Any) -> bool:
     return bool(moe_parallel_config.use_ag_rs_all2all_kernels)
 
 
+def _require_attr(obj: Any, attr: str, context: str) -> Any:
+    value = getattr(obj, attr, None)
+    if value is None:
+        raise RuntimeError(f"{context}: expected symbol {attr!r} on {obj!r} is missing (upstream API drift)")
+    return value
+
+
+def _require_signature(fn: Any, required_params: tuple[str, ...], context: str) -> inspect.Signature:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(f"{context}: cannot inspect signature of {fn!r}: {exc}") from exc
+    missing = [name for name in required_params if name not in sig.parameters]
+    if missing:
+        raise RuntimeError(
+            f"{context}: signature drift on {getattr(fn, '__qualname__', fn)!r}; "
+            f"missing required parameter(s) {missing!r} (found {list(sig.parameters)!r})"
+        )
+    return sig
+
+
 def install_b12x_ep_moe() -> bool:
-    """Patch vLLM's ``B12xExperts`` to support W4A8 and W4A16 EP."""
+    """Patch vLLM's ``B12xExperts`` to support W4A8 and W4A16 EP (fail-closed when enabled)."""
     global _INSTALLED
     if _INSTALLED:
         return True
@@ -209,30 +231,36 @@ def install_b12x_ep_moe() -> bool:
         from vllm.model_executor.layers.fused_moe import b12x as vllm_b12x
         from vllm.model_executor.layers.fused_moe.b12x import B12xExperts
     except ImportError as exc:
-        logger.warning("SIRCL_B12X_EP_MOE requested but vllm b12x is unavailable: %s", exc)
-        return False
+        raise RuntimeError(
+            f"SIRCL_B12X_EP_MOE requested but vLLM b12x MoE module could not be imported: {exc}"
+        ) from exc
 
-    from b12x._lib.compile_plan import retain_compiled_programs
-    from b12x.moe._shared.kernels.w4a16.host import (
-        route_pack_token_capacity,
-        route_pack_warmup_token_counts,
-        select_route_block_size_m,
-    )
-    from b12x.moe._shared.kernels.w4a16.kernel import run_w4a16_moe
-    from b12x.moe.ep_moe._impl import (
-        EPMoEScratchCaps,
-        _map_scratch_views,
-        _materialize_layout,
-    )
-    from b12x.moe.fused_moe._impl import _prepared_payload_for_runtime
+    try:
+        from b12x._lib.compile_plan import retain_compiled_programs
+        from b12x.moe._shared.kernels.w4a16.host import (
+            route_pack_token_capacity,
+            route_pack_warmup_token_counts,
+            select_route_block_size_m,
+        )
+        from b12x.moe._shared.kernels.w4a16.kernel import run_w4a16_moe
+        from b12x.moe.ep_moe._impl import (
+            EPMoEScratchCaps,
+            _map_scratch_views,
+            _materialize_layout,
+        )
+        from b12x.moe.fused_moe._impl import _prepared_payload_for_runtime
+    except ImportError as exc:
+        raise RuntimeError(
+            f"SIRCL_B12X_EP_MOE requested but required b12x EP symbols could not be imported: {exc}"
+        ) from exc
 
-    orig_is_supported_config = B12xExperts.is_supported_config
-    orig_get_prep_units = B12xExperts.get_b12x_preparation_units
-    orig_workspace_shapes = B12xExperts.workspace_shapes
-    orig_apply = B12xExperts.apply
-    kMxfp4Static = vllm_b12x.kMxfp4Static
-    kMxfp8Dynamic = vllm_b12x.kMxfp8Dynamic
-    normalize_topk_weights = vllm_b12x._normalize_topk_weights
+    orig_is_supported_config = _require_attr(B12xExperts, "is_supported_config", "install_b12x_ep_moe")
+    orig_get_prep_units = _require_attr(B12xExperts, "get_b12x_preparation_units", "install_b12x_ep_moe")
+    orig_workspace_shapes = _require_attr(B12xExperts, "workspace_shapes", "install_b12x_ep_moe")
+    orig_apply = _require_attr(B12xExperts, "apply", "install_b12x_ep_moe")
+    kMxfp4Static = _require_attr(vllm_b12x, "kMxfp4Static", "install_b12x_ep_moe")
+    kMxfp8Dynamic = _require_attr(vllm_b12x, "kMxfp8Dynamic", "install_b12x_ep_moe")
+    normalize_topk_weights = _require_attr(vllm_b12x, "_normalize_topk_weights", "install_b12x_ep_moe")
 
     def _use_ep(self: Any) -> bool:
         return bool(self.moe_config.moe_parallel_config.use_ep)
@@ -450,7 +478,7 @@ def install_b12x_ep_moe() -> bool:
         if int(getattr(ep_cfg, "dp_size", 1)) > 1:
             _patch_deepseek_v4_ced_dp_metadata()
             _patch_dp_sync_cudagraph_num_reqs()
-            _patch_dp_speculator_propose_sync()
+            _patch_dp_speculator_propose_sync(require_loaded=True)
         if _is_w4a8_ep(self):
             # Pre-populate cached -1 scalar and compile Triton remap before CUDA graph capture.
             if torch.cuda.is_available():
@@ -639,7 +667,7 @@ def install_b12x_ep_moe() -> bool:
     _patch_b12x_dp_global_rank()
     _patch_modular_kernel_dp_workspace()
     _patch_dp_sync_cudagraph_num_reqs()
-    _patch_dp_speculator_propose_sync()
+    _patch_dp_speculator_propose_sync(require_loaded=False)
     _patch_router_skip_padding()
     _patch_ep_grouped_routing()
 
@@ -713,61 +741,67 @@ def _patch_modular_kernel_dp_workspace() -> None:
         from vllm.model_executor.layers.fused_moe.modular_kernel import (
             FusedMoEKernelModularImpl,
         )
-    except ImportError:
+    except ImportError as exc:
+        raise RuntimeError(
+            "SIRCL_B12X_EP_MOE: cannot import "
+            f"vllm.model_executor.layers.fused_moe.modular_kernel.FusedMoEKernelModularImpl: {exc}"
+        ) from exc
+
+    orig_fe = _require_attr(
+        FusedMoEKernelModularImpl,
+        "_fused_experts",
+        "_patch_modular_kernel_dp_workspace",
+    )
+    if getattr(orig_fe, "_sircl_dp_ws_patched", False):
         return
 
-    if getattr(FusedMoEKernelModularImpl._fused_experts, "_sircl_dp_ws_patched", False):
-        return
+    sig = _require_signature(
+        orig_fe,
+        (
+            "in_dtype",
+            "a1q",
+            "w1",
+            "w2",
+            "topk_ids",
+            "activation",
+            "global_num_experts",
+            "local_num_experts",
+            "expert_tokens_meta",
+            "workspace",
+        ),
+        "_patch_modular_kernel_dp_workspace(FusedMoEKernelModularImpl._fused_experts)",
+    )
 
-    orig_fe = FusedMoEKernelModularImpl._fused_experts
-    sig = inspect.signature(orig_fe)
-    param_names = list(sig.parameters)[1:]  # exclude self
-    ws_pos = param_names.index("workspace") if "workspace" in param_names else 14
-
-    def _get_arg(name: str, pos: int, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-        if name in kwargs:
-            return kwargs[name]
-        return args[pos]
-
+    @functools.wraps(orig_fe)
     def _wrapped_fused_experts(self, *args, **kwargs):
-        workspace = kwargs.get("workspace")
-        ws_in_args = False
-        if workspace is None and len(args) > ws_pos:
-            workspace = args[ws_pos]
-            ws_in_args = True
+        bound = sig.bind(self, *args, **kwargs)
+        bound.apply_defaults()
+        workspace = bound.arguments["workspace"]
         if workspace is not None:
-            a1q = _get_arg("a1q", 1, args, kwargs)
-            w1 = _get_arg("w1", 3, args, kwargs)
-            w2 = _get_arg("w2", 4, args, kwargs)
-            topk_ids = _get_arg("topk_ids", 6, args, kwargs)
+            a1q = bound.arguments["a1q"]
+            w1 = bound.arguments["w1"]
+            w2 = bound.arguments["w2"]
+            topk_ids = bound.arguments["topk_ids"]
             _, m_full, n_dim, k_dim, top_k = self.fused_experts.moe_problem_size(
                 a1q, w1, w2, topk_ids
             )
             if m_full > 0 and workspace[2].shape[0] != m_full:
-                in_dtype = _get_arg("in_dtype", 0, args, kwargs)
-                activation = _get_arg("activation", 7, args, kwargs)
-                global_num_experts = _get_arg("global_num_experts", 8, args, kwargs)
-                local_num_experts = _get_arg("local_num_experts", 9, args, kwargs)
-                expert_tokens_meta = _get_arg("expert_tokens_meta", 12, args, kwargs)
                 resized = _resize_dp_workspace(
                     self.fused_experts,
                     workspace,
-                    in_dtype=in_dtype,
+                    in_dtype=bound.arguments["in_dtype"],
                     device=a1q.device,
                     m_full=m_full,
                     n_dim=n_dim,
                     k_dim=k_dim,
                     top_k=top_k,
-                    global_num_experts=global_num_experts,
-                    local_num_experts=local_num_experts,
-                    expert_tokens_meta=expert_tokens_meta,
-                    activation=activation,
+                    global_num_experts=bound.arguments["global_num_experts"],
+                    local_num_experts=bound.arguments["local_num_experts"],
+                    expert_tokens_meta=bound.arguments["expert_tokens_meta"],
+                    activation=bound.arguments["activation"],
                 )
-                if ws_in_args:
-                    args = (*args[:ws_pos], resized, *args[ws_pos + 1 :])
-                else:
-                    kwargs["workspace"] = resized
-        return orig_fe(self, *args, **kwargs)
+                bound.arguments["workspace"] = resized
+        return orig_fe(*bound.args, **bound.kwargs)
 
     _wrapped_fused_experts._sircl_dp_ws_patched = True
     FusedMoEKernelModularImpl._fused_experts = _wrapped_fused_experts
@@ -792,24 +826,29 @@ def _patch_b12x_dp_global_rank() -> None:
     """Fix upstream b12x_prepare passing local TP worker.rank as global_rank under DP>1."""
     try:
         from vllm.v1.worker.b12x_startup import B12xPreparationCoordinator
-    except ImportError:
-        B12xPreparationCoordinator = None
+    except ImportError as exc:
+        raise RuntimeError(
+            "SIRCL_B12X_EP_MOE: cannot import "
+            f"vllm.v1.worker.b12x_startup.B12xPreparationCoordinator: {exc}"
+        ) from exc
 
-    if B12xPreparationCoordinator is not None and not getattr(
-        B12xPreparationCoordinator.__init__, "_sircl_dp_rank_patched", False
-    ):
-        orig_coord_init = B12xPreparationCoordinator.__init__
+    orig_coord_init = _require_attr(
+        B12xPreparationCoordinator, "__init__", "_patch_b12x_dp_global_rank"
+    )
+    if not getattr(orig_coord_init, "_sircl_dp_rank_patched", False):
+        coord_sig = _require_signature(
+            orig_coord_init,
+            ("global_rank", "world_group", "process_local_only"),
+            "_patch_b12x_dp_global_rank(B12xPreparationCoordinator.__init__)",
+        )
 
-        def _wrapped_coord_init(
-            self,
-            session,
-            batches,
-            *,
-            global_rank: int,
-            world_group,
-            process_local_only: bool = False,
-            **kwargs,
-        ):
+        @functools.wraps(orig_coord_init)
+        def _wrapped_coord_init(self, *args, **kwargs):
+            bound = coord_sig.bind(self, *args, **kwargs)
+            bound.apply_defaults()
+            process_local_only = bound.arguments["process_local_only"]
+            world_group = bound.arguments["world_group"]
+            global_rank = bound.arguments["global_rank"]
             if not process_local_only and world_group is not None:
                 actual = _resolve_world_global_rank(world_group)
                 if actual is not None and actual != int(global_rank):
@@ -818,46 +857,57 @@ def _patch_b12x_dp_global_rank() -> None:
                         int(global_rank),
                         actual,
                     )
-                    global_rank = actual
-            return orig_coord_init(
-                self,
-                session,
-                batches,
-                global_rank=global_rank,
-                world_group=world_group,
-                process_local_only=process_local_only,
-                **kwargs,
-            )
+                    bound.arguments["global_rank"] = actual
+            return orig_coord_init(*bound.args, **bound.kwargs)
 
         _wrapped_coord_init._sircl_dp_rank_patched = True
         B12xPreparationCoordinator.__init__ = _wrapped_coord_init
 
     try:
         from b12x.preparation import PreparationSession
-    except ImportError:
-        PreparationSession = None
+    except ImportError as exc:
+        raise RuntimeError(
+            f"SIRCL_B12X_EP_MOE: cannot import b12x.preparation.PreparationSession: {exc}"
+        ) from exc
 
-    if PreparationSession is not None and not getattr(
-        PreparationSession.configure_tuning_shard, "_sircl_dp_rank_patched", False
-    ):
-        orig_configure_shard = PreparationSession.configure_tuning_shard
+    orig_configure_shard = _require_attr(
+        PreparationSession, "configure_tuning_shard", "_patch_b12x_dp_global_rank"
+    )
+    if not getattr(orig_configure_shard, "_sircl_dp_rank_patched", False):
+        shard_sig = _require_signature(
+            orig_configure_shard,
+            ("rank", "ranks"),
+            "_patch_b12x_dp_global_rank(PreparationSession.configure_tuning_shard)",
+        )
 
-        def _wrapped_configure_shard(self, rank: int, ranks):
+        @functools.wraps(orig_configure_shard)
+        def _wrapped_configure_shard(self, *args, **kwargs):
+            bound = shard_sig.bind(self, *args, **kwargs)
+            bound.apply_defaults()
+            rank = bound.arguments["rank"]
+            ranks = bound.arguments["ranks"]
             if int(rank) not in ranks:
                 try:
                     from vllm.distributed.parallel_state import get_world_group
 
                     actual = _resolve_world_global_rank(get_world_group())
-                    if actual is not None and actual in ranks:
-                        logger.info(
-                            "Fixing b12x tuning shard rank %d -> %d for DP world",
-                            int(rank),
-                            actual,
-                        )
-                        rank = actual
-                except Exception:
-                    pass
-            return orig_configure_shard(self, rank, ranks)
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"SIRCL_B12X_EP_MOE: tuning shard rank {int(rank)} not in {ranks!r} "
+                        f"and resolving world global rank failed: {exc}"
+                    ) from exc
+                if actual is None or actual not in ranks:
+                    raise RuntimeError(
+                        f"SIRCL_B12X_EP_MOE: tuning shard rank {int(rank)} (resolved world "
+                        f"global rank {actual!r}) is not in shard ranks {ranks!r}"
+                    )
+                logger.info(
+                    "Fixing b12x tuning shard rank %d -> %d for DP world",
+                    int(rank),
+                    actual,
+                )
+                bound.arguments["rank"] = actual
+            return orig_configure_shard(*bound.args, **bound.kwargs)
 
         _wrapped_configure_shard._sircl_dp_rank_patched = True
         PreparationSession.configure_tuning_shard = _wrapped_configure_shard
@@ -868,8 +918,9 @@ def _patch_deepseek_v4_ced_dp_metadata() -> None:
     mod = sys.modules.get("vllm.models.deepseek_v4_1.nvidia.model")
     if mod is None:
         return
-    model_cls = getattr(mod, "DeepseekV4Model", None)
-    if model_cls is None or getattr(model_cls.forward, "_sircl_ced_dp_patched", False):
+    model_cls = _require_attr(mod, "DeepseekV4Model", "_patch_deepseek_v4_ced_dp_metadata")
+    orig_forward = _require_attr(model_cls, "forward", "_patch_deepseek_v4_ced_dp_metadata")
+    if getattr(orig_forward, "_sircl_ced_dp_patched", False):
         return
     try:
         from vllm.distributed.parallel_state import get_dp_group
@@ -877,8 +928,11 @@ def _patch_deepseek_v4_ced_dp_metadata() -> None:
             get_forward_context,
             is_forward_context_available,
         )
-    except ImportError:
-        return
+    except ImportError as exc:
+        raise RuntimeError(
+            "SIRCL_B12X_EP_MOE: DeepSeek-V4.1 model is loaded but vLLM DP metadata "
+            f"symbols could not be imported: {exc}"
+        ) from exc
 
     def _ced_ffn_pre_hook(_module: Any, hook_args: tuple[Any, ...]) -> None:
         if _is_capturing():
@@ -898,8 +952,6 @@ def _patch_deepseek_v4_ced_dp_metadata() -> None:
         gathered = [torch.empty((1,), dtype=dtype) for _ in range(dp_group.world_size)]
         torch.distributed.all_gather(gathered, local_n, group=dp_group.cpu_group)
         dp_meta.num_tokens_across_dp_cpu = torch.cat(gathered, dim=0)
-
-    orig_forward = model_cls.forward
 
     def _wrapped_model_forward(self: Any, *args: Any, **kwargs: Any):
         ced_start = getattr(self, "ced_decoder_start", None)
@@ -947,28 +999,89 @@ def _patch_dp_sync_cudagraph_num_reqs() -> None:
     try:
         from vllm.config.compilation import CUDAGraphMode
         from vllm.v1.worker.gpu import dp_utils
-    except ImportError:
-        return
+    except ImportError as exc:
+        raise RuntimeError(
+            "SIRCL_B12X_EP_MOE: cannot import vLLM dp_utils / CUDAGraphMode for DP sync: "
+            f"{exc}"
+        ) from exc
 
-    if getattr(dp_utils.sync_cudagraph_and_dp_padding, "_sircl_dp_num_reqs_patched", False):
+    orig_sync = _require_attr(
+        dp_utils, "sync_cudagraph_and_dp_padding", "_patch_dp_sync_cudagraph_num_reqs"
+    )
+    if getattr(orig_sync, "_sircl_dp_num_reqs_patched", False):
         return
+    orig_dispatch = _require_attr(
+        dp_utils, "dispatch_cg_and_sync_dp", "_patch_dp_sync_cudagraph_num_reqs"
+    )
+    orig_dist = _require_attr(dp_utils, "dist", "_patch_dp_sync_cudagraph_num_reqs")
+    _require_attr(CUDAGraphMode, "FULL", "_patch_dp_sync_cudagraph_num_reqs")
+
+    sync_sig = _require_signature(
+        orig_sync,
+        ("num_reqs", "dp_size", "dp_rank"),
+        "_patch_dp_sync_cudagraph_num_reqs(dp_utils.sync_cudagraph_and_dp_padding)",
+    )
+    sync_param_names = list(sync_sig.parameters)
+    if not sync_param_names:
+        raise RuntimeError(
+            "_patch_dp_sync_cudagraph_num_reqs: sync_cudagraph_and_dp_padding takes no parameters"
+        )
+    sync_cm_param = sync_param_names[0]
+
+    dispatch_sig = _require_signature(
+        orig_dispatch,
+        ("dp_sync",),
+        "_patch_dp_sync_cudagraph_num_reqs(dp_utils.dispatch_cg_and_sync_dp)",
+    )
+    dispatch_param_names = list(dispatch_sig.parameters)
+    if not dispatch_param_names:
+        raise RuntimeError(
+            "_patch_dp_sync_cudagraph_num_reqs: dispatch_cg_and_sync_dp takes no parameters"
+        )
+    dispatch_cm_param = dispatch_param_names[0]
 
     tls = threading.local()
-    orig_dist = dp_utils.dist
 
     class _DistProxy:
         def __getattr__(self, name: str) -> Any:
             return getattr(orig_dist, name)
 
         def all_reduce(self, tensor: Any, *args: Any, **kwargs: Any) -> Any:
+            active = getattr(tls, "active", False)
+            if active:
+                expected_dp_size = int(tls.dp_size)
+                expected_dp_rank = int(tls.dp_rank)
+                expected_local_reqs = int(tls.local_num_reqs)
+                if (
+                    not isinstance(tensor, torch.Tensor)
+                    or tensor.ndim != 2
+                    or tensor.dtype not in (torch.int32, torch.int64)
+                    or tensor.shape[0] < 6
+                    or tensor.shape[1] != expected_dp_size
+                    or not (0 <= expected_dp_rank < tensor.shape[1])
+                ):
+                    raise RuntimeError(
+                        "SIRCL_B12X_EP_MOE: dp_utils.dist.all_reduce sync tensor contract drifted; "
+                        f"expected 2D int32/int64 tensor with shape (>=6, {expected_dp_size}), "
+                        f"got {type(tensor).__name__} "
+                        f"shape={getattr(tensor, 'shape', None)} dtype={getattr(tensor, 'dtype', None)}"
+                    )
+                observed_local = int(tensor[5, expected_dp_rank].item())
+                if observed_local != expected_local_reqs:
+                    raise RuntimeError(
+                        "SIRCL_B12X_EP_MOE: dp_utils.dist.all_reduce row 5 no longer carries local "
+                        f"num_reqs (expected tensor[5, {expected_dp_rank}] == {expected_local_reqs}, "
+                        f"observed {observed_local}); upstream DP sync buffer layout drifted"
+                    )
             res = orig_dist.all_reduce(tensor, *args, **kwargs)
-            if (
-                getattr(tls, "active", False)
-                and isinstance(tensor, torch.Tensor)
-                and tensor.ndim == 2
-                and tensor.shape[0] >= 6
-            ):
-                tls.max_num_reqs = int(tensor[5].max().item())
+            if active:
+                max_reqs = int(tensor[5].max().item())
+                if max_reqs < int(tls.local_num_reqs):
+                    raise RuntimeError(
+                        "SIRCL_B12X_EP_MOE: dp_utils.dist.all_reduce post-condition failed: "
+                        f"max(tensor[5])={max_reqs} < local num_reqs={int(tls.local_num_reqs)}"
+                    )
+                tls.max_num_reqs = max_reqs
             return res
 
     class _SyncedNumReqsManagerProxy:
@@ -992,41 +1105,46 @@ def _patch_dp_sync_cudagraph_num_reqs() -> None:
                 desc = dataclasses.replace(desc, num_reqs=num_reqs)
             return desc
 
-    orig_sync = dp_utils.sync_cudagraph_and_dp_padding
-    orig_dispatch = dp_utils.dispatch_cg_and_sync_dp
-    dispatch_params = list(inspect.signature(orig_dispatch).parameters)
-    dp_sync_pos = (
-        dispatch_params.index("dp_sync") - 1 if "dp_sync" in dispatch_params else 11
-    )
-
-    def _wrapped_sync(cudagraph_manager: Any, *args: Any, **kwargs: Any):
+    @functools.wraps(orig_sync)
+    def _wrapped_sync(*args: Any, **kwargs: Any):
+        bound = sync_sig.bind(*args, **kwargs)
+        bound.apply_defaults()
+        cudagraph_manager = bound.arguments[sync_cm_param]
         prev_active = getattr(tls, "active", False)
         prev_max = getattr(tls, "max_num_reqs", None)
+        prev_local = getattr(tls, "local_num_reqs", None)
+        prev_dp_size = getattr(tls, "dp_size", None)
+        prev_dp_rank = getattr(tls, "dp_rank", None)
         tls.active = True
         tls.max_num_reqs = None
-        cm = (
-            _SyncedNumReqsManagerProxy(
+        tls.local_num_reqs = int(bound.arguments["num_reqs"])
+        tls.dp_size = int(bound.arguments["dp_size"])
+        tls.dp_rank = int(bound.arguments["dp_rank"])
+        if cudagraph_manager is not None:
+            bound.arguments[sync_cm_param] = _SyncedNumReqsManagerProxy(
                 cudagraph_manager, lambda: getattr(tls, "max_num_reqs", None)
             )
-            if cudagraph_manager is not None
-            else None
-        )
         try:
-            return orig_sync(cm, *args, **kwargs)
+            return orig_sync(*bound.args, **bound.kwargs)
         finally:
             tls.active = prev_active
             tls.max_num_reqs = prev_max
+            tls.local_num_reqs = prev_local
+            tls.dp_size = prev_dp_size
+            tls.dp_rank = prev_dp_rank
 
-    def _wrapped_dispatch(cudagraph_manager: Any, *args: Any, **kwargs: Any):
-        dp_sync = kwargs.get("dp_sync")
-        if dp_sync is None and len(args) > dp_sync_pos:
-            dp_sync = args[dp_sync_pos]
+    @functools.wraps(orig_dispatch)
+    def _wrapped_dispatch(*args: Any, **kwargs: Any):
+        bound = dispatch_sig.bind(*args, **kwargs)
+        bound.apply_defaults()
+        dp_sync = bound.arguments["dp_sync"]
+        cudagraph_manager = bound.arguments[dispatch_cm_param]
         if dp_sync is not None and cudagraph_manager is not None:
             min_reqs = int(dp_sync.num_reqs)
-            cudagraph_manager = _SyncedNumReqsManagerProxy(
+            bound.arguments[dispatch_cm_param] = _SyncedNumReqsManagerProxy(
                 cudagraph_manager, lambda: min_reqs
             )
-        return orig_dispatch(cudagraph_manager, *args, **kwargs)
+        return orig_dispatch(*bound.args, **bound.kwargs)
 
     _wrapped_sync._sircl_dp_num_reqs_patched = True
     _wrapped_dispatch._sircl_dp_num_reqs_patched = True
@@ -1046,7 +1164,7 @@ def _patch_dp_sync_cudagraph_num_reqs() -> None:
     logger.info("Patched dp_utils CUDA-graph DP sync to agree on num_reqs across ranks")
 
 
-def _patch_dp_speculator_propose_sync() -> None:
+def _patch_dp_speculator_propose_sync(*, require_loaded: bool = True) -> None:
     """Keep DP>1 speculator ``propose()`` in lockstep when ``num_spec_tokens_to_schedule == 0``.
 
     Idle DP ranks in ``execute_dummy_batch()`` unconditionally call
@@ -1059,14 +1177,18 @@ def _patch_dp_speculator_propose_sync() -> None:
     """
     mod = sys.modules.get("vllm.v1.worker.gpu.model_runner")
     if mod is None:
+        if not require_loaded:
+            return
+        raise RuntimeError(
+            "SIRCL_B12X_EP_MOE: vllm.v1.worker.gpu.model_runner is not loaded when "
+            "installing DP>1 speculator propose sync"
+        )
+    runner_cls = _require_attr(mod, "GPUModelRunner", "_patch_dp_speculator_propose_sync")
+    orig_sample_tokens = _require_attr(
+        runner_cls, "sample_tokens", "_patch_dp_speculator_propose_sync"
+    )
+    if getattr(orig_sample_tokens, "_sircl_dp_spec_sync_patched", False):
         return
-    runner_cls = getattr(mod, "GPUModelRunner", None)
-    if runner_cls is None or getattr(
-        runner_cls.sample_tokens, "_sircl_dp_spec_sync_patched", False
-    ):
-        return
-
-    orig_sample_tokens = runner_cls.sample_tokens
 
     def _wrapped_sample_tokens(self: Any, *args: Any, **kwargs: Any):
         state = getattr(self, "execute_model_state", None)
@@ -1106,7 +1228,7 @@ def _patch_dp_speculator_propose_sync() -> None:
 
 
 def _patch_router_skip_padding() -> None:
-    """Forward ``is_padding`` in text-only ``dsv4_topk`` when ``VLLM_MOE_SKIP_PADDING=1``."""
+    """Forward ``is_padding`` in text-only ``dsv4_topk`` when ``SIRCL_EP_ROUTER_SKIP_PADDING=1``."""
     raw = os.environ.get(ROUTER_SKIP_PADDING_ENV, "1").strip().lower()
     if raw in ("0", "false", "off", "no"):
         return
@@ -1114,12 +1236,24 @@ def _patch_router_skip_padding() -> None:
         from vllm.model_executor.layers.fused_moe.router import (
             fused_topk_bias_router as router_mod,
         )
-    except ImportError:
+    except ImportError as exc:
+        raise RuntimeError(
+            f"SIRCL_B12X_EP_MOE ({ROUTER_SKIP_PADDING_ENV}=1): cannot import "
+            f"fused_topk_bias_router: {exc}"
+        ) from exc
+    orig_dsv4 = _require_attr(router_mod, "dsv4_topk", "_patch_router_skip_padding")
+    get_pad = _require_attr(router_mod, "_get_padding_mask", "_patch_router_skip_padding")
+    if getattr(orig_dsv4, "_sircl_pad_patched", False):
         return
-    orig_dsv4 = getattr(router_mod, "dsv4_topk", None)
-    get_pad = getattr(router_mod, "_get_padding_mask", None)
-    if orig_dsv4 is None or get_pad is None or getattr(orig_dsv4, "_sircl_pad_patched", False):
-        return
+    dsv4_sig = inspect.signature(orig_dsv4)
+    has_var_kw = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in dsv4_sig.parameters.values()
+    )
+    if "is_padding" not in dsv4_sig.parameters and not has_var_kw:
+        raise RuntimeError(
+            "_patch_router_skip_padding: fused_topk_bias_router.dsv4_topk no longer accepts "
+            f"'is_padding' (signature parameters: {list(dsv4_sig.parameters)!r})"
+        )
 
     def _wrapped_dsv4_topk(gating_output: torch.Tensor, *args: Any, **kwargs: Any):
         if kwargs.get("is_padding") is None:
@@ -1211,13 +1345,20 @@ def _patch_ep_grouped_routing() -> None:
         from b12x.moe import fused_moe as fm_pkg
         from b12x.moe.fused_moe import _impl as fm_impl
         from b12x.moe.fused_moe import _preparation as fm_prep
-    except ImportError:
-        return
+    except ImportError as exc:
+        raise RuntimeError(
+            f"SIRCL_B12X_EP_MOE ({FORCE_GROUPED_ROUTING_ENV}=1): cannot import "
+            f"b12x.moe.fused_moe symbols: {exc}"
+        ) from exc
+
+    orig_heur = _require_attr(
+        fm_impl, "_heuristic_dynamic_route_mode", "_patch_ep_grouped_routing"
+    )
+    orig_plan = _require_attr(fm_prep, "plan", "_patch_ep_grouped_routing")
 
     patched = False
 
-    orig_heur = getattr(fm_impl, "_heuristic_dynamic_route_mode", None)
-    if orig_heur is not None and not getattr(orig_heur, "_sircl_grouped_patched", False):
+    if not getattr(orig_heur, "_sircl_grouped_patched", False):
 
         def _always_grouped_heuristic(*_args: Any, **_kwargs: Any) -> str:
             return "grouped"
@@ -1226,8 +1367,7 @@ def _patch_ep_grouped_routing() -> None:
         fm_impl._heuristic_dynamic_route_mode = _always_grouped_heuristic
         patched = True
 
-    orig_plan = getattr(fm_prep, "plan", None)
-    if orig_plan is not None and not getattr(orig_plan, "_sircl_grouped_patched", False):
+    if not getattr(orig_plan, "_sircl_grouped_patched", False):
 
         def _wrapped_plan(*args: Any, **kwargs: Any):
             return _wrap_grouped_moe_plan(orig_plan(*args, **kwargs))
