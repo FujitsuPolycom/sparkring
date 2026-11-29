@@ -11,6 +11,8 @@
 #define SCCL_ENV_LOOKUP 1
 #define SCCL_ENV_PROGRESS_CPU "SIRCL_PROGRESS_CPU"
 #define SCCL_ENV_P2P_PROGRESS_CPU "SIRCL_P2P_PROGRESS_CPU"
+#define SCCL_ENV_PROGRESS_MODE "SIRCL_PROGRESS_MODE"
+#define SCCL_ENV_P2P_PROGRESS_MODE "SIRCL_P2P_PROGRESS_MODE"
 
 static inline const char *sccl_env(const char *name) {
   const char *value = getenv(name);

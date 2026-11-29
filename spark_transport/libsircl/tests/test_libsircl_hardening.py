@@ -314,6 +314,73 @@ elif mode in ("ep_coop_ok", "ep_coop_disabled", "ep_coop_low_sm"):
         assert after == before
     assert lib.ncclCommDestroy(comm) == 0
     print(f"rank {rank}: {mode} ok (coop_delta={after - before})")
+
+elif mode in ("multi_comm_shared", "multi_comm_dedicated"):
+    import time
+
+    def thread_count():
+        return len(os.listdir("/proc/self/task"))
+
+    # Destroy the initial comm created by the harness so we measure clean baseline -> 4 comms -> 0 comms.
+    assert lib.ncclCommDestroy(comm) == 0
+    base_threads = thread_count()
+
+    comms = []
+    counts_after = []
+    for idx in range(4):
+        u_path = uid_path.parent / f"uid_multi_{idx}.bin"
+        u = UniqueId()
+        if rank == 0:
+            assert lib.ncclGetUniqueId(ctypes.byref(u)) == 0
+            tmp_u = u_path.with_suffix(".tmp")
+            tmp_u.write_bytes(ctypes.string_at(ctypes.byref(u), 128))
+            tmp_u.replace(u_path)
+        else:
+            while not u_path.exists():
+                time.sleep(0.005)
+            raw_u = u_path.read_bytes()
+            assert len(raw_u) == 128
+            ctypes.memmove(ctypes.byref(u), raw_u, 128)
+        c = ctypes.c_void_p()
+        rc = lib.ncclCommInitRank(ctypes.byref(c), world, u, rank)
+        assert rc == 0, f"rank {rank} comm {idx} init failed: rc={rc} err={lib.ncclGetLastError(None)}"
+        comms.append(c)
+        counts_after.append(thread_count())
+
+    # Exercise collectives + EP on all 4 communicators concurrently sharing the progress runtime.
+    ws_bytes = ep_lib.sirclEpWorkspaceBytes(world, 8, 64)
+    for idx, c in enumerate(comms):
+        assert lib.ncclAllReduce(0x1000, 0x2000, 16, 7, 0, c, 0x100) == 0
+        rc_d = ep_lib.sirclEpDispatch(
+            0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0x6000, 0x7000, 0x8000,
+            ws_bytes, 4, 8, 64, 2, world * 2, c, 0x100
+        )
+        assert rc_d == 0, f"comm {idx} dispatch failed: {rc_d} {lib.ncclGetLastError(c)}"
+
+    # Rank 0 owns 1 TCP bootstrap root thread per live UniqueId; non-root ranks own 0.
+    # Comparing counts_after[3] - counts_after[0] isolates per-communicator growth from any
+    # one-time process threads (such as shm_verbs's single executor thread).
+    per_comm_bootstrap = 1 if rank == 0 else 0
+    growth = counts_after[3] - counts_after[0]
+    if mode == "multi_comm_shared":
+        # Comms 2..4 (6 additional proxies) add ZERO progress threads in shared pool mode.
+        want_growth = 3 * per_comm_bootstrap
+        assert growth == want_growth, f"rank {rank} shared growth {growth} != {want_growth} (counts={counts_after})"
+    else:
+        # Opt-in dedicated mode adds 2 progress threads per communicator (+1 bootstrap on rank 0).
+        want_growth = 3 * (2 + per_comm_bootstrap)
+        assert growth == want_growth, f"rank {rank} dedicated growth {growth} != {want_growth} (counts={counts_after})"
+
+    # Tear down out of order to verify intermediate barrier removal AND final worker join.
+    for idx in (2, 0, 3, 1):
+        rc_d = lib.ncclCommDestroy(comms[idx])
+        assert rc_d == 0, f"rank {rank} destroy comm {idx} failed: rc={rc_d} err={lib.ncclGetLastError(None)}"
+
+    end_threads = thread_count()
+    assert end_threads <= counts_after[0] - 2, (
+        f"leaked progress threads after destroy: counts_after={counts_after} end={end_threads}"
+    )
+    print(f"rank {rank}: {mode} ok (base={base_threads} after={counts_after} end={end_threads})")
 """
 
 
@@ -498,6 +565,39 @@ class LibsirclHardeningTests(unittest.TestCase):
         )
         for out in out_low:
             self.assertIn("ep_coop_low_sm ok (coop_delta=0)", out)
+
+    def test_multi_communicator_shared_progress_pool_and_dedicated_opt_in(self):
+        out_shared = self._run_group(
+            "multi_comm_shared",
+            world=3,
+            extra_env={
+                "LIBSIRCL_P2P_CHANNELS": "on",
+                "SIRCL_PROGRESS_CPU": "0",
+                "SIRCL_P2P_PROGRESS_CPU": "0",
+                "FAKE_CUDA_COOPERATIVE_LAUNCH": "1",
+                "FAKE_CUDA_SM_COUNT": "48",
+                "FAKE_CUDA_MAX_ACTIVE_BLOCKS": "2",
+            },
+        )
+        for out in out_shared:
+            self.assertIn("multi_comm_shared ok", out)
+
+        out_ded = self._run_group(
+            "multi_comm_dedicated",
+            world=3,
+            extra_env={
+                "LIBSIRCL_P2P_CHANNELS": "on",
+                "SIRCL_PROGRESS_MODE": "dedicated",
+                "SIRCL_P2P_PROGRESS_MODE": "dedicated",
+                "SIRCL_PROGRESS_CPU": "0",
+                "SIRCL_P2P_PROGRESS_CPU": "0",
+                "FAKE_CUDA_COOPERATIVE_LAUNCH": "1",
+                "FAKE_CUDA_SM_COUNT": "48",
+                "FAKE_CUDA_MAX_ACTIVE_BLOCKS": "2",
+            },
+        )
+        for out in out_ded:
+            self.assertIn("multi_comm_dedicated ok", out)
 
 
 if __name__ == "__main__":
