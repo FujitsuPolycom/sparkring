@@ -101,7 +101,7 @@ The contracts below describe the retained compute-image composition.
 | Topology and rank-local filesystem inputs | [`site.example.json`](site.example.json), [`fabric.example.json`](fabric.example.json) |
 | Source-bound collective dispatch and health checks | [`glm53_rocenante_overlay`](../../integrations/vllm/rocenante/README.md) |
 | Hardware-forwarding plan and native source marker | [`cx7_hairpin_diagonal`](../../spark_transport/fabric/cx7_hairpin_diagonal/README.md) |
-| Modified RoCEnante communication package | [`third_party/b12x_roce`](../../third_party/b12x_roce/README.md) |
+| Maintained RoCEnante prepared transport | [`rocenante_prepared`](../../integrations/vllm/rocenante_prepared/README.md) |
 
 The retained compute-image configuration uses the [published image reference](public-image.json);
 [IMAGE_BUILD.md](IMAGE_BUILD.md) describes its construction. It

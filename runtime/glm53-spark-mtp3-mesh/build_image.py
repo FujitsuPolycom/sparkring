@@ -94,8 +94,7 @@ def prepare(bundle: Path, context: Path, compute: Path | None = None) -> dict:
         "receipts/sparkring/LICENSE": ROOT / "LICENSE",
         "receipts/sparkring/NOTICE": ROOT / "NOTICE",
         "receipts/sparkring/THIRD_PARTY_NOTICES.md": ROOT / "THIRD_PARTY_NOTICES.md",
-        "receipts/b12x-roce-LICENSE": ROOT / "third_party/b12x_roce/LICENSE",
-        "receipts/b12x-roce-provenance.json": ROOT / "third_party/b12x_roce/provenance.json",
+        "receipts/b12x-roce-LICENSE": ROOT / "integrations/vllm/rocenante_prepared/LICENSE",
         f"bundle/{MANIFEST}": bundle / MANIFEST,
     }
     files.update({f"bundle/{record['path']}": bundle / record["path"] for record in records})

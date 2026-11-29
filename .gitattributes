@@ -26,10 +26,6 @@ runtime/deepseek0731-gb10/patches/*.patch whitespace=-trailing-space
 
 # Runtime overlays use byte-level hashes; these sources use LF on every platform.
 spark_transport/integrations/vllm/*.py text eol=lf
-spark_transport/experiments/glm53_rocenante_overlay/** text eol=lf
-spark_transport/experiments/cx7_hairpin_diagonal/** text eol=lf
-# Preserve the vendored package's supplied bytes for its canonical tree digest.
-third_party/b12x_roce/** -text whitespace=cr-at-eol
 runtime/transport_profiles/tp2-rocenante-adaptive/roce/** -text whitespace=cr-at-eol
 runtime/transport_profiles/tp2-rocenante-adaptive/LICENSE -text whitespace=cr-at-eol
 

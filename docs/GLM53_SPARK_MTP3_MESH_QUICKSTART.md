@@ -55,7 +55,7 @@ including PR author `original-el8`, for the communication implementation in
 
 SparkRing adapts that communication package to hardware-forwarded paths
 between opposite ranks and combines it with SIRCL routing and managed
-deployment. The [vendored-source provenance](../third_party/b12x_roce/README.md)
+deployment. [Third-party notices](../THIRD_PARTY_NOTICES.md)
 identifies the included code and retained license.
 
 The proposal-head, metadata and compute changes derive from Local Inference

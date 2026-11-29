@@ -145,7 +145,7 @@ Inference Lab), written by Jason (`original-el8`) in local-inference-lab/b12x
 dual-rail striping and graph-collective work by Luke Alonso (`lukealonso`),
 licensed under Apache-2.0; b12x now lives in FlashInfer at
 `flashinfer/experimental/b12x`
-([provenance](third_party/b12x_roce/README.md#attribution-and-design-origins)).
+([third-party notices](THIRD_PARTY_NOTICES.md)).
 
 SparkRing's NCCL patches follow Joseph Rose's
 [nccl-spark-switchless](https://github.com/josephdrose/nccl-spark-switchless).

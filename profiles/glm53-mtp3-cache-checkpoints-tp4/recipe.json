@@ -124,7 +124,7 @@
   },
   "transport": {
     "bundle_manifest_sha256": "c0fd5567442b08b908cc193f36d0864e262573c7e5d232509479a823cface742",
-    "routing_contract": "spark_transport/experiments/glm53_rocenante_overlay/overlay_contract.json",
+    "routing_contract": "integrations/vllm/rocenante/overlay_contract.json",
     "captured_sircl_query_rows": [
       16,
       20,

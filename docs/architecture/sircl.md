@@ -144,8 +144,8 @@ per-deployment mesh service installs its relays. Only the retired
 `glm53-spark-mtp3-managed-mesh-tp4` profile uses it. The
 [mesh runtime contract](../../runtime/glm53-spark-mtp3-mesh/README.md)
 identifies its dispatch configuration, source packages and evidence;
-RoCEnante's origins are in its
-[source attribution](../../third_party/b12x_roce/README.md).
+RoCEnante's origins are recorded in
+[third-party notices](../../THIRD_PARTY_NOTICES.md).
 
 Ring sessions use the same kind of hardware relay. On a fabric that
 `sparkring setup` formed, the relay table serves every transport, and a
