@@ -13,8 +13,8 @@ import re
 import uuid
 import zipfile
 
-from runtime.common import (compose, derived_checkpoint, distribution, fabric_layout, installer_image, process_lock,
-                            profiles, serving, setup, tp2)
+from runtime.common import (atomic_io, compose, derived_checkpoint, distribution, fabric_layout, installer_image,
+                            process_lock, profiles, serving, setup, tp2)
 from scripts import deploy_engine
 
 ROOT = profiles.ROOT
@@ -38,11 +38,8 @@ SUPPORTED = frozenset((*INSTALLABLE, *GLM_LEGACY.values(), *GLM_NO_CACHE.values(
 
 
 def write(path, value):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with path.open("x", encoding="utf-8", newline="\n") as stream:
-        stream.write(value if isinstance(value, str) else compose.encoded(value))
-    path.chmod(0o600)
+    text = value if isinstance(value, str) else compose.encoded(value)
+    atomic_io.atomic_write_text(path, text, mode=0o600, exclusive=True, dir_mode=0o700)
 
 
 def read(path):
@@ -846,11 +843,13 @@ def export(directory, output, *, share=False):
             files.update(rendered(lock))
         else:
             files["README.txt"] += "Managed GLM exports Compose at staging; retain its managed lifecycle for start/stop.\n"
-    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED) as archive:
-        for name, text in files.items():
-            archive.writestr(name, text)
-        if not share:
-            archive.write(Path(directory) / "source.bundle", "source.bundle")
-            files["source.bundle"] = ""
-    output.chmod(0o600)
+    def _write_archive(stream):
+        with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, text in files.items():
+                archive.writestr(name, text)
+            if not share:
+                archive.write(Path(directory) / "source.bundle", "source.bundle")
+                files["source.bundle"] = ""
+
+    atomic_io.atomic_write_stream(output, _write_archive, mode=0o600, exclusive=True)
     return {"path": str(output), "shareable_template": share, "files": sorted(files)}

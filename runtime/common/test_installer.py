@@ -640,3 +640,51 @@ def test_checkpoint_directory_is_per_cluster_and_revision_and_disjoint():
                          ("model_repository", "owner--name/model"), ("model_repository", "owner/na..me")):
         with pytest.raises(ValueError):
             installer.checkpoint_directory("tp2", {**cards[QWEN], field: value})
+
+
+def test_installer_write_is_atomic_exclusive_and_cleans_up_on_error(tmp_path, monkeypatch):
+    import os
+    from runtime.common import atomic_io
+    events = []
+    real_open = os.open
+    real_replace = os.replace
+    real_fchmod = getattr(os, "fchmod", None)
+
+    def tracked_open(path, flags, mode=0o777):
+        if str(path).endswith(".tmp"):
+            assert flags & os.O_CREAT and flags & os.O_EXCL and flags & os.O_WRONLY
+            assert mode == 0o600
+            events.append("open")
+        return real_open(path, flags, mode)
+
+    def tracked_replace(src, dst):
+        events.append("replace")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(atomic_io.os, "open", tracked_open)
+    monkeypatch.setattr(atomic_io.os, "replace", tracked_replace)
+    if real_fchmod is not None:
+        def tracked_fchmod(fd, mode):
+            assert mode == 0o600
+            events.append("fchmod")
+            return real_fchmod(fd, mode)
+        monkeypatch.setattr(atomic_io.os, "fchmod", tracked_fchmod)
+
+    target = tmp_path / "nested" / "secret.json"
+    installer.write(target, {"secret": "value"})
+    assert json.loads(target.read_text(encoding="utf-8")) == {"secret": "value"}
+    if real_fchmod is not None:
+        assert events == ["open", "fchmod", "replace"]
+    else:
+        assert events == ["open", "replace"]
+    # Refuses overwriting an existing file (exclusive=True) and leaves no temp file.
+    with pytest.raises(FileExistsError):
+        installer.write(target, {"secret": "overwrite"})
+    assert json.loads(target.read_text(encoding="utf-8")) == {"secret": "value"}
+    # A failing writer leaves neither partial target nor stray temp files.
+    failing = tmp_path / "nested" / "failed.json"
+    with pytest.raises(RuntimeError, match="boom"):
+        atomic_io.atomic_write_stream(failing, lambda _stream: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert not failing.exists()
+    assert not list(tmp_path.rglob("*.tmp"))
+
