@@ -369,45 +369,7 @@ class CandidateImageContractTests(unittest.TestCase):
             self.assertEqual(selected["transport"], "sparkring-rocenante-mesh")
             run.assert_called_once()
 
-    def test_copied_tp4_adapters_import_in_canonical_custom_mode(self):
-        source = (
-            HERE.parents[2]
-            / "glm53-spark-mtp3-mesh/performance/transport/bundle-source"
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            copied = Path(directory) / "sircl-python"
-            shutil.copytree(source, copied)
-            with (
-                mock.patch.dict(
-                    os.environ,
-                    {
-                        "VLLM_SPARK_TP4_MODE": "custom",
-                        "VLLM_SPARK_TP4_VOCAB_MODE": "custom",
-                    },
-                    clear=True,
-                ),
-                mock.patch.object(sys, "path", [str(copied), *sys.path]),
-                mock.patch.dict(sys.modules),
-            ):
-                for name in ("spark_tp4_backend", "spark_tp4_vocab_allgather_backend"):
-                    sys.modules.pop(name, None)
-                    module = __import__(name)
-                    self.assertEqual(module._mode(), "custom")
-
-    def test_copied_adapter_import_restores_existing_module_cache(self):
-        names = ("spark_tp4_backend", "spark_tp4_vocab_allgather_backend")
-        sentinels = {name: object() for name in names}
-        with mock.patch.dict(sys.modules, sentinels):
-            self.test_copied_tp4_adapters_import_in_canonical_custom_mode()
-            for name, sentinel in sentinels.items():
-                self.assertIs(sys.modules[name], sentinel)
-
     def test_embedded_sitecustomize_loads_its_adjacent_sircl_hook(self):
-        bundle_source = (
-            HERE.parents[2]
-            / "glm53-spark-mtp3-mesh/performance/transport/bundle-source"
-        )
-        self.assertTrue((bundle_source / "sircl_sitecustomize.py").is_file())
         prepare = (HERE / "prepare_context.py").read_text()
         self.assertIn(
             'shutil.copy2(HERE / "sitecustomize.py", '

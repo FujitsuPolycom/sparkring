@@ -17,9 +17,8 @@ Indices refer to the full four-function HCA inventory, selecting the two PCI
 domains of physical cage p0. The package also contains research-only
 four-path support; this profile does not activate it.
 
-The maintained TP4 weighted mesh source remains at
-[`runtime/glm53-spark-mtp3-mesh/performance/transport`](../glm53-spark-mtp3-mesh/performance/transport/).
-Its import setup and its proxy/kernel ABI belong to that profile. Do not copy
+The legacy TP4 weighted mesh transport bundle (`runtime/glm53-spark-mtp3-mesh/performance/transport`)
+has been retired. Its import setup and its proxy/kernel ABI belong to that profile. Do not copy
 individual TP2 kernel or proxy files over that bundle, and do not enable both
 profile hooks in a serving process.
 

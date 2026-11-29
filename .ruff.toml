@@ -11,9 +11,6 @@ extend-exclude = [
 # transport manifest and protected baseline fixture inventories.
 "integrations/vllm/rocenante_prepared/roce/roce_oneshot.py" = ["F401"]
 "runtime/images/upgrades/checks/kda_baseline/reference_helpers.py" = ["F401"]
-# The pinned upstream QSA fixture contains an unused diagnostic allocation;
-# its bytes are part of the release's reference-fixture identity.
-"runtime/releases/shared-2026.09.0-rc.1/qualification/fixtures/tests/attention/test_qsa_contract.py" = ["F841"]
 # The decode A/B record binds this benchmark program by SHA-256
 # (decode-ab-20260925.json). Its CUDA-graph timing lambdas run inside each
 # module-level loop iteration, before that iteration deletes `weights`. Ruff

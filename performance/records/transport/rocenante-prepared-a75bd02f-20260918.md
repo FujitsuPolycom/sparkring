@@ -4,7 +4,7 @@ Status: **qualified for bounded collective correctness and graph replay**.
 The [sanitized receipts](rocenante-prepared-a75bd02f-20260918.json) identify image
 `sha256:a75bd02ffc1dd29713f97f599ccb10a88ba76bb5cd9d3554a98c875e96c0b942`,
 manifest `7d8beed57e541c756995b73b0909a826642cef7c00f8147316cc8cd97a2f905c`
-and [executed probe](../../../runtime/releases/shared-2026.09.0-rc.1/qualification/transport-probe-15e522b0.tar.gz)
+and archived executed probe (`transport-probe-15e522b0.tar.gz`)
 SHA256 `15e522b076afb4885c0d6eda1d80eeacc2a1a79dba6164ccc24f5d3c5ba4ed4f`.
 The image ID is not a registry pull digest.
 

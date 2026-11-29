@@ -102,8 +102,6 @@ jobs:
           python -m pytest -n auto --dist loadfile runtime/images -q -rs
       - name: Test isolated-import Python suites
         run: |
-          # runtime/glm53-flash-e10536a/test_contract.py shares a module basename with
-          # runtime/glm53-spark-mtp3-mesh/performance/reasoning/test_contract.py.
           python -m pytest runtime/glm53-flash-e10536a -q -rs
           # Vendored SparkCache deploy/contract tests expect integrations/sparkcache/4a17f1f5198e on PYTHONPATH.
           # The two omitted files require unvendored upstream sparkcache repository files
@@ -126,7 +124,6 @@ jobs:
           #
           # Excluded because they require external container/GPU/image sources unavailable on CPU runners:
           #   - runtime/deepseek-v41-gb10/tools/test_engram_packed.py (imports container-only vllm.models.deepseek_v4_1)
-          #   - runtime/releases/shared-2026.09.0-rc.1/qualification (frozen b12x/GPU qualification fixtures)
           #   - integrations/vllm/glm53full_speedups/tests and integrations/vllm/glm_dsa_indexer_split/tests
           #     (require SPARKRING_GLM53_IMAGE_SOURCES pointing to the target image's vllm/ and b12x/ Python sources)
           image_tests=()
@@ -145,7 +142,6 @@ jobs:
             --ignore=runtime/common/test_toolchain_profiles.py \
             --ignore=scripts/test_sparkring_compose.py \
             --ignore=runtime/deepseek-v41-gb10/tools/test_engram_packed.py \
-            --ignore=runtime/releases/shared-2026.09.0-rc.1/qualification \
             "${image_tests[@]}" -q -rs
 
   sircl:

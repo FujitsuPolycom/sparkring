@@ -2,7 +2,7 @@
 
 Status: **qualified for the bounded checks below; serving qualification pending**.
 This record identifies an ARM64/GB10 runtime build for the
-[shared serving candidate](../../../runtime/releases/shared-2026.09.0-rc.1/README.md).
+shared serving candidate (`shared-2026.09.0-rc.1`, superseded by [shared-2026.09.3](../../../runtime/releases/shared-2026.09.3/README.md)).
 It is not a registry publication, pull reference or profile recommendation.
 
 ## Identity and conditions
@@ -17,7 +17,7 @@ It is not a registry publication, pull reference or profile recommendation.
 
 The build uses `linux/arm64`, PyTorch 2.13.0 and CUDA 13.3. Runtime checks detected
 one NVIDIA GB10 GPU with compute capability 12.1 and 48 SMs. The
-[source manifest](../../../runtime/releases/shared-2026.09.0-rc.1/sources/manifest.json)
+archived `shared-2026.09.0-rc.1` source manifest
 binds vLLM commit `35bab057b1751a6076a457803bcc4b78809689cf` and B12X commit
 `a83336581a3a907076e60797df69ab66df5a2ff1` plus their reconciled patches. Accepted
 snapshot SHA256 values are:

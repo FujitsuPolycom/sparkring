@@ -79,7 +79,11 @@ def prepare(bundle: Path, context: Path, compute: Path | None = None) -> dict:
     base_path = (HERE / profile["image_pins"]).resolve()
     base = read_json(base_path)
     records = verify_bundle(bundle, profile["canonical_bundle_manifest_sha256"])
-    marker = (HERE / profile["marker"]["source"]).resolve()
+    marker_rel = profile["marker"]["source"].replace(
+        "spark_transport/experiments/cx7_hairpin_diagonal/",
+        "spark_transport/fabric/cx7_hairpin_diagonal/",
+    )
+    marker = (HERE / marker_rel).resolve()
     if sha256(marker) != profile["marker"]["source_sha256"]:
         raise ValueError("RDMA transmit marker source differs from the profile pin")
     files = {

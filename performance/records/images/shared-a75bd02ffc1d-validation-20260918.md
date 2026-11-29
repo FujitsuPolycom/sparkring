@@ -24,7 +24,7 @@ Build-input SHA256:
 The evidence records the complete source snapshot hashes, consumer verifier
 hash, source-report hashes and metadata-equivalence proof digest.
 
-The [executed CPU/image-gate archive](../../../runtime/releases/shared-2026.09.0-rc.1/qualification/execution-oracles-c7847ecb.tar.gz)
+The archived CPU/image-gate archive (`execution-oracles-c7847ecb.tar.gz`)
 preserves exact hash-bound inputs, including their line endings. Its SHA256 is
 `4ed1dadd7d7d687d2942e163eef8a2549e41dde46a08003753703dc8b46db5db`.
 The installed-contract gate invokes the image's own SparkCache verifier before

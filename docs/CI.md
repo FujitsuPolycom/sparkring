@@ -21,9 +21,8 @@ run this workflow. Jobs use read-only repository permissions.
     `--ignore` entries only for suites owned by dedicated jobs below (zero
     duplicate runs) and external image/GPU/upstream-only tests
     (`integrations/vllm/glm53full_speedups/tests`,
-    `integrations/vllm/glm_dsa_indexer_split/tests`,
-    `runtime/deepseek-v41-gb10/tools/test_engram_packed.py`, and
-    `runtime/releases/shared-2026.09.0-rc.1/qualification`).
+    `integrations/vllm/glm_dsa_indexer_split/tests`, and
+    `runtime/deepseek-v41-gb10/tools/test_engram_packed.py`).
   - `scripts/test_ci_checks.py` enforces that every tracked `test_*.py` file
     is either covered once by CI or explicitly listed as an external-artifact
     exclusion, so newly added tests cannot be silently orphaned.

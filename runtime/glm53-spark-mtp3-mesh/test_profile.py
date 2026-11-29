@@ -385,7 +385,11 @@ def test_only_mtp3_profile_is_defined():
 
 
 def test_marker_source_matches_its_declared_pin():
-    source = HERE / mesh_profile.PINS["marker"]["source"]
+    rel = mesh_profile.PINS["marker"]["source"].replace(
+        "spark_transport/experiments/cx7_hairpin_diagonal/",
+        "spark_transport/fabric/cx7_hairpin_diagonal/",
+    )
+    source = HERE / rel
     assert mesh_profile.sha(source) == mesh_profile.PINS["marker"]["source_sha256"]
 
 
