@@ -27,7 +27,7 @@ also uses a distinct cache identity, so SHA-256 payload entries miss cleanly.
 The recorded target and draft checkpoint identity remains
 `6af0343976eefbfa0fb59d87befcf6d10f02fef90ba0e7881dd1201fe0ecd76e`.
 Its original preimage is not recorded. SparkCache's GLM profile helper only
-validates it; it does not derive it. See the layer's [identity findings](../../runtime/images/compositions/installer-sparkcache-8abbe9da67b8/README.md#checkpoint-identities).
+validates it; it does not derive it. See the current SparkCache [composition](../../runtime/images/compositions/installer-sparkcache-4a17f1f5198e/README.md).
 
 The separate profile ID preserves the earlier variant's configuration and
 hardware evidence. Before qualification, run the [hardware test plan](../../performance/sparkcache-flash-csf-hardware-test-plan.md)

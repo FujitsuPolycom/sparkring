@@ -3,11 +3,8 @@
 ## Status
 
 The capacity selector in `prefill_capacity_pool.py` is
-**implemented** with synthetic CPU tests. Native dispatch is **unsupported**.
-The serving adapter in
-[`integrations/vllm/spark_tp4_backend.py`](../../../integrations/vllm/spark_tp4_backend.py)
-defaults `VLLM_SPARK_TP4_PREFILL_CAPACITY_POOL` to `0` and
-fails before loading native code when an operator sets it to `1`.
+**implemented** with synthetic CPU tests. Native dispatch is **unsupported**;
+the legacy `integrations/vllm/spark_tp4_backend.py` adapter has been retired.
 
 This contract does not claim a live result. It defines the adapter surface and
 evidence gates needed to replace exact-payload eager sessions with one physical

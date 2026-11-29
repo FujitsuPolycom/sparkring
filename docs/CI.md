@@ -40,9 +40,6 @@ run this workflow. Jobs use read-only repository permissions.
   four CUDA 13.3 kernel packs (`nvcc`), checks exported library symbols
   (`tools/check_exports.py`), and runs `make check`, `make check-asan`, and
   the CMake `ctest` suite against the shared-memory verbs stand-in.
-- `pinned LIL bridge` (`lil-bridge`) builds the source-pinned
-  [LIL deployment companion](../integrations/lil/README.md) with Go and
-  exercises `integrations/lil` against the built CLI.
 - `generated Compose equivalence` (`compose-profiles`) validates
   `scripts/generate_compose_examples.py --check` and runs the Compose and
   toolchain profile suites with Docker Compose (`SPARKRING_REQUIRE_COMPOSE=1`).

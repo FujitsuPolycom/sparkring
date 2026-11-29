@@ -66,8 +66,9 @@ Shadow comparison is byte-exact. Session creation failure falls back before enqu
 Custom mode terminates on creation failure to prevent rank-split dispatch.
 A native failure after enqueue terminates the worker.
 
-The ABI, probe, and retained build targets are specified in
-[GLM52_TP4_VOCAB_ALLGATHER.md](../../../integrations/vllm/GLM52_TP4_VOCAB_ALLGATHER.md).
+The legacy four-rank vocabulary all-gather ABI (`GLM52_TP4_VOCAB_ALLGATHER.md`)
+and `spark_tp4_*` native adapters have been retired in favor of `libsircl` and
+SIRCL ring sessions.
 
 ## Consumed environment variables
 

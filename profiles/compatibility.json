@@ -77,23 +77,8 @@
       "kind": "recipe"
     },
     {
-      "source": "integrations/vllm/GLM52_TP4_VOCAB_ALLGATHER.md",
-      "destination": "spark_transport/integrations/vllm/GLM52_TP4_VOCAB_ALLGATHER.md",
-      "kind": "source"
-    },
-    {
       "source": "integrations/vllm/README.md",
       "destination": "spark_transport/integrations/vllm/README.md",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/probe_shared_capture_stream.py",
-      "destination": "spark_transport/integrations/vllm/probe_shared_capture_stream.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/probe_vocab_graph_stream_switch.py",
-      "destination": "spark_transport/integrations/vllm/probe_vocab_graph_stream_switch.py",
       "kind": "source"
     },
     {
@@ -134,46 +119,6 @@
     {
       "source": "integrations/vllm/spark_roce_gid.py",
       "destination": "spark_transport/integrations/vllm/spark_roce_gid.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/spark_tp4_backend.py",
-      "destination": "spark_transport/integrations/vllm/spark_tp4_backend.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/spark_tp4_capability.py",
-      "destination": "spark_transport/integrations/vllm/spark_tp4_capability.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/spark_tp4_health_gate.py",
-      "destination": "spark_transport/integrations/vllm/spark_tp4_health_gate.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/spark_tp4_port_namespace.py",
-      "destination": "spark_transport/integrations/vllm/spark_tp4_port_namespace.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/spark_tp4_query_contract.py",
-      "destination": "spark_transport/integrations/vllm/spark_tp4_query_contract.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/spark_tp4_query_row_provider.py",
-      "destination": "spark_transport/integrations/vllm/spark_tp4_query_row_provider.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/spark_tp4_vocab_allgather_backend.py",
-      "destination": "spark_transport/integrations/vllm/spark_tp4_vocab_allgather_backend.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/tp4_numerical_audit.py",
-      "destination": "spark_transport/integrations/vllm/tp4_numerical_audit.py",
       "kind": "source"
     }
   ]

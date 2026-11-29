@@ -52,10 +52,9 @@ already local, run from the committed SparkRing source root:
 sudo -n bash runtime/images/compositions/installer-sparkcache-3daf882e358b/build.sh
 ```
 
-The [composition](../../runtime/images/compositions/installer-sparkcache-3daf882e358b/README.md)
-pins SparkCache `3daf882e358b0c0846f14b44122204a8774f2f66`. It serves GLM CRC32
-and both Qwen variants. It is separate from the recorded `8abbe9da67b8` GLM
-build so that build remains reproducible. The recipe probes the parent without
+The current [composition](../../runtime/images/compositions/installer-sparkcache-4a17f1f5198e/README.md)
+supersedes the earlier `3daf882e358b` and `8abbe9da67b8` snapshots and serves
+GLM CRC32, Qwen, and DeepSeek variants. The recipe probes the parent without
 GPU access, verifies both native hashes and eleven lease files, authenticates
 receipts, builds and admits the layer, and verifies the resulting lease contract.
 It writes `runtime/images/compositions/installer-sparkcache-3daf882e358b/built-image.json`,

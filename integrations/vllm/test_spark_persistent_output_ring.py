@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-import os
 import unittest
-from unittest.mock import patch
 
-import spark_tp4_backend
 from spark_persistent_output_ring import PersistentOutputRing
 
 
@@ -51,34 +48,6 @@ class _FakeTensor:
 
 
 class PersistentOutputRingTest(unittest.TestCase):
-    def test_backend_slot_setting_is_strict_and_bounded(self) -> None:
-        for value, expected in (("0", 0), ("256", 256), ("4096", 4096)):
-            with self.subTest(value=value):
-                with patch.dict(
-                    os.environ,
-                    {"SPARK_TP4_PERSISTENT_OUTPUT_SLOTS": value},
-                    clear=True,
-                ):
-                    self.assertEqual(
-                        spark_tp4_backend._persistent_output_slots(),
-                        expected,
-                    )
-
-        for invalid in ("-1", "1.5", "4097"):
-            with self.subTest(invalid=invalid):
-                with (
-                    patch.dict(
-                        os.environ,
-                        {"SPARK_TP4_PERSISTENT_OUTPUT_SLOTS": invalid},
-                        clear=True,
-                    ),
-                    self.assertRaisesRegex(
-                        ValueError,
-                        "SPARK_TP4_PERSISTENT_OUTPUT_SLOTS",
-                    ),
-                ):
-                    spark_tp4_backend._persistent_output_slots()
-
     def test_rejects_nonpositive_slot_count(self) -> None:
         for slots in (0, -1):
             with self.subTest(slots=slots):

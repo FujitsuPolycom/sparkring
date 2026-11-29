@@ -263,10 +263,8 @@ def sparkcache_locks(profile=None):
     release 2026.10.2 parent. Real build records live beside each composition.
     """
     from runtime.images import derived_layer
-    if profile in installer_image.DEEPSEEK_SPARKCACHE_VARIANTS:
+    if profile in (*installer_image.DEEPSEEK_SPARKCACHE_VARIANTS, *installer_image.QWEN_SPARKCACHE_VARIANTS):
         descriptor = json.loads((installer_image.ROOT / "runtime/images/compositions/installer-sparkcache-4a17f1f5198e/sources.json").read_text())
-    elif profile in installer_image.QWEN_SPARKCACHE_VARIANTS:
-        descriptor = json.loads((installer_image.ROOT / "runtime/images/compositions/installer-sparkcache-3daf882e358b/sources.json").read_text())
     else:
         descriptor = derived_layer.descriptor(SPARKCACHE_LAYER)
     parent = json.loads((installer_image.ROOT / descriptor["parent_lock"]).read_text(encoding="utf-8"))
