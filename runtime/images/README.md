@@ -31,7 +31,7 @@ It does not change published image selections or serving deployments.
 `sparkring install` runs every installer profile on release 2026.10.5's image,
 `dev-20261016-sparkcache-4a17f1f5198e-status038`, unless `--image` selects
 another; `--image 2026.10.2` selects the rollback image, release 2026.10.2's
-([serving image and profiles](../../docs/operations/install-reference.md#serving-image-and-profiles),
+([serving image and profiles](../../docs/operations/install-models.md#serving-image-and-profiles),
 [builders](installer-images.md)).
 
 [Shared runtime 2026.09.3](../releases/shared-2026.09.3/README.md) is selected by

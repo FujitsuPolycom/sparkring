@@ -22,7 +22,7 @@ separately pinned R37 procedure with its own settings and validation limits.
 ## 1. Prepare the hosts
 
 Follow [setup](../../docs/operations/setup.md) and the
-[four-Spark host procedure](../../docs/GLM53_SPARK_MESH_HOST_SETUP.md), sections 1–7. Use
+[four-Spark host procedure](../../docs/operations/host-preparation.md), sections 1–7. Use
 the same checkout revision on the controller and all four hosts. Keep the
 management network separate from the four-cable data ring. Review network
 changes during a maintenance window; do not replace another deployment.

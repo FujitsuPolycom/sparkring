@@ -10,7 +10,7 @@ ordering; this complete workflow has not been tested on factory-reset Sparks.
 - Use Bash and Python on a Linux or WSL controller with Git, SSH, SCP, and
   PyYAML. Run commands from this checkout; deployment source must be tracked
   by Git before staging. Keep private inputs and receipts outside commits.
-- Complete [host setup](../GLM53_SPARK_MESH_HOST_SETUP.md): first boot, supported
+- Complete [host setup](host-preparation.md): first boot, supported
   drivers, Docker/NVIDIA Container Toolkit, SSH enrollment, noninteractive
   sudo, required networking tools, and the documented four-cable ring.
 - Use four enrolled SSH aliases, one per rank. Each host needs an independent
@@ -102,7 +102,7 @@ do not loop blindly through reloads. Review the resulting device state.
 administration network (`sr-control`), because the reload can cut that path.
 A ring set up with `sparkring install` or `sparkring setup` uses
 `sudo sparkring hairpin` on Node A instead; see
-[Four-Spark rings](install-reference.md#four-spark-rings).
+[Four-Spark rings](install-fabrics.md#four-spark-rings).
 Network backups remain on each host at the paths in the plan.
 
 After changes, repeat discovery into a **different** inventory filename and

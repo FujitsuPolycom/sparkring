@@ -36,7 +36,7 @@ of up to eight Sparks and a line of up to five. A line of six or more is
 
 Relaying needs the relay table and the ConnectX hairpin setting on every
 Spark between two cables; `sparkring setup` installs both
-([the relay table](../operations/install-reference.md#the-relay-table)). A
+([the relay table](../operations/install-fabrics.md#the-relay-table)). A
 marker on the sending Spark tags each relayed RDMA packet with the number of
 relays left, and each relay passes it on and lowers the count. A relay holds forwarded bytes in a
 hairpin queue of 512 KiB that cannot pause the sender, so SIRCL keeps the
@@ -93,7 +93,7 @@ launch grid per collective and message size. The installer's default table
 ([`sircl-tuning-defaults.json`](../../runtime/common/sircl-tuning-defaults.json))
 has measured rows for a pair, a line of four, a ring of four and a ring of
 eight; `sudo sparkring fabric tune` measures one for your fabric
-([measure the tuning table](../operations/install-reference.md#measure-the-tuning-table)).
+([measure the tuning table](../operations/install-fabrics.md#measure-the-tuning-table)).
 A table chooses only among SIRCL's own settings and never sends a call to
 NCCL.
 
@@ -158,7 +158,7 @@ them when the image carries the SIRCL layer (image lock v3,
 [SIRCL layer](../../runtime/images/installer-images.md#sircl-layer)) and
 `sparkring setup` installed the fabric's relay table; otherwise it uses the
 prepared transport
-([transport and receipts](../operations/install-reference.md#transport-and-receipts)).
+([transport and receipts](../operations/install-models.md#transport-and-receipts)).
 No profile names a transport. The installer's transport adapter,
 [`runtime/common/transport.py`](../../runtime/common/transport.py), sets
 the same session settings as the SIRCL serve launcher's plan for the same
@@ -202,7 +202,7 @@ it forms survive a reboot, and boot services restore the rest:
 `sparkring-hairpin.service` applies the
 hairpin setting, `sparkring-fabric.service` restores routes and the relay
 table, and `sparkring-relay-marker.service` runs the markers
-([boot and reboot](../operations/install-reference.md#boot-and-reboot)). A
+([boot and reboot](../operations/install-fabrics.md#boot-and-reboot)). A
 relay plan installed by the standalone `sircl-fabric up` is not restored at
 boot; run it again after every reboot.
 
@@ -231,7 +231,7 @@ python scripts/configure_sircl_rail.py "${rail_args[@]}" --verify   # read-only 
 
 The helper disables IPv6 on the rail. Managed GLM-5.3 mesh deployments keep
 IPv6 link-local addressing for their fixed GID index 3 and use the [mesh host
-setup](../GLM53_SPARK_MESH_HOST_SETUP.md#6-configure-persistent-data-ipv4-and-mtu)
+setup](../operations/host-preparation.md)
 instead. The [secondary-rail persistence
 validation](../../runtime/glm53-flash-jj-r8-gb10/sircl-secondary-rail-persistence-live-validation.json)
 records eight rails on four GB10 ranks passing every check after a reboot.

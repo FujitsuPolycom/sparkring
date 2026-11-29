@@ -110,7 +110,7 @@ Post the report on the 2026.10.2 pull request or in an issue titled
 
 - Keep this package and run a profile on 2026.10.1's image and transport:
   `sudo sparkring install --profile PROFILE --image 2026.10.1`
-  ([another image](https://github.com/FujitsuPolycom/sparkring/blob/2026.10.2/docs/operations/install-reference.md#another-image)).
+  ([another image](https://github.com/FujitsuPolycom/sparkring/blob/2026.10.2/docs/operations/install-models.md#another-image)).
 - Keep this image without SIRCL: add `--transport prepared`.
 - Reinstall `main`'s package, whose default image is 2026.10.1's:
   `curl -fsSL https://raw.githubusercontent.com/FujitsuPolycom/sparkring/main/install.sh | bash -s -- --package-only`.

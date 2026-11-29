@@ -20,5 +20,5 @@ A SparkRing deployment's model API has no authentication and listens on every
 interface of the Spark that serves it. Setup also adds an administration
 network and SSH service. The
 [install guide](docs/operations/install.md#security) and the
-[install reference](docs/operations/install-reference.md#security-and-host-exposure)
+[install reference](docs/operations/install-package.md#security-and-host-exposure)
 describe what is exposed and how to restrict it.

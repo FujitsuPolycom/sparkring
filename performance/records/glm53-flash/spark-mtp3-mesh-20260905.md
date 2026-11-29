@@ -120,5 +120,5 @@ hardware-forwarded paths.
   that length. Results apply only to the contexts, concurrency, sampling,
   cache state, image, and topology described here.
 
-The [MTP3 mesh quickstart](../../../docs/GLM53_SPARK_MTP3_MESH_QUICKSTART.md)
+The [MTP3 mesh quickstart](../../../profiles/glm53-spark-mtp3-managed-mesh-tp4/README.md)
 documents the profile's operational requirements and remaining gates.

@@ -18,7 +18,7 @@
         "jmni-qad5500-hybrid": {
           "status": "research-only",
           "purpose": "Third-party hybrid by JMNI Labs, research-only",
-          "evidence": "docs/operations/install-reference.md#another-checkpoint-of-a-profile"
+          "evidence": "docs/operations/install-checkpoints.md#another-checkpoint-of-a-profile"
         },
         "csf": {
           "status": "implemented",
@@ -44,7 +44,7 @@
         "jmni-qad5500-hybrid": {
           "status": "research-only",
           "purpose": "Third-party hybrid by JMNI Labs, research-only",
-          "evidence": "docs/operations/install-reference.md#another-checkpoint-of-a-profile"
+          "evidence": "docs/operations/install-checkpoints.md#another-checkpoint-of-a-profile"
         }
       }
     },

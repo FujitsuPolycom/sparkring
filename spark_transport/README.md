@@ -68,7 +68,7 @@ Fabric provisioning and model lifecycle are separate from a collective call.
 
 Setup installs one relay table for the whole fabric of a pair, line or ring of
 up to eight Sparks, which carries these two-hop paths too
-([relay table](../docs/operations/install-reference.md#the-relay-table)). Its
+([relay table](../docs/operations/install-fabrics.md#the-relay-table)). Its
 sender tags come from [`fabric/relay_marker.c`](fabric/relay_marker.c), which
 the SparkRing package ships prebuilt for arm64
 ([`fabric/relay-marker-artifact.json`](fabric/relay-marker-artifact.json)

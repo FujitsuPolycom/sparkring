@@ -92,33 +92,33 @@ serves, it releases what older deployments hold on the Sparks
 | Flag | Meaning |
 |---|---|
 | `--profile PROFILE` | Exact profile from `sparkring models`; asked in a terminal when omitted |
-| `--on ARC` | Run the profile on these consecutive Sparks: `0,1`, `0-3`, `4-7`, or `6-1` across the cable to Node A ([models on part of the fabric](install-reference.md#models-on-part-of-the-fabric)). Default: every Spark, or for a profile of fewer Sparks the one group that divides the fabric from Node A and serves no model. The `prepared` transport runs two-Spark models only on a four-Spark ring's halves, `0,1` and `2,3` |
+| `--on ARC` | Run the profile on these consecutive Sparks: `0,1`, `0-3`, `4-7`, or `6-1` across the cable to Node A ([models on part of the fabric](install-fabrics.md#models-on-part-of-the-fabric)). Default: every Spark, or for a profile of fewer Sparks the one group that divides the fabric from Node A and serves no model. The `prepared` transport runs two-Spark models only on a four-Spark ring's halves, `0,1` and `2,3` |
 | `--plan` | Print and save the setup, checkpoint and model plan; change nothing. A later `--yes` run stays within the saved plan. Before the first setup, use `sudo sparkring setup --plan` |
 | `--cancel` | [Stop the running installation](#cancel-an-installation) at its next step boundary, or settle a model switch an interrupted installation left; takes no other installation option |
 | `--yes` | Approve setup, the checkpoint plan, ConnectX restarts on an idle ring and the model switch. Unknown SSH host keys still need confirmation, and stopping another program's GPU containers still asks unless you add `--stop-workloads` |
 | `--json` | One JSON result on stdout; progress on stderr |
 | `--override-hold` | Proceed although another operator [holds the cluster](#hold); the override is recorded |
 | `--display-name TEXT` | Set the [ring display name](#name) |
-| `--checkpoint NAME` | Another checkpoint the profile lists ([names](install-reference.md#another-checkpoint-of-a-profile)). Default: the profile's preferred checkpoint on an image whose vLLM reads it, else the profile's own |
+| `--checkpoint NAME` | Another checkpoint the profile lists ([names](install-checkpoints.md#another-checkpoint-of-a-profile)). Default: the profile's preferred checkpoint on an image whose vLLM reads it, else the profile's own |
 | `--model-path [N=]PATH` | A checkpoint copy to reuse, for every Spark or for Node N; repeatable; never written |
 | `--ignore-local-copies` | Use only SparkRing's own checkpoint directories and named copies |
 | `--cache-path PATH` | Another writable compile cache on each Spark |
-| `--download-limit RATE` | Cap the checkpoint download from Hugging Face: `850Mbit`, `2Gbit` or `none` ([details](install-reference.md#limit-the-download-rate)) |
-| `--events FILE` | Also write progress to FILE, one JSON object per line ([fields](install-reference.md#event-stream)) |
-| `--env FILE` | Preferences file: setup keys on first installation, the download limit and the [retained deployments](#automatic-release) on every run ([keys](install-reference.md#optional-preferences)) |
+| `--download-limit RATE` | Cap the checkpoint download from Hugging Face: `850Mbit`, `2Gbit` or `none` ([details](install-storage.md#limit-the-download-rate)) |
+| `--events FILE` | Also write progress to FILE, one JSON object per line ([fields](install-models.md#event-stream)) |
+| `--env FILE` | Preferences file: setup keys on first installation, the download limit and the [retained deployments](#automatic-release) on every run ([keys](install-package.md#optional-preferences)) |
 | `--stop-workloads` | Stop (never remove) GPU containers that are not SparkRing's |
-| `--no-auto-recover` | Do not restart this model by itself when a Spark stops serving ([automatic recovery](install-reference.md#automatic-recovery)) |
-| `--image NAME` | Another installer image: a name or release tag from [`sparkring images`](#images) ([details](install-reference.md#another-image)). Default: the installer's own image |
+| `--no-auto-recover` | Do not restart this model by itself when a Spark stops serving ([automatic recovery](install-models.md#automatic-recovery)) |
+| `--image NAME` | Another installer image: a name or release tag from [`sparkring images`](#images) ([details](install-models.md#another-image)). Default: the installer's own image |
 | `--image-lock FILE` | Development image lock that replaces the installer image; not with `--image` |
-| `--transport sircl\|prepared\|nccl\|libsircl` | The collective transport ([transport and receipts](install-reference.md#transport-and-receipts)). Default: `sircl` where the image and the recorded fabric carry it, else `prepared`. `nccl` (vLLM's PyNccl alone, on a cabled pair or a whole cycle) and `libsircl` (research-only) only by name |
+| `--transport sircl\|prepared\|nccl\|libsircl` | The collective transport ([transport and receipts](install-models.md#transport-and-receipts)). Default: `sircl` where the image and the recorded fabric carry it, else `prepared`. `nccl` (vLLM's PyNccl alone, on a cabled pair or a whole cycle) and `libsircl` (research-only) only by name |
 | `--nccl never\|auto` | NCCL on a SIRCL deployment: `never` (default) keeps it off; `auto` lets it carry what the cabling allows; `topology` is another name for `auto` |
 | `--image REF --transport libsircl --libsircl-library PATH --model-path DIR --plan -- VLLM_ARGUMENTS` | Plan a stock vLLM image (a registry reference or image ID) with libsircl as its NCCL: checks every Spark and writes each rank's Compose file. Research-only, plan only ([stock image](../architecture/libsircl.md#stock-image-option)) |
-| `--max-images N`, `--max-videos N`, `--context-length N`, `--max-concurrency N`, `--kv-cache-gib N`, `--save-cpu` | Replace one of the profile's serving values for this deployment ([serving settings](install-reference.md#serving-settings)) |
+| `--max-images N`, `--max-videos N`, `--context-length N`, `--max-concurrency N`, `--kv-cache-gib N`, `--save-cpu` | Replace one of the profile's serving values for this deployment ([serving settings](install-models.md#serving-settings)) |
 | `--sparkcache-size SIZE` | Per-Spark SparkCache disk budget (default 32G) |
 | `--sparkcache-integrity fast\|sha256\|none` | SparkCache payload check (default fast) |
 | `--sparkcache-debug` | Detailed SparkCache logs for this deployment |
-| `--reasoning-effort LEVEL`, `--thinking off` | How hard the model thinks, or that it doesn't, when a request doesn't say; requests can still choose ([thinking](install-reference.md#thinking)) |
-| `--api-port N` | The port of the model's API, 1024 to 65535; a serving setting ([API endpoint](install-reference.md#api-endpoint)). Default: the profile's |
+| `--reasoning-effort LEVEL`, `--thinking off` | How hard the model thinks, or that it doesn't, when a request doesn't say; requests can still choose ([thinking](install-models.md#thinking)) |
+| `--api-port N` | The port of the model's API, 1024 to 65535; a serving setting ([API endpoint](install-models.md#api-endpoint)). Default: the profile's |
 | `--api-bind ADDRESS` | Let the API listen only on this IPv4 address of the Spark that serves it; a serving setting. Default: every address |
 | `--allow-loopback-bind` | Accept a loopback `--api-bind`, such as 127.0.0.1, which only programs on Node A can reach |
 | `--api-address ADDRESS` | The name or address shown for the model, such as `llm.example.net`; shown only, not part of the deployment |
@@ -126,7 +126,7 @@ serves, it releases what older deployments hold on the Sparks
 
 In a terminal, without `--yes` and without the API options, `install` asks
 which address the model's API listens on and which port it uses; Enter keeps
-both ([API endpoint](install-reference.md#api-endpoint)).
+both ([API endpoint](install-models.md#api-endpoint)).
 
 ### Cancel an installation
 
@@ -164,7 +164,7 @@ sudo sparkring install --cancel
 [`install.sh`](../../install.sh) builds the SparkRing package from a full Git
 clone, installs it with `apt` and runs `sudo sparkring install` with every
 other option you pass it. Run it on Node A as a user with sudo; the one-line
-command is in [Get the package](install-reference.md#get-the-package). The
+command is in [Get the package](install-package.md#get-the-package). The
 copy in this repository builds `main`; the copy the Install Builder site
 publishes builds the release that site describes.
 
@@ -183,8 +183,8 @@ publishes builds the release that site describes.
 | `--plan` | Install nothing; plan with the built version (below) |
 | `--package-only` | Install or keep the package and stop before `sparkring install`; not with `--plan` |
 | `--json` | One `sparkring-install-result/v1` document on stdout (below); progress, questions and `apt` output on stderr |
-| `--ref BRANCH_TAG_OR_COMMIT`, `--repository URL` | Build another ref or repository ([Pin a commit](install-reference.md#pin-a-commit)) |
-| `--relay-marker-binary PATH` | Ship this copy of the published relay marker instead of downloading it ([Build from a full clone](install-reference.md#build-from-a-full-clone)) |
+| `--ref BRANCH_TAG_OR_COMMIT`, `--repository URL` | Build another ref or repository ([Pin a commit](install-package.md#pin-a-commit)) |
+| `--relay-marker-binary PATH` | Ship this copy of the published relay marker instead of downloading it ([Build from a full clone](install-package.md#build-from-a-full-clone)) |
 
 `--plan` runs `sparkring install --plan` from the installed package when this
 Spark has the built version, otherwise from the built package extracted into
@@ -232,32 +232,32 @@ terminal view's header, `status`, and the Model ready card's
 or ring of up to eight) and configures them, without a model. `sparkring
 install` runs it on first use. Sparks that belonged to other SparkRing
 clusters are
-[re-formed](install-reference.md#re-form-sparks-into-another-pair-or-ring)
+[re-formed](install-package.md#re-form-sparks-into-another-pair-or-ring)
 into the cabled layout. The plan shows the layout, the port map, the
-[relay table](install-reference.md#the-relay-table) and the transports the
+[relay table](install-fabrics.md#the-relay-table) and the transports the
 fabric can carry. When no model serves, setup measures each cable's
 [speed](#cable-speed); a degraded cable is a warning with its repair steps,
 not a failure. It then verifies the fabric and records the
-[fabric document](install-reference.md#the-fabric-document) on every Spark.
+[fabric document](install-fabrics.md#the-fabric-document) on every Spark.
 
 | Flag | Meaning |
 |---|---|
 | `--plan` | Discover and review over existing SSH access; configure nothing |
 | `--yes` | Accept the listed changes; unknown SSH host keys still need confirmation, and stopping GPU containers still asks unless you add `--stop-workloads` |
 | `--override-hold` | Proceed although another operator [holds the cluster](#hold); the override is recorded |
-| `--env FILE` | Literal preferences file; its keys set the defaults below ([keys](install-reference.md#optional-preferences)) |
+| `--env FILE` | Literal preferences file; its keys set the defaults below ([keys](install-package.md#optional-preferences)) |
 | `--name NAME` | Cluster name: a lowercase letter, then lowercase letters, digits or `-`; at most 35 characters (default `sparkring`) |
 | `--display-name TEXT` | The [ring display name](#name) |
 | `--ssh-user USER` | Worker account (default: the account that ran `sudo`; `root` with `--env` or port 2222) |
 | `--ssh-port 22\|2222` | Worker SSH port; 2222 reaches workers prepared with `--worker-bundle` |
 | `--control-cidr CIDR` | Administration network, an IPv4 `/29` or `/28` (default `10.253.255.0/29`; the `/28` containing it for seven or eight Sparks) |
 | `--fabric-cidr CIDR` | Fabric addresses, an IPv4 `/16` to `/21` with room for two `/24` per cable (default `198.18.0.0/21` up to four cables, `198.18.0.0/20` above) |
-| `--re-form` | Set the cabled Sparks up again as a new cluster, as after recabling them into another layout; what they keep from the earlier setup is moved aside with a receipt ([change the layout](install-reference.md#change-the-layout)) |
+| `--re-form` | Set the cabled Sparks up again as a new cluster, as after recabling them into another layout; what they keep from the earlier setup is moved aside with a receipt ([change the layout](install-fabrics.md#change-the-layout)) |
 | `--no-share-internet` | Do not route workers' downloads and DNS through Node A |
 | `--reset-links` | Replace incompatible fabric IPv4 settings, also without a terminal |
 | `--stop-workloads` | Stop (never remove) GPU containers that block fabric preparation |
-| `--worker-bundle` | Build a USB bundle for [workers without SSH](install-reference.md#if-a-worker-has-no-ssh) |
-| `--admin-fallback` | On a set-up cluster, add [fallback paths](install-reference.md#admin-tunnel) (the other cables, the LAN) to the admin tunnel and change nothing else; with `--plan`, list them |
+| `--worker-bundle` | Build a USB bundle for [workers without SSH](install-package.md#if-a-worker-has-no-ssh) |
+| `--admin-fallback` | On a set-up cluster, add [fallback paths](install-models.md#admin-tunnel) (the other cables, the LAN) to the admin tunnel and change nothing else; with `--plan`, list them |
 | `--allow-driver-reload` | Accepted and not needed |
 
 With `--node` or `--inventory`, setup uses listed targets instead of discovery
@@ -289,7 +289,7 @@ Two setup actions run offline without sudo and accept
 cables are cabled: the layout (`pair`, `path-N` or `cycle-N`, up to eight
 Sparks), the port-to-Spark map and free ports, or what to move. It changes
 nothing on any Spark. Setup stops with the same advice when the cables do not
-fit ([cabling rules](install-reference.md#cabling)).
+fit ([cabling rules](install-package.md#cabling)).
 
 ```text
 Sparks read:
@@ -374,19 +374,19 @@ that does not hold the link's address.
 It exits with 0 when every cable is healthy, 1 when a cable is degraded,
 could not be measured or was skipped, and 2 when the check could not run,
 for example while a model serves on every cable.
-[Cable speed](install-reference.md#cable-speed) explains the test.
+[Cable speed](install-package.md#cable-speed) explains the test.
 
 ## fabric
 
 `sparkring fabric show [--json]` prints the recorded
-[fabric document](install-reference.md#the-fabric-document): the layout, each
+[fabric document](install-fabrics.md#the-fabric-document): the layout, each
 Spark's ports and cables, cable health, the hairpin requirement, the relay
 table, the transports and the last verification. It reads only Node A.
 
 `sudo sparkring fabric verify [flags]` checks every Spark's links, addresses,
 routes, hairpin setting, relay table, markers and boot units, and the
 reachability of every other Spark's addresses
-([what it checks](install-reference.md#verify-the-fabric)). It changes
+([what it checks](install-fabrics.md#verify-the-fabric)). It changes
 nothing.
 
 ```text
@@ -405,7 +405,7 @@ could not run.
 
 `sudo sparkring fabric spread-check [flags]` copies test files from Node A to
 every Spark along the cables, as an install spreads the serving image and the
-checkpoint ([Spreading along the cables](install-reference.md#spreading-along-the-cables)).
+checkpoint ([Spreading along the cables](install-storage.md#spreading-along-the-cables)).
 Run it before an installation needs the spread or after recabling; it works
 on any recorded layout.
 
@@ -436,7 +436,7 @@ or is incomplete, and 2 when it could not run.
 table on this fabric; `--execute` measures. Later installations use the
 measured table instead of the release's default while the fabric, the image
 and the Sparks' drivers stay the same
-([measure the tuning table](install-reference.md#measure-the-tuning-table)).
+([measure the tuning table](install-fabrics.md#measure-the-tuning-table)).
 
 ```bash
 sudo sparkring fabric tune                     # the plan; contacts nothing
@@ -478,7 +478,7 @@ each installer profile it also shows:
 
 - what the model does with thinking when a request doesn't say, such as
   `on · xhigh`, and the effort levels it accepts
-  ([thinking](install-reference.md#thinking));
+  ([thinking](install-models.md#thinking));
 - the checkpoint it installs and the others `--checkpoint` takes;
 - any other name that selects it, such as `glm53-flash-tp4`.
 
@@ -503,7 +503,7 @@ line names the holder, the reason and the times, such as `Held by alice since
 sparkring hold --release`. A model switch that is in progress or stopped before
 it finished adds its own line, `Model switch: ... | next: ...`, naming the step
 that [settles](#cancel-an-installation) or resumes it. On a fabric that serves
-[several models](install-reference.md#models-on-part-of-the-fabric) it prints
+[several models](install-fabrics.md#models-on-part-of-the-fabric) it prints
 each group's model under its Sparks, such as `Sparks 0-3:` and `Sparks 4-7:`,
 with a `Group:` line naming its shape, positions and API Spark:
 
@@ -517,15 +517,15 @@ Automatic recovery: on
 
 - `Checkpoint`: a profile with one checkpoint shows only
   `REPOSITORY @ REVISION`; a
-  [derived checkpoint](install-reference.md#derived-checkpoints) adds
+  [derived checkpoint](install-checkpoints.md#derived-checkpoints) adds
   `, derived from REPOSITORY @ REVISION` of its base.
 - `Thinking`: what the model does when a request doesn't say whether, or how
   hard, to think: the model's default, or the deployment's own default beside
-  it ([thinking](install-reference.md#thinking)).
+  it ([thinking](install-models.md#thinking)).
 - The model's API URL follows, at the address `install --api-address` named
   when there is one, with the URL SparkRing's own checks use in parentheses.
 - `Transport`: the deployment's transport and, on SIRCL ring sessions, the
-  last receipt verdict ([transport and receipts](install-reference.md#transport-and-receipts)).
+  last receipt verdict ([transport and receipts](install-models.md#transport-and-receipts)).
   `Transport check failed: ...` names the first rank and collective that
   differs.
 - `Automatic recovery`: adds the Spark it waits for, its last attempt and the
@@ -540,11 +540,11 @@ Automatic recovery: on
   table`, `measured on this fabric DATE for ROWS with image IMAGE`, or why a
   measured table does not apply, such as a GPU driver other than the one it
   was measured with
-  ([measure the tuning table](install-reference.md#measure-the-tuning-table)).
+  ([measure the tuning table](install-fabrics.md#measure-the-tuning-table)).
 
 With `--refresh`, a line per model container follows the saved model. When
 the model does not serve, the first line says why and gives the command that
-fixes it ([every case](install-reference.md#when-a-model-stops-serving)):
+fixes it ([every case](install-models.md#when-a-model-stops-serving)):
 
 ```text
 The model runs on rank 0 (spark-a) but stopped on rank 1 (spark-b) | next: sudo sparkring down --execute, then sudo sparkring up --execute
@@ -564,7 +564,7 @@ It sends the functional requests of the acceptance harness to the model's API
 (counting, arithmetic and code, and a tool call, an image and thinking where
 the profile serves them). For a model on SIRCL ring sessions it also reads
 every rank's receipts and the NCCL lines of its log and judges them as the
-installation does ([transport and receipts](install-reference.md#transport-and-receipts)).
+installation does ([transport and receipts](install-models.md#transport-and-receipts)).
 It exits with 0 when every check passes, 1 when one fails and 2 when it cannot
 run.
 
@@ -718,7 +718,7 @@ and automatic recovery write.
 at every boot, on every Spark that relays between its cables: every Spark of a
 ring of four or more, and every Spark but the ends of a line of three or more.
 It first updates any Spark that runs a different SparkRing revision than
-Node A. [More about the setting](install-reference.md#four-spark-rings).
+Node A. [More about the setting](install-fabrics.md#four-spark-rings).
 
 | Flag | Meaning |
 |---|---|
@@ -731,7 +731,7 @@ Node A. [More about the setting](install-reference.md#four-spark-rings).
 
 `sudo sparkring checkpoints [flags]` lists SparkRing's checkpoint directories on
 every Spark, the deployments that use them and what a release frees. A
-[derived checkpoint](install-reference.md#derived-checkpoints)'s directory
+[derived checkpoint](install-checkpoints.md#derived-checkpoints)'s directory
 names the base it is derived from; a deployment of it uses both directories.
 
 | Flag | Meaning |
@@ -776,7 +776,7 @@ ran out.
 
 A release asks first. Each Spark then checks again that no installed
 deployment, no installed mesh (running or not) and no running container uses
-the path ([Finding and freeing space](install-reference.md#finding-and-freeing-space)).
+the path ([Finding and freeing space](install-storage.md#finding-and-freeing-space)).
 A release never removes:
 
 - a checkpoint directory; `sudo sparkring checkpoints --release PATH` does;
@@ -815,7 +815,7 @@ container and recompiles kernels whose cache was removed.
 
 `sudo sparkring storage --retain-deployments off` turns it off;
 `sudo sparkring storage` shows the setting. The preference
-[`SPARKRING_RETAIN_DEPLOYMENTS`](install-reference.md#optional-preferences)
+[`SPARKRING_RETAIN_DEPLOYMENTS`](install-package.md#optional-preferences)
 sets it too.
 
 ## up, down and restart
@@ -842,7 +842,7 @@ before the steps start, they stop and ask for a new review.
 
 Repeating `up` re-checks a running deployment and starts one whose containers
 stopped on every Spark, for example after a restart
-([when a model stops serving](install-reference.md#when-a-model-stops-serving)).
+([when a model stops serving](install-models.md#when-a-model-stops-serving)).
 A completed `up` clears [automatic recovery's](#recover) failed attempts,
 keeps its on or off choice, then runs [automatic release](#automatic-release).
 After `down` the model stays stopped.
@@ -851,7 +851,7 @@ After `down` the model stays stopped.
 `sparkring down PROFILE --instance i<hash>` stops one of them. The deployment
 directories are under `/var/lib/sparkring/controller/deployments/`.
 
-On a fabric that serves [several models](install-reference.md#models-on-part-of-the-fabric),
+On a fabric that serves [several models](install-fabrics.md#models-on-part-of-the-fabric),
 each group of Sparks has its own active deployment: `sudo sparkring down --on
 4-7 --execute` stops the model on Sparks 4 to 7. Without a profile or `--on`,
 the commands act on the one recorded model and ask for `--on` when there are
@@ -872,15 +872,15 @@ runs, and names the `down` command that frees them.
 | `--image NAME` | `up PROFILE` only: another installer image from [`sparkring images`](#images) |
 | `--image-lock FILE` | `up PROFILE` only: another image lock, for a rehearsal; not with `--image`. An existing deployment keeps the image it recorded, and naming another lock for it is refused |
 | `--transport NAME`, `--nccl MODE` | `up PROFILE` only: the transport of a new deployment, as for [`install`](#install) |
-| `--max-images N`, `--reasoning-effort LEVEL` and the other [serving settings](install-reference.md#serving-settings) | `up PROFILE` only: replace one of the profile's serving values, or the model's thinking default, for a new deployment; an existing deployment keeps its own |
+| `--max-images N`, `--reasoning-effort LEVEL` and the other [serving settings](install-models.md#serving-settings) | `up PROFILE` only: replace one of the profile's serving values, or the model's thinking default, for a new deployment; an existing deployment keeps its own |
 | `--allow-loopback-bind` | `up PROFILE` only: accept a loopback `--api-bind` for a new deployment |
-| `--deployment DIR` | Use a deployment saved by `sparkring init` instead ([lower-level commands](install-reference.md#lower-level-commands-and-compose-sharing)) |
+| `--deployment DIR` | Use a deployment saved by `sparkring init` instead ([lower-level commands](install-package.md#lower-level-commands-and-compose-sharing)) |
 
 ## recover
 
 `sudo sparkring recover [status|on|off] [flags]` shows or sets the automatic
 restart of the active models when a Spark stops serving
-([how it works](install-reference.md#automatic-recovery)). `on` and `off`
+([how it works](install-models.md#automatic-recovery)). `on` and `off`
 apply to every active deployment, the whole ring's and each group's, unless
 `--on` names one.
 
@@ -968,7 +968,7 @@ most actions. Useful by hand:
   (`--site`);
 - for `--model glm53|mimo26|qwen38` or `--profile`;
 - with optional `--variant`, `--image-lock`, `--name`, `--workspace`,
-  `--output` and [serving settings](install-reference.md#serving-settings).
+  `--output` and [serving settings](install-models.md#serving-settings).
 
 `sparkring export --output FILE` writes the deployment as a zip;
 `--deployment DIR` selects another. Its Compose files carry the deployment's
@@ -981,7 +981,7 @@ serving settings.
   discard.
 
 `export` accepts `--json`. See
-[lower-level commands](install-reference.md#lower-level-commands-and-compose-sharing).
+[lower-level commands](install-package.md#lower-level-commands-and-compose-sharing).
 
 ## compose and validate-compose
 

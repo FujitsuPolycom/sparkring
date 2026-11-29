@@ -18,7 +18,7 @@ At TP4, the proposal head adds approximately 85.08 MiB of packed NVFP4 values
 and scales per rank. The BF16 target/verifier head remains allocated. The
 proposal-head figure is an added allocation, not a net memory reduction.
 
-Follow the [operator quickstart](../../docs/GLM53_SPARK_MTP3_MESH_QUICKSTART.md).
+Follow the [operator quickstart](../../profiles/glm53-spark-mtp3-managed-mesh-tp4/README.md).
 It starts from a public checkout and image/model artifacts, explains the
 private site schema and four-rank distribution, and links the managed
 installation commands. No private experiment checkout or existing cache is

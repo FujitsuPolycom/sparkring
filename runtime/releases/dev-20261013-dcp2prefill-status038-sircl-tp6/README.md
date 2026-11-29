@@ -77,7 +77,7 @@ The lock admits 15 profiles. The status column is the profile catalog's
 Transport selection is release 2026.10.2's: SIRCL ring sessions with NCCL
 off where `sudo sparkring setup` recorded the fabric, the prepared transport
 elsewhere, and `--transport prepared`, `nccl` or `libsircl` (research-only)
-on request ([transport and receipts](../../../docs/operations/install-reference.md#transport-and-receipts)).
+on request ([transport and receipts](../../../docs/operations/install-models.md#transport-and-receipts)).
 The lock's `tuning_defaults_sha256`, `92bd95e6…`, is the SHA-256 of
 [sircl-tuning-defaults.json](../../common/sircl-tuning-defaults.json) at the
 build, with the measured `pair`, `path-4`, `cycle-4` and `cycle-8` rows.

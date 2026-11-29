@@ -30,7 +30,7 @@ curl -fsSL https://fujitsupolycom.github.io/sparkring/install.sh | bash -s -- --
 ```
 
 This installs the release the [Install Builder](https://fujitsupolycom.github.io/sparkring/)
-describes; the [pinned install command](docs/operations/install-reference.md#get-the-package)
+describes; the [pinned install command](docs/operations/install-package.md#get-the-package)
 installs `main` or another commit.
 
 The installer asks before it changes anything: `--plan` previews and `--yes`
@@ -41,7 +41,7 @@ a model on part of the Sparks. Node A restarts a model that stops serving;
 More: [documentation](docs/README.md) · [commands](docs/operations/commands.md) ·
 [status dashboard](docs/operations/dashboard.md) ·
 [Docker Compose files](docs/operations/compose-files.md) ·
-[pinned install command](docs/operations/install-reference.md#get-the-package)
+[pinned install command](docs/operations/install-package.md#get-the-package)
 
 ## SIRCL
 

@@ -189,7 +189,7 @@ of the same containers after reading the whole checkpoint the same way (16
 concurrent readers per Spark, leaving 91-106 GiB of page cache and 11-24 GiB
 free) initialized NCCL and loaded the weights normally, so the cause is not
 established. The memory release before each start
-([install reference](../../../docs/operations/install-reference.md#install-a-model))
+([install reference](../../../docs/operations/install-models.md#install-a-model))
 removes that page cache; no installation has hashed a checkpoint and then
 started this profile with it.
 

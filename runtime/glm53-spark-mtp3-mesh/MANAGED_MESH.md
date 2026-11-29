@@ -51,7 +51,7 @@ at a time; direct `docker start` bypasses the managed startup contract.
 Prepare the target, verified transport bundle, image receipt, and rendered
 four-rank launch directory using the selected [profile quickstart](../../profiles/README.md).
 Retain that profile's model, routing settings and verified rendering receipt.
-The [retained compute-image quickstart](../../docs/GLM53_SPARK_MTP3_MESH_QUICKSTART.md)
+The [retained compute-image quickstart](../../profiles/glm53-spark-mtp3-managed-mesh-tp4/README.md)
 provides one complete example using this directory's `image-receipt.json`.
 Other profiles select different receipts; do not replace them with this example.
 `/srv/sparkring/verified-image-receipt.json` below names the staged receipt,
@@ -67,7 +67,7 @@ Before installation:
 - Drain and stop all dependent model containers across the four hosts.
 - Verify direct-neighbor RoCE, the physical cable cycle, all four local
   RDMA functions, Ethernet MTU 9,000, RoCE MTU 4,096, and GID index 3.
-- Verify the [ConnectX-7 hairpin/steering prerequisites](../../docs/GLM53_SPARK_MTP3_MESH_QUICKSTART.md#connectx-7-driver-configuration-for-hardware-forwarding):
+- Verify the [ConnectX-7 hairpin/steering prerequisites](../../profiles/glm53-spark-mtp3-managed-mesh-tp4/README.md):
   four hairpin queues (`hairpin_num_queues` 4) with `hairpin_queue_size` 8192
   per function, and the tested `hmfs` steering profile. Both hairpin values are
   `driverinit` settings: the driver starts with its default queue size of 1024
@@ -75,7 +75,7 @@ Before installation:
   `sparkring setup`, the mesh service does not start without them, and once
   `sudo sparkring hairpin` or an installation has recorded them,
   `sparkring-hairpin.service` applies them at every boot; see
-  [Four-Spark rings](../../docs/operations/install-reference.md#four-spark-rings).
+  [Four-Spark rings](../../docs/operations/install-fabrics.md#four-spark-rings).
   Elsewhere, verify them again after each reboot; a required driver reload
   belongs to a separate stopped-all-RDMA-users maintenance step over
   independent management or a console, not to service installation or

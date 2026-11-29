@@ -12,7 +12,7 @@ experiments; no published image is built with them.
 
 In both, an unset variable keeps vLLM's one-second window, so the default is
 unchanged. The installer refuses `--save-cpu` on an image without the window
-([serving settings](../../../docs/operations/install-reference.md#serving-settings)).
+([serving settings](../../../docs/operations/install-models.md#serving-settings)).
 
 vLLM's `SpinCondition` repeatedly yields the CPU while waiting for a shared
 memory message, until its inactivity interval expires. It then waits for a

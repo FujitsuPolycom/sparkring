@@ -148,7 +148,7 @@ A cabled neighbor that restarts while a model holds the address's GID entry
 makes the address return at another index (for example 4) on the ports facing
 that neighbor. This runtime starts on that index; the address does not have to
 be re-added. `sparkring install` still returns each pair's addresses to index 3
-before a model starts ([RoCE GID index 3](../../../docs/operations/install-reference.md#roce-gid-index-3)):
+before a model starts ([RoCE GID index 3](../../../docs/operations/install-models.md#roce-gid-index-3)):
 NCCL needs it while the profiles set `NCCL_IB_GID_INDEX=3`, and so does a
 transport with one index for every HCA (proxy ABI 5 and earlier).
 

@@ -18,7 +18,7 @@ the repository, and of the tunes, whose runs and merge the
   a SparkRing package that holds commit `e2590e79` (a re-form keeps the
   worker's preparation and removes the moved fabric's relay table). It
   renumbers the fabric addresses of the recabled Sparks
-  ([change the layout](../../../docs/operations/install-reference.md#change-the-layout)).
+  ([change the layout](../../../docs/operations/install-fabrics.md#change-the-layout)).
 - **Result:** both re-forms finished with exit status 0 and printed
   `Fabric verified: 4 cables on 4 Sparks (cycle-4)`. The cable speed check
   measured 212.7 to 213.4 Gb/s on every cable of both rings.

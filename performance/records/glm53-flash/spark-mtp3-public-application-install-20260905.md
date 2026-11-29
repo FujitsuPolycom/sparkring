@@ -11,7 +11,7 @@ Four prepared DGX Sparks used TP4/DCP4/PP1, the
 `GLM-5.3-Flash-NVFP4-Spark` checkpoint at revision
 `df116c4fb16b1d37ae43d2cfd624de26ffbc832e`, native MTP depth three,
 16 sequences, batch 8,192, and the
-[managed-mesh quickstart](../../../docs/GLM53_SPARK_MTP3_MESH_QUICKSTART.md).
+[managed-mesh quickstart](../../../profiles/glm53-spark-mtp3-managed-mesh-tp4/README.md).
 
 | Artifact | Immutable identity |
 |---|---|
