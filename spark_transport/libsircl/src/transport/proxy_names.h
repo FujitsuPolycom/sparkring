@@ -5,6 +5,10 @@
  * renamed too (the stand-in's definitions and the emu proxy's calls). */
 #ifndef SCCL_PROXY_NAMES_H
 #define SCCL_PROXY_NAMES_H
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "../env_names.h"
 #define SCCL_CAT2(a, b) a##b
 #define SCCL_CAT(a, b) SCCL_CAT2(a, b)
 #define SCCL_PN(name) SCCL_CAT(SCCL_CAT(sccl_, SCCL_PROXY_TAG), SCCL_CAT(_, name))

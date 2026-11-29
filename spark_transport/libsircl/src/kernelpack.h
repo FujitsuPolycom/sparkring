@@ -189,6 +189,11 @@ int sccl_kp_ep_functions(sccl_CUcontext ctx, sccl_CUfunction *dispatch, sccl_CUf
                          sccl_CUfunction reduce[SCCL_DT_COUNT]);
 sccl_CUresult sccl_kp_launch_ep(sccl_CUfunction function, const sccl_ep_args *args, unsigned grid, unsigned threads,
                                 sccl_CUstream stream);
+/* Cooperative launch of an EP transfer kernel (sircl_ep_dispatch, sircl_ep_combine_xfer): guarantees
+ * all 2 * world sender and receiver CTAs co-reside simultaneously, eliminating co-scheduling deadlock
+ * under both eager execution (with concurrent aux-stream kernels) and CUDA graph replay. */
+sccl_CUresult sccl_kp_launch_ep_cooperative(sccl_CUfunction function, const sccl_ep_args *args, unsigned grid,
+                                            unsigned threads, sccl_CUstream stream);
 /* SHA-256 of the embedded transport, fold, link and point-to-point fatbins, hexadecimal; part of the setup
  * agreement. */
 const char *sccl_kp_hash(void);

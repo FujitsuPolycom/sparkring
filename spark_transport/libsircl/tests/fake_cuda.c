@@ -211,10 +211,45 @@ EXPORT int cuModuleUnload(void *module) {
 #define UNUSED_ENTRY(name) \
   EXPORT int name(void) { return 0; }
 EXPORT int cuCtxGetDevice(int *device) { *device = 0; return 0; }
-static int context_syncs;
+static int context_syncs, coop_launches, capture_active;
 EXPORT int cuCtxSynchronize(void) { ++context_syncs; return 0; }
 EXPORT int sccl_fake_cuda_context_syncs(void) { return context_syncs; }
-UNUSED_ENTRY(cuDeviceGetAttribute)
+EXPORT int sccl_fake_cuda_coop_launches(void) { return coop_launches; }
+EXPORT void sccl_fake_cuda_set_capture(int on) { capture_active = on; }
+EXPORT int cuDeviceGetAttribute(int *pi, int attrib, int dev) {
+  (void)dev;
+  if (!pi) return 1;
+  if (attrib == 16 /* MULTIPROCESSOR_COUNT */) {
+    const char *v = getenv("FAKE_CUDA_SM_COUNT");
+    *pi = v ? atoi(v) : 48;
+  } else if (attrib == 95 /* COOPERATIVE_LAUNCH */) {
+    const char *v = getenv("FAKE_CUDA_COOPERATIVE_LAUNCH");
+    *pi = v ? atoi(v) : 1;
+  }
+  return 0;
+}
+EXPORT int cuOccupancyMaxActiveBlocksPerMultiprocessor(int *numBlocks, void *func, int blockSize,
+                                                       size_t dynamicSMemSize) {
+  (void)func; (void)blockSize; (void)dynamicSMemSize;
+  if (!numBlocks) return 1;
+  const char *v = getenv("FAKE_CUDA_MAX_ACTIVE_BLOCKS");
+  *numBlocks = v ? atoi(v) : 2;
+  return 0;
+}
+EXPORT int cuLaunchCooperativeKernel(void *f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by,
+                                     unsigned bz, unsigned smem, void *stream, void **params) {
+  (void)f; (void)gx; (void)gy; (void)gz; (void)bx; (void)by; (void)bz; (void)smem; (void)stream; (void)params;
+  ++coop_launches;
+  return 0;
+}
+EXPORT int cuStreamGetCaptureInfo(void *stream, int *status, unsigned long long *id) {
+  (void)stream;
+  const char *env = getenv("FAKE_CUDA_CAPTURE");
+  int active = capture_active || (env && !strcmp(env, "1"));
+  if (status) *status = active ? 1 : 0;
+  if (id) *id = active ? 42ull : 0ull;
+  return 0;
+}
 UNUSED_ENTRY(cuLaunchKernel)
 UNUSED_ENTRY(cuMemAlloc_v2)
 UNUSED_ENTRY(cuMemFree_v2)
@@ -228,7 +263,6 @@ UNUSED_ENTRY(cuMemFreeHost)
 UNUSED_ENTRY(cuMemHostGetDevicePointer_v2)
 UNUSED_ENTRY(cuMemHostRegister_v2)
 UNUSED_ENTRY(cuMemHostUnregister)
-UNUSED_ENTRY(cuStreamGetCaptureInfo)
 UNUSED_ENTRY(cuStreamCreate)
 UNUSED_ENTRY(cuStreamDestroy_v2)
 UNUSED_ENTRY(cuStreamSynchronize)

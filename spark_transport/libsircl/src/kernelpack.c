@@ -444,6 +444,15 @@ sccl_CUresult sccl_kp_launch_ep(sccl_CUfunction function, const sccl_ep_args *ar
   return cu->LaunchKernel(function, grid, 1, 1, threads, 1, 1, 0, stream, params, NULL);
 }
 
+sccl_CUresult sccl_kp_launch_ep_cooperative(sccl_CUfunction function, const sccl_ep_args *args, unsigned grid,
+                                            unsigned threads, sccl_CUstream stream) {
+  const sccl_cuda *cu = sccl_cuda_get();
+  if (!cu || !cu->LaunchCooperativeKernel) return 801; /* CUDA_ERROR_NOT_SUPPORTED */
+  sccl_ep_args a = *args;
+  void *params[] = {&a};
+  return cu->LaunchCooperativeKernel(function, grid, 1, 1, threads, 1, 1, 0, stream, params);
+}
+
 sccl_CUresult sccl_kp_launch_fold(sccl_CUfunction function, uint64_t rows, int64_t pitch, uint64_t out, int64_t count,
                                   int32_t world, unsigned grid, unsigned threads, sccl_CUstream stream) {
   const sccl_cuda *cu = sccl_cuda_get();

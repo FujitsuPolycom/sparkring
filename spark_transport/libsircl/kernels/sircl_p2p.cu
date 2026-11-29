@@ -361,6 +361,23 @@ __device__ __forceinline__ void mask_unused_slots(const EpParams &a, int32_t p, 
   }
 }
 
+/*
+ * Co-scheduling invariant for sircl_ep_dispatch and sircl_ep_combine_xfer:
+ * Both kernels launch 2 * world CTAs in one grid — blocks [0, world) are senders and blocks
+ * [world, 2 * world) are receivers — sharing a bounded P2P pipe (slots * min(slot_bytes, 128 KiB)).
+ * Once a sender fills the pipe, it spins waiting for sent_off to advance, which requires the peer's
+ * receiver CTA to drain recv_off and return credits. Under a non-cooperative launch, concurrent GPU
+ * work (e.g. shared experts on an auxiliary stream) could let sender CTAs occupy the remaining SM
+ * slots while receiver CTAs sit queued, causing a cross-rank co-scheduling deadlock until timeout.
+ *
+ * Therefore, the host (engine.c) MUST verify at communicator setup that the device supports
+ * cooperative launch (CU_DEVICE_ATTRIBUTE_COOPERATIVE_LAUNCH) and that
+ * sm_count * max_active_blocks_per_sm >= 2 * world for both kernels (failing closed with
+ * ncclInvalidUsage otherwise), and MUST launch both kernels via cuLaunchCooperativeKernel.
+ * Cooperative launch guarantees atomic co-residency of all 2 * world CTAs before execution starts,
+ * eliminating the deadlock under both eager execution and CUDA graph capture/replay (supported on
+ * SM120/SM121 in CUDA 12+).
+ */
 __device__ __forceinline__ void ep_dispatch_impl(const EpParams &a) {
   const int32_t bid = (int32_t)blockIdx.x;
   const int32_t thread = (int32_t)threadIdx.x;

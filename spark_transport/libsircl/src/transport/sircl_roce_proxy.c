@@ -112,7 +112,9 @@
  * the test-only verbs stand-in in sparkring_sircl/testing/fake_verbs.
  */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <errno.h>
@@ -179,6 +181,7 @@ enum {
     ROCE_CTRL_PHASE = 9,
     ROCE_CTRL_WAIT_LIMIT_US = 7,
     ROCE_CTRL_DESC = 17,
+    ROCE_CTRL_ABORT = 30,
     ROCE_CTRL_LANE_CHECK = 31,
 };
 
@@ -187,7 +190,7 @@ enum { ROCE_OP_ONESHOT = 0, ROCE_OP_TWOSHOT = 1, ROCE_OP_DESCRIBED = 2, ROCE_OP_
 /* Work-request ids: peer in bits 0-7, lane in 8-15, kind in 16-23, chain stream in
  * 24-31, sequence (or global chain chunk) in 32-63. */
 enum { ROCE_WR_OP = 0, ROCE_WR_CHECK = 1, ROCE_WR_CHAIN = 2, ROCE_WR_CREDIT = 3, ROCE_WR_LINK = 4,
-       ROCE_WR_LINK_CREDIT = 5, ROCE_WR_LINK_DATA = 6 };
+       ROCE_WR_LINK_CREDIT = 5, ROCE_WR_LINK_DATA = 6, ROCE_WR_ABORT = 7 };
 
 #define ROCE_CHAIN_STREAMS 4
 #define ROCE_CHAIN_MAX_SLOTS 32
@@ -450,6 +453,8 @@ typedef struct roce_ctx {
     uint64_t trace_taken;
     uint64_t test_link_delay_ns;  /* tests: a link op is taken this long after its doorbell is seen */
     uint64_t test_link_seen_ns;   /* tests: when the pending link doorbell was first seen */
+    int aborted;                  /* the peer abort notices were posted */
+    _Atomic uint64_t abort_from;  /* rank + 1 of a rank whose abort notice arrived (or local abort) */
     char err[512];
 } roce_ctx_t;
 
@@ -1136,6 +1141,7 @@ static int drain_device(roce_ctx_t *c, int d) {
         int kind = (int)((wc[i].wr_id >> 16) & 0xFFu);
         int stream = (int)((wc[i].wr_id >> 24) & 0xFFu);
         uint32_t seq = (uint32_t)(wc[i].wr_id >> 32);
+        if (kind == ROCE_WR_ABORT) continue;
         if (wc[i].status != IBV_WC_SUCCESS) {
             if (kind == ROCE_WR_CHAIN || kind == ROCE_WR_CREDIT) {
                 FAIL(c, "RDMA write of chain %s %u of stream %d to rank %d lane %d on %s failed: %s "
@@ -2657,12 +2663,68 @@ static void note_cpu(roce_ctx_t *c) {
     }
 }
 
+/* Write an abort notice naming the rank where the failure happened (`origin`) into every connected
+ * peer's control abort word (best effort, once), so peers fail fast instead of waiting out their
+ * serving/startup timeout. Backwards-compatible: word ROCE_CTRL_ABORT (30) sits inside the
+ * zero-initialized 128-byte control line and is unused by earlier peers. */
+static void post_aborts(roce_ctx_t *c, int origin) {
+    if (c->aborted) return;
+    c->aborted = 1;
+    uint32_t value[ROCE_MAX_PEERS];
+    int posted = 0;
+    for (int p = 0; p < c->world; p++) {
+        if (p == c->rank || c->lane_device[p][0] < 0) continue;
+        int d = c->lane_device[p][0];
+        roce_dev_t *dev = &c->dev[d];
+        if (dev->qp[p] == NULL || dev->ack_count[p] >= ROCE_SEND_DEPTH - 1) continue;
+        value[p] = (uint32_t)origin + 1u;
+        struct ibv_sge sge = {.addr = (uint64_t)(uintptr_t)&value[p], .length = 4, .lkey = 0};
+        struct ibv_send_wr wr;
+        memset(&wr, 0, sizeof(wr));
+        wr.wr_id = make_wr_id(p, 0, ROCE_WR_ABORT, 0);
+        wr.sg_list = &sge;
+        wr.num_sge = 1;
+        wr.opcode = IBV_WR_RDMA_WRITE;
+        wr.send_flags = IBV_SEND_SIGNALED | IBV_SEND_INLINE;
+        wr.wr.rdma.remote_addr = c->peer_addr[p] + c->ctrl_off + 4u * (uint64_t)ROCE_CTRL_ABORT;
+        wr.wr.rdma.rkey = c->peer_rkey[0][p];
+        struct ibv_send_wr *bad = NULL;
+        if (ibv_post_send(dev->qp[p], &wr, &bad) == 0) posted = 1;
+    }
+    if (!posted) return;
+    /* Give the notices a moment to leave before the thread stops polling. */
+    uint64_t until = monotonic_ns() + 2000000ull;
+    while (monotonic_ns() < until) {
+        for (int d = 0; d < c->n_dev; d++) {
+            struct ibv_wc wc[32];
+            (void)ibv_poll_cq(c->dev[d].cq, 32, wc);
+        }
+    }
+}
+
 static void *progress_main(void *arg) {
     roce_ctx_t *c = (roce_ctx_t *)arg;
     volatile uint32_t *ctrl = ctrl_words(c);
     uint64_t idle = 0;
     const struct timespec nap = {0, ROCE_NAP_NS};
     while (atomic_load_explicit(&c->running, memory_order_relaxed)) {
+        uint32_t abort_word = __atomic_load_n(&ctrl[ROCE_CTRL_ABORT], __ATOMIC_ACQUIRE);
+        if (abort_word != 0) {
+            atomic_store(&c->abort_from, abort_word);
+            if (abort_word == (uint32_t)c->rank + 1u) {
+                FAIL(c, "session aborted on rank %d", c->rank);
+            } else {
+                FAIL(c, "session stopped after a failure on rank %u (that rank's error names it)",
+                     abort_word - 1u);
+            }
+            atomic_store(&c->failed, 1);
+            post_aborts(c, (int)(abort_word - 1u));
+            return NULL;
+        }
+        if (__atomic_load_n(&ctrl[ROCE_CTRL_ERROR_SEQ], __ATOMIC_ACQUIRE) != 0) {
+            post_aborts(c, c->rank);
+            return NULL;
+        }
         int work = 0;
         if (c->chain_slots) {
             int moved = chain_service(c);
@@ -2710,6 +2772,7 @@ static void *progress_main(void *arg) {
     return NULL;
 failed:
     atomic_store(&c->failed, 1);
+    post_aborts(c, c->rank);
     return NULL;
 }
 
@@ -2820,7 +2883,11 @@ int roce_start(roce_ctx_t *c) {
     link_set_windowed(c);
     pthread_attr_t attr;
     pthread_attr_t *use = NULL;
+#ifdef SCCL_ENV_LOOKUP
+    const char *cpus = sccl_env(SCCL_ENV_PROGRESS_CPU);
+#else
     const char *cpus = getenv("SIRCL_PROGRESS_CPU");
+#endif
     if (cpus != NULL && *cpus != '\0') {
         cpu_set_t set;
         if (parse_cpu_list(cpus, &set) != 0) {
@@ -2965,6 +3032,7 @@ uint64_t roce_stat(roce_ctx_t *c, int which) {
     case 27: return atomic_load_explicit(&c->fwd_wait_max_ns, memory_order_relaxed);
     case 28: return atomic_load_explicit(&c->fwd_proven_bytes, memory_order_relaxed);
     case 29: return (uint64_t)c->fwd_proof;
+    case 30: return atomic_load_explicit(&c->abort_from, memory_order_relaxed);
     default: return 0;
     }
 }

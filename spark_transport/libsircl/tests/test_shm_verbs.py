@@ -124,6 +124,25 @@ class ShmVerbsTests(unittest.TestCase):
             self.assertEqual(process.returncode, 0, f"rank {rank}: {err}")
             self.assertIn("asymmetric rejected", out)
 
+    def test_roce_peer_abort_propagates_to_all_ranks(self):
+        with tempfile.TemporaryDirectory(prefix="sircl-shm-abort-") as directory:
+            env = dict(os.environ, SIRCL_EMU_FABRIC=f"/sircl-emu-abort-{os.getpid()}")
+            processes = [subprocess.Popen([str(self.probe), "4", str(rank), "1", "1", directory, "abort"],
+                                          env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                         for rank in range(4)]
+            results = [p.communicate(timeout=30) for p in processes]
+            fabric = Path("/dev/shm") / env["SIRCL_EMU_FABRIC"].lstrip("/")
+            if fabric.exists():
+                fabric.unlink()
+        for rank, (process, (out, err)) in enumerate(zip(processes, results)):
+            self.assertEqual(process.returncode, 0, f"rank {rank}: {out}{err}")
+            self.assertIn("failed=1", out)
+            if rank == 1:
+                self.assertIn("abort_from=0", out)
+            else:
+                self.assertIn("abort_from=2", out)
+                self.assertIn("failure on rank 1", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
