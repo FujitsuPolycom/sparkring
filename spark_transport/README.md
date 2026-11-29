@@ -1,9 +1,12 @@
 # Spark Transport
 
-`spark_transport` is SparkRing's communication layer for inference over directly
-connected RDMA over Converged Ethernet (RoCE) links. It contains native
-collectives, runtime adapters, patched NCCL integration, and tools for checking
-the fabric and collective protocols.
+`spark_transport` is SparkRing's switchless RDMA communication layer for
+directly connected ConnectX-7 RoCE fabrics across two to eight DGX Sparks. Its
+primary transport is **[`libsircl/`](libsircl/README.md)** (Gen 4), a drop-in
+`libnccl.so.2` C library with embedded CUDA kernel packs that accelerates vLLM,
+SGLang, and PyTorch `ProcessGroupNCCL` workloads on pairs, paths, and rings.
+Earlier generations (`sircl/`, `src/`, `nccl/`) remain in this tree to support
+route planning, retained images, and legacy profiles.
 
 The transport exchanges tensor buffers between ranks. Model profiles select
 the runtime adapter, tensor signatures, topology, and verified artifacts needed
@@ -18,13 +21,14 @@ Hardware-forwarded mesh composition and six-node model profiles remain
 
 ## Communication components
 
-| Component | Purpose | Implementation and contract |
-|---|---|---|
-| **SIRCL — Switchless Inference RDMA Collective Layer: four-rank native sessions** | Collectives for exactly four ranks on a four-Spark cycle, with persistent RDMA sessions, CUDA-graph submission, and eager prefill paths; kept for retained images and profiles. | [SIRCL overview](../docs/SIRCL.md), [C/C++ interfaces](include/spark_transport/), and [native source](src/) |
-| **SIRCL ring sessions** | SIRCL's default session generation: collectives for groups of 2 to 8 Sparks on pairs, paths and cycles, independent groups on one fabric and DCP subgroups, with NIC relays for members that share no cable; a vLLM adapter, a serve launcher and a standalone ring harness. Status per component: [status table](sircl/STATUS.md#component-status). | [Ring sessions](sircl/README.md) and their [design section](../docs/architecture/sircl.md#ring-sessions) |
-| **RoCEnante integration** | Selected all-reduces over direct and hardware-forwarded opposite-peer paths in the four-rank mesh composition. | [Runtime overlay](../integrations/vllm/rocenante/README.md) and [adapted Local Inference Lab source and attribution](../third_party/b12x_roce/README.md) |
-| **Patched NVIDIA NCCL** | Pair/cycle communication and fallback for collectives outside custom transport admission. Some model profiles use NCCL for all their collectives. | [Library patches, topology-specific environments, and invariants](nccl/README.md) |
-| **Runtime adapters** | Select a collective implementation by process group, tensor geometry, execution mode, and enabled profile capabilities. | [vLLM adapter contract](../integrations/vllm/README.md) and [mesh composition](../runtime/glm53-spark-mtp3-mesh/README.md) |
+| Component | Generation / role | Purpose | Implementation and contract |
+|---|---|---|---|
+| **[`libsircl`](libsircl/README.md)** | **Primary (Gen 4)** | Drop-in `libnccl.so.2` C library with embedded CUDA kernel packs for pair, chain, and ring collectives plus point-to-point channels over RoCE verbs (and shared-memory emulation for single-GPU testing); powers stock vLLM, SGLang, and PyTorch `ProcessGroupNCCL`. | [`libsircl/README.md`](libsircl/README.md) and [status](libsircl/STATUS.md) |
+| **SIRCL ring sessions** | Legacy (Gen 3) | Python/C ring-session package (`sparkring_sircl`) for 2 to 8 Sparks on pairs, paths, and cycles, with route planning, standalone ring harness, and vLLM adapter. Status per component: [status table](sircl/STATUS.md#component-status). | [Ring sessions](sircl/README.md) and their [design section](../docs/architecture/sircl.md#ring-sessions) |
+| **SIRCL four-rank native sessions** | Legacy (Gen 2) | Collectives for exactly four ranks on a four-Spark cycle (`libspark_transport_capi.so`), with persistent RDMA sessions, CUDA-graph submission, and eager prefill paths; kept for retained images and profiles. | [SIRCL overview](../docs/SIRCL.md), [C/C++ interfaces](include/spark_transport/), and [native source](src/) |
+| **Patched NVIDIA NCCL** | Legacy (Gen 1) | Pair/cycle NCCL patches and topology-specific environments for profiles that use patched NCCL directly or as fallback outside custom transport admission. | [Library patches, topology-specific environments, and invariants](nccl/README.md) |
+| **RoCEnante integration** | Specialized mesh | Selected all-reduces over direct and hardware-forwarded opposite-peer paths in the four-rank mesh composition. | [Runtime overlay](../integrations/vllm/rocenante/README.md) and [adapted Local Inference Lab source and attribution](../third_party/b12x_roce/README.md) |
+| **Runtime adapters** | Integration | Select a collective implementation by process group, tensor geometry, execution mode, and enabled profile capabilities. | [vLLM adapter contract](../integrations/vllm/README.md) and [mesh composition](../runtime/glm53-spark-mtp3-mesh/README.md) |
 
 SIRCL's native library is `libspark_transport_capi.so`. It provides BF16
 all-reduce and specialized vocabulary all-gather interfaces. Its native
@@ -91,24 +95,38 @@ instructions belong to the selected [profile quickstart](../docs/profiles/README
 
 ## Directory map
 
-| Path | Contents |
-|---|---|
-| [`include/spark_transport/`](include/spark_transport/) | Public C/C++ interfaces and protocol contracts |
-| [`sircl/`](sircl/) | SIRCL ring sessions: Python package `sparkring_sircl`, its native progress thread, CPU simulator and ring harness (`pyproject.toml`, `RUNBOOK.md`) |
-| [`src/`](src/) | Sessions, verbs endpoints, CUDA operations, command rings, and topology checks |
-| [`../integrations/vllm/`](../integrations/vllm/) | Maintained vLLM tensor admission, dispatch, and native-session checks; `spark_transport/integrations/vllm/` contains compatibility exports |
-| [`nccl/`](nccl/) | Patched NCCL configuration and compatibility requirements |
-| [`app/`](app/) and [`scripts/`](scripts/) | Collective probes and cable/rank qualification tools |
-| [`tests/`](tests/) | Protocol, ABI, configuration, and source-contract checks |
-| [`fabric/`](fabric/) | Maintained hardware-forwarding topology and planning |
-| [`experiments/`](experiments/) | Transport variants and retained experimental interfaces |
+| Path | Role | Contents |
+|---|---|---|
+| [`libsircl/`](libsircl/) | **Primary (Gen 4)** | Drop-in `libnccl.so.2` C library, embedded CUDA kernel packs, RoCE verbs & emulation transports, MPI shim, and Make/CMake CPU test suites ([README](libsircl/README.md)) |
+| [`fabric/`](fabric/) | Maintained host fabric | Hardware-forwarding topology, relay-table planning, and `relay_marker.c` |
+| [`../integrations/vllm/`](../integrations/vllm/) | Maintained adapters | Framework tensor admission, dispatch, and native-session checks (`spark_transport/integrations/vllm/` holds compatibility exports) |
+| [`sircl/`](sircl/) | Legacy (Gen 3) | SIRCL ring sessions: Python package `sparkring_sircl`, route planner, native progress thread, CPU simulator, and ring harness (`pyproject.toml`, `RUNBOOK.md`) |
+| [`src/`](src/) and [`include/spark_transport/`](include/spark_transport/) | Legacy (Gen 2) | Four-rank native `libspark_transport_capi.so` sessions, verbs endpoints, CUDA operations, command rings, and public C/C++ interfaces |
+| [`nccl/`](nccl/) | Legacy (Gen 1) | Patched NVIDIA NCCL source patches, topology configurations, and compatibility probes |
+| [`app/`](app/) and [`scripts/`](scripts/) | Probes & tools | Collective probes and cable/rank qualification tools |
+| [`tests/`](tests/) | Contract tests | Protocol, ABI, configuration, and source-contract checks |
+| [`experiments/`](experiments/) | Retained kernels | Transport variants and retained experimental interfaces linked into legacy targets |
 
-Selected kernels under `experiments/tiled_prefill/` are linked into the native
-library by [CMakeLists.txt](CMakeLists.txt). Directory placement alone does not
-identify whether code participates in a serving artifact; use its build
-targets and profile receipts.
+Selected kernels under `experiments/tiled_prefill/` are linked into the legacy
+Gen-2 native library by [CMakeLists.txt](CMakeLists.txt). Directory placement
+alone does not identify whether code participates in a serving artifact; use
+its build targets and profile receipts.
 
 ## Build and validation
+
+### Primary Gen-4 drop-in (`libsircl`)
+
+On a Linux host with `gcc`, `libibverbs-dev`, and `nvcc` 13.3:
+
+```bash
+make -C spark_transport/libsircl -j BUILD=build
+make -C spark_transport/libsircl check BUILD=build
+```
+
+See [`libsircl/README.md`](libsircl/README.md) for CMake builds, ASan checks,
+and single-GPU emulation runs.
+
+### Legacy Gen-2 native library (`libspark_transport_capi.so`)
 
 Run these commands from the repository root on an ARM64 CUDA environment with
 CMake, a C++17 compiler, and libibverbs development headers:
