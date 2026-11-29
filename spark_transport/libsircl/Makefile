@@ -21,8 +21,10 @@ HARDENING_LDFLAGS = -Wl,-z,relro,-z,now,-z,noexecstack
 # driver loader and the embedded kernel packs, plus SIRCL's native proxy and
 # SIRCL's point-to-point native library, each twice: over the real libibverbs
 # (loaded at run time) and over the shared-memory verbs stand-in (emulation).
-SOURCES = src/api.c src/bootstrap.c src/stubs.c src/aliases.c src/device_api.c src/engine.c src/cuda_api.c \
-          src/kernelpack.c
+ENGINE_SOURCES = src/engine.c src/engine_env.c src/engine_topo.c src/engine_mem.c \
+                 src/engine_collectives.c src/engine_p2p.c src/engine_receipt.c
+SOURCES = src/api.c src/bootstrap.c src/stubs.c src/aliases.c src/device_api.c $(ENGINE_SOURCES) \
+          src/cuda_api.c src/kernelpack.c
 TRANSPORT_HW = src/transport/proxy_hw.c src/transport/p2p_hw.c src/transport/verbs_dl.c
 TRANSPORT_EMU = src/transport/proxy_emu.c src/transport/p2p_emu.c src/transport/shm_verbs.c
 OBJECTS = $(SOURCES:src/%.c=$(BUILD)/%.o) $(TRANSPORT_HW:src/transport/%.c=$(BUILD)/transport/%.o) \
@@ -102,7 +104,7 @@ $(BUILD)/transport/proxy_emu.o: src/transport/proxy_emu.c src/transport/sircl_ro
 $(BUILD)/p2p_features-%.stamp: | $(BUILD)
 	rm -f $(BUILD)/p2p_features-*.stamp
 	touch $@
-$(BUILD)/engine.o: $(BUILD)/p2p_features-$(P2P_FEATURES).stamp
+$(ENGINE_SOURCES:src/%.c=$(BUILD)/%.o): $(BUILD)/p2p_features-$(P2P_FEATURES).stamp
 $(BUILD)/p2p_source.ok: $(P2P_PROXY) $(P2P_PROXY).sha256 $(BUILD)/p2p_features-$(P2P_FEATURES).stamp | $(BUILD)
 	test "$$(sha256sum $(P2P_PROXY) | cut -d' ' -f1)" = "$$(cat $(P2P_PROXY).sha256)" || \
 	  { echo "$(P2P_PROXY) differs from the vendored SIRCL source recorded in $(P2P_PROXY).sha256"; exit 1; }

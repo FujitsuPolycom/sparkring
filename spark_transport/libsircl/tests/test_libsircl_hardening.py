@@ -358,7 +358,9 @@ class LibsirclHardeningTests(unittest.TestCase):
         objs = []
         for src in (
             "src/api.c", "src/bootstrap.c", "src/stubs.c", "src/aliases.c",
-            "src/device_api.c", "src/engine.c", "src/cuda_api.c",
+            "src/device_api.c", "src/engine.c", "src/engine_env.c", "src/engine_topo.c",
+            "src/engine_mem.c", "src/engine_collectives.c", "src/engine_p2p.c",
+            "src/engine_receipt.c", "src/cuda_api.c",
         ):
             obj = tmp / f"{Path(src).stem}.o"
             subprocess.run([cc, *cppflags, *cflags, "-c", str(ROOT / src), "-o", str(obj)], check=True)
