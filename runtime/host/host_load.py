@@ -148,6 +148,35 @@ def save(settings, *, root="/") -> None:
 
 
 # -- placement --------------------------------------------------------------------------------
+def parse_cpu_list(text: str) -> list[int]:
+    """``0-3,8,10-11`` as a sorted list."""
+    cpus: set[int] = set()
+    for item in text.strip().split(","):
+        item = item.strip()
+        if not item:
+            continue
+        first, _, last = item.partition("-")
+        cpus.update(range(int(first), int(last or first) + 1))
+    return sorted(cpus)
+
+
+def format_cpu_list(cpus) -> str:
+    """The inverse of :func:`parse_cpu_list`, with ranges."""
+    ordered = sorted(set(cpus))
+    parts: list[str] = []
+    start = previous = None
+    for cpu in ordered:
+        if previous is not None and cpu == previous + 1:
+            previous = cpu
+            continue
+        if start is not None:
+            parts.append(f"{start}" if start == previous else f"{start}-{previous}")
+        start = previous = cpu
+    if start is not None:
+        parts.append(f"{start}" if start == previous else f"{start}-{previous}")
+    return ",".join(parts)
+
+
 def efficiency_cpus(root: Path | None = None, cpuinfo: Path | None = None) -> set | None:
     """The online CPUs outside the fastest class (on GB10 the ten Cortex-A725 cores), or None on a
     host whose cores are all of one class.
@@ -163,12 +192,11 @@ def efficiency_cpus(root: Path | None = None, cpuinfo: Path | None = None) -> se
 
 
 def drop_in_text(cpus) -> str:
-    from spark_transport.sircl.sparkring_sircl import cpus as classifier
     lines = ["# Written by sparkring node host-load (placement efficiency): the CPUs outside the fastest",
              "# class, at idle priority. sudo sparkring node host-load set placement=default removes it.",
              "[Service]"]
     if cpus:
-        lines.append("CPUAffinity=" + classifier.format_cpu_list(cpus))
+        lines.append("CPUAffinity=" + format_cpu_list(cpus))
     lines += ["Nice=19", "CPUSchedulingPolicy=idle", "IOSchedulingClass=idle"]
     return "\n".join(lines) + "\n"
 

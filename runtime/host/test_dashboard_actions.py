@@ -2,7 +2,6 @@
 import http.client
 import json
 import os
-from pathlib import Path
 import threading
 from types import SimpleNamespace
 
@@ -109,7 +108,7 @@ def test_idle_manage_mode_adds_no_threads_helper_calls_or_model_requests(tmp_pat
     assert len(api1.requests) == len(api2.requests)
     assert sorted(r.full_url for r in api1.requests) == sorted(r.full_url for r in api2.requests)
     assert calls == []
-    script = Path(dashboard.PAGE).read_text(encoding="utf-8")
+    script = dashboard.page_bytes()[0].decode("utf-8")
     actions = script.split("let manageTicket", 1)[1].split("// Hovering", 1)[0]
     assert all(word not in actions for word in ("setInterval", "setTimeout", "WebSocket"))
 
