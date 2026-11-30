@@ -10,7 +10,7 @@
     "key": "tp4-dcp1"
   },
   "release": "runtime/releases/sparkring-r33-dcp4/release.json",
-  "guide": "docs/GLM53_TP4_PREFILL_QUICKSTART.md",
+  "guide": "profiles/glm53-flash-spark-tp4-dcp1/README.md",
   "evidence_scope": "Source contract only; packaged alternatives do not inherit another profile\u2019s functional qualification.",
   "overrides": [],
   "launcher": {

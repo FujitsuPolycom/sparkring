@@ -68,7 +68,7 @@ SparkCache source is
 `FujitsuPolycom/sparkcache@3860a2250193a6679ac6bac857af53e0757841f8`
 on branch `codex/glm53-public-image`, source-tree SHA-256
 `6210f439c64e4079ed3304c9cc181174abb3e6045de740ba7b7c2546bcaf6ac2`.
-[`runtime/glm53-flash/pins.json`](../../runtime/glm53-flash/pins.json) is the
+`runtime/glm53-flash/pins.json` is the
 machine-readable source, patch, image, SBOM, and license record.
 
 ## Limitations

@@ -90,7 +90,7 @@ the `libnccl.so.2` and `libnccl.so` aliases resolving to the same bytes. Only
 these NCCL sibling symlinks are supported in the asset export.
 
 Copy the maintained prefill controller files from
-[`integrations/vllm/qwen4_prefill`](../../integrations/vllm/qwen4_prefill/README.md)
+`integrations/vllm/qwen4_prefill`
 and pin every listed file. Preparation runs their packaging entry point for the
 `external-base` image and requires the source bindings it declares to equal the
 composed bytes of `vllm/models/qwen4_exp/nvidia/hyperconnection.py` and

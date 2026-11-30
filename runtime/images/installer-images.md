@@ -35,7 +35,7 @@ parent.
 | `dev-20260925-cuda1342-nccl2323-status031` | the intermediate image | Qwen HC token-row ownership on TP2 as well as TP4 | `installer-tp2-hc`, [derive_tp2_hc.py](derive_tp2_hc.py) |
 | `dev-20260925-qwendecode-cuda1342-nccl2323-status031` | `dev-20260925-cuda1342-nccl2323-status031` | Qwen4Exp decode GEMM plans and MXFP8 hyper-connection projections | `installer-qwen-decode`, [build_qwen_decode.py](../../performance/records/qwen38-flash-next/installer-tuning-20260925/programs/build_qwen_decode.py) |
 | `dev-20260927-h2dstaging-cuda1342-nccl2323-status031` | `dev-20260925-qwendecode-cuda1342-nccl2323-status031` | vLLM host-to-device copies staged through fresh pinned memory | `installer-staging-fix`, [derive_staging_fix.py](derive_staging_fix.py) |
-| `dev-20260927-b12xcache-cuda1342-nccl2323-status032` | `dev-20260927-h2dstaging-cuda1342-nccl2323-status031` | [B12X reconciled selection-cache correction](../../integrations/b12x/selection_cache/README.md) and runtime-status 0.3.2 | `installer-derived-layer`, [derived_layer.py](derived_layer.py) with descriptor [installer-b12xcache-status032](compositions/installer-b12xcache-status032/descriptor.json) |
+| `dev-20260927-b12xcache-cuda1342-nccl2323-status032` | `dev-20260927-h2dstaging-cuda1342-nccl2323-status031` | B12X reconciled selection-cache correction and runtime-status 0.3.2 | `installer-derived-layer`, [derived_layer.py](derived_layer.py) with descriptor `installer-b12xcache-status032` |
 | `dev-20260927-mimovision-cuda1342-nccl2323-status032` | `dev-20260927-b12xcache-cuda1342-nccl2323-status032` | MiMo vision encoder attention sinks in the softmax denominator | `installer-mimo-vision`, [derive_mimo_vision.py](derive_mimo_vision.py) |
 | `dev-20260928-peerwait-cuda1342-nccl2323-status032` | `dev-20260927-mimovision-cuda1342-nccl2323-status032` | Supervised RoCEnante peer waits: a late peer is waited for up to `B12X_ROCE_PEER_TIMEOUT_S`, and each stall is logged | `installer-transport-peer-wait`, [derive_transport_peer_wait.py](derive_transport_peer_wait.py) |
 | `dev-20260928-toolchoice-cuda1342-nccl2323-status032` | `dev-20260928-peerwait-cuda1342-nccl2323-status032` | Named and required Chat Completions `tool_choice` requests without a complete call fail with HTTP 400 when the token limit ended generation and HTTP 500 otherwise ([tool-result contract](../../integrations/vllm/tool_choice_contract/README.md#installer-images)) | `installer-tool-choice-contract`, [derive_tool_choice_contract.py](derive_tool_choice_contract.py) |
@@ -149,7 +149,7 @@ Python file under the descriptor rules: `pins` names the added path with
 inherited SHA-256 `None`, and the parent receipt must not record it.
 [derive_tool_choice_contract.py](derive_tool_choice_contract.py) adds the
 tool-result policy as a vLLM module and pins the `serving.py` that installs it.
-[derive_glm53_plugins.py](derive_glm53_plugins.py) adds the GLM-5.3 vLLM
+`derive_glm53_plugins.py` adds the GLM-5.3 vLLM
 general plugins `glm_dsa_indexer_split` and `glm53full_speedups` 1.1.0 and
 `glm_dcp_decode_comm` 2.0.4 with their dist-info directories and names all
 three in `Layer.plugins`.

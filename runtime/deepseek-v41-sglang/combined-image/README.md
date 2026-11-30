@@ -108,7 +108,7 @@ parent lease does not match the changed scheduler and allocator sources.
 Persistent cache namespaces include the source-trial prefix, image ID, TP/DCP
 profile and model revision, keeping them distinct from parent-profile entries.
 
-The focused [allocator checks](../../images/compositions/lil-r37-qwen-prefill/checks/mamba_checkpoint_reservation.py)
+The focused historical allocator checks (`mamba_checkpoint_reservation.py`)
 passed 35 CPU cases on the exact child source. Three GLM cases also passed on
 the parent: planned four-checkpoint continuation, short packed fallback and
 sparse fallback beyond checkpoint capacity. With four checkpoint slots and

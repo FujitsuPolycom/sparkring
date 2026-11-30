@@ -95,7 +95,7 @@
       "parent": "dev-20261008-kraken-csf-sircl-libsircl-cu1342-nccl2323-status034",
       "transports": ["sircl", "prepared", "libsircl"],
       "description": "The SIRCL 0.3.0 and libsircl image (816c6d6a) with the GLM-5.3 plugin layer of runtime/images/derive_glm53_plugins.py, which adds the vLLM general plugins glm_dsa_indexer_split and glm53full_speedups 1.1.0; image af06e272, whose full ID and lock are not in the repository. A lock that the layer's record writes from the parent's v3 lock lists both plugins in vllm_plugins",
-      "evidence": ["runtime/images/derive_glm53_plugins.py", "profiles/glm53-nvfp4-tp8/README.md"]
+      "evidence": ["profiles/glm53-nvfp4-tp8/README.md"]
     },
     "dev-20261009-kraken-csf-sircl-libsircl-plugins-dcp": {
       "label": "SIRCL 0.3.1, libsircl and GLM-5.3 plugin image (27e9f75c)",
@@ -220,7 +220,7 @@
       "measurements": [
         {"image": "dev-20260927-b12xcache-cuda1342-nccl2323-status032", "tp": 4, "dcp": 1, "streams": null, "context": null, "result": "restart healthy after 200-225 s with it, 652-741 s without", "evidence": "docs/operations/images.md"}
       ],
-      "evidence": ["docs/operations/images.md", "integrations/b12x/selection_cache/README.md", "performance/records/images/dev-20260927-h2dstaging-deepseek-v41-tp4-20260927.md"],
+      "evidence": ["docs/operations/images.md", "performance/records/images/dev-20260927-h2dstaging-deepseek-v41-tp4-20260927.md"],
       "profiles": []
     },
     {
@@ -754,7 +754,7 @@
         {"image": "dev-20261004-kraken-cuda1342-nccl2323-status034 with the CSF source overlay", "tp": 4, "dcp": 1, "streams": null, "context": "16K, 64K", "checkpoint": "local-inference-lab/GLM-5.3-Flash-NVFP4-MXFP8-CSF-QAD@dec48abd", "result": "a CSF configuration with B12X_W4A16_A4_PREFILL_MIN_TOKENS=1536, W4A16 decode and mHC prefill sharding on SIRCL: prefill 3,603 / 3,441 tok/s at 16K / 64K, within 1-3 % of NVFP4-Spark's 3,641 / 3,542 on the same collective settings; not measured without it", "evidence": "private record 2026-10-07..08: SIRCL ring results, section 13"},
         {"image": "dev-20261009-kraken-csf-sircl032-libsircl-plugins", "tp": 4, "dcp": 1, "streams": null, "context": "32K", "checkpoint": "local-inference-lab/GLM-5.3-Flash-NVFP4-MXFP8-CSF-QAD@dec48abd", "result": "the installed csf checkpoint, which forces W4A16 without this setting, on a ring of four with GPU clocks locked: time to first token of a 32K prompt 10.48-10.66 s in two starts against 9.72 s for NVFP4-Spark with 4-bit activations on the same ring and image, prefill 7-9 % lower; this record does not measure the setting", "evidence": "performance/records/images/dev-20261009-kraken-csf-sircl032-libsircl-plugins-vs-2026.10.1-tp4-20261010.md"},
         {"image": "dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036", "tp": 4, "dcp": 1, "streams": "1-8", "context": "0K, 32K", "checkpoint": "local-inference-lab/GLM-5.3-Flash-NVFP4-MXFP8-CSF-QAD@dec48abd", "result": "sparkring install of glm53-flash-nvfp4-spark-tp4 with --checkpoint csf on a path of four Sparks of a ring of eight, GPU clocks locked at 2,418 MHz, one start per arm: with the setting, 8K / 32K prefill 3,408 / 3,336 tok/s and 32K decode 61.7 / 125.0 / 213.6 tok/s at 1 / 4 / 8 streams; confounded arms without it that also change another setting (one with the NVFP4 draft head, one with FP32 top-k weights), so they do not measure this setting alone: 2,979-3,041 / 2,945-3,012 tok/s and 62.5-64.5 / 123.1-126.3 / 204.5-205.5 tok/s", "evidence": "private record 2026-10-11: GLM-5.3-Flash CSF fastest serving configuration"},
-        {"image": "dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036", "tp": 4, "dcp": 1, "streams": "1-8", "context": "8K, 16K, 32K", "checkpoint": "local-inference-lab/GLM-5.3-Flash-NVFP4-MXFP8-CSF-QAD@dec48abd", "result": "the matched comparison: sparkring install of glm53-flash-nvfp4-spark-tp4 with --checkpoint csf on Sparks 0-3, a path of four in a ring of eight, GPU clocks locked at 2,418 MHz, one start with the setting and one without it, the serving A/B runner on llm-inference-bench 0.4.29 at temperature 0 (at most 1,024 output tokens, 30 s cells): 32K prefill 3,334 against 3,004 tok/s (+11 %), first token 10-11 % sooner at 8K, 16K and 32K; 32K decode 61.7 / 125.0 / 213.6 against 62.7 / 122.6 / 206.5 tok/s at 1 / 4 / 8 streams, within the start-to-start spread; prompt log-probability rank-1 agreement 0.983 with the start without it, against 0.992 between two starts without it", "evidence": "runtime/releases/2026.10.3/README.md"}
+        {"image": "dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036", "tp": 4, "dcp": 1, "streams": "1-8", "context": "8K, 16K, 32K", "checkpoint": "local-inference-lab/GLM-5.3-Flash-NVFP4-MXFP8-CSF-QAD@dec48abd", "result": "the matched comparison: sparkring install of glm53-flash-nvfp4-spark-tp4 with --checkpoint csf on Sparks 0-3, a path of four in a ring of eight, GPU clocks locked at 2,418 MHz, one start with the setting and one without it, the serving A/B runner on llm-inference-bench 0.4.29 at temperature 0 (at most 1,024 output tokens, 30 s cells): 32K prefill 3,334 against 3,004 tok/s (+11 %), first token 10-11 % sooner at 8K, 16K and 32K; 32K decode 61.7 / 125.0 / 213.6 against 62.7 / 122.6 / 206.5 tok/s at 1 / 4 / 8 streams, within the start-to-start spread; prompt log-probability rank-1 agreement 0.983 with the start without it, against 0.992 between two starts without it", "evidence": "runtime/releases/dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036/README.md"}
       ],
       "evidence": ["runtime/images/compositions/external-kraken-20261004/README.md", "profiles/glm53-flash-csf-tp8/README.md", "profiles/glm53-flash-nvfp4-spark-tp4/config.json", "profiles/glm53-flash-nvfp4-spark-tp2/config.json", "source: b12x@cc36aa6f b12x/moe/_shared/kernels/w4a16/prefill_a4.py (a4_prefill_min_tokens, used only when the caller leaves a4_prefill unset)", "source: vllm@bc9ea774 vllm/model_executor/layers/fused_moe/b12x.py (_w4a16_a4_prefill_enabled and the row-type dispatch that binds a4_prefill per row range, lines 234-242 and 1071-1107 in image d52737a109e0)", "performance/records/images/dev-20261009-kraken-csf-sircl032-libsircl-plugins-vs-2026.10.1-tp4-20261010.md", "private record 2026-10-02..03: owner's llm-inference-bench result files", "private record 2026-10-07..08: SIRCL ring results", "private record 2026-10-11: serving-speed audit of release 2026.10.2 against Local Inference Lab's catalog", "private record 2026-10-11: GLM-5.3-Flash CSF fastest serving configuration"],
       "profiles": ["glm53-flash-nvfp4-spark-tp2-dcp2", "glm53-flash-nvfp4-spark-tp2:csf", "glm53-flash-nvfp4-spark-tp4:csf", "glm53-nvfp4-csf-tp6", "glm53-nvfp4-csf-tp8", "glm53-nvfp4-tp8", "glm53-nvfp4-tp8-dcp1"]
@@ -1158,7 +1158,7 @@
         {"image": "dev-20261004-kraken-cuda1342-nccl2323-status034 with workspace plugins", "tp": 8, "dcp": 4, "streams": "1-8", "context": "16K, 64K", "checkpoint": "local-inference-lab/GLM-5.3-NVFP4@b472e4ee", "result": "+1.5 % at 1 stream, +2.5 % at 2, neutral at 4-8 at 16K; +4.9 % at 64K", "evidence": "private record 2026-10-05..08: GLM-5.3 TP8 overnight test series, test T35"},
         {"image": "dev-20261009-kraken-csf-sircl-libsircl-plugins-dcp", "tp": 8, "dcp": 4, "streams": "1-8", "context": "0K, 16K, 32K", "checkpoint": "local-inference-lab/GLM-5.3-NVFP4@b472e4ee", "result": "glm_dcp_decode_comm 2.0.0, five switches on against off, arm S+, GPU clocks locked, one measured start each: engine steps/s -6.2 % to +3.6 % (16K: 19.72 / 27.87 / 42.05 / 58.55 against 20.04 / 28.13 / 40.59 / 58.39 at 1 / 2 / 4 / 8 streams); 16K and 32K time to first token higher with them on; an audit start reported 0 differing words in its five checks on all eight ranks", "evidence": "performance/records/images/dev-20261009-kraken-csf-sircl-libsircl-plugins-dcp-decode-ab-20261009.md"}
       ],
-      "evidence": ["integrations/vllm/glm_dcp_decode_comm/README.md", "performance/records/images/dev-20261009-kraken-csf-sircl-libsircl-plugins-dcp-decode-ab-20261009.md", "spark_transport/sircl/sparkring_sircl/vllm/shims.json", "private record 2026-10-05..08: GLM-5.3 TP8 overnight test series"],
+      "evidence": ["performance/records/images/dev-20261009-kraken-csf-sircl-libsircl-plugins-dcp-decode-ab-20261009.md", "spark_transport/sircl/sparkring_sircl/vllm/shims.json", "private record 2026-10-05..08: GLM-5.3 TP8 overnight test series"],
       "profiles": []
     },
     {
@@ -1658,9 +1658,9 @@
       "status": "implemented",
       "gain": {"percent": 12, "summary": "TP4 cold prefill 16K 4.812 -> 4.282 s (+12.4 %), 32K +11.7 %; decode unchanged"},
       "measurements": [
-        {"image": "SparkRing R37 ARM64 runtime", "tp": 4, "dcp": 1, "streams": "1", "context": "16K, 32K", "checkpoint": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4@629bc321", "result": "cold prefill 4.812 -> 4.282 s at 16K, 10.000 -> 8.953 s at 32K; warm decode about unchanged", "evidence": "integrations/vllm/qwen38_prefill/README.md"}
+        {"image": "SparkRing R37 ARM64 runtime", "tp": 4, "dcp": 1, "streams": "1", "context": "16K, 32K", "checkpoint": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4@629bc321", "result": "cold prefill 4.812 -> 4.282 s at 16K, 10.000 -> 8.953 s at 32K; warm decode about unchanged", "evidence": "runtime/images/feature_bootstrap.py"}
       ],
-      "evidence": ["integrations/vllm/qwen4_prefill/README.md", "integrations/vllm/qwen38_prefill/README.md", "runtime/images/feature_bootstrap.py", "private record 2026-10-08: TP8 guard reading of image 54af97d9"],
+      "evidence": ["runtime/images/feature_bootstrap.py", "private record 2026-10-08: TP8 guard reading of image 54af97d9"],
       "profiles": ["qwen38-flash-next-csf-sparkcache-tp2", "qwen38-flash-next-qad-tp4", "qwen38-flash-next-qad-tp4-sparkcache", "qwen38-flash-next-qad-tp8", "qwen38-flash-next-step5500-sparkcache-tp4", "qwen38-flash-next-tp2", "swift15-qwen38-flash-next-tp2", "swift15-qwen38-flash-next-tp4"]
     },
     {
@@ -1684,7 +1684,7 @@
       "status": "implemented",
       "gain": {"percent": null, "summary": "not recorded in the repository"},
       "measurements": [],
-      "evidence": ["integrations/vllm/qwen38_collectives/README.md", "runtime/images/feature_bootstrap.py"],
+      "evidence": ["runtime/images/feature_bootstrap.py"],
       "profiles": ["qwen38-flash-next-qad-tp4", "qwen38-flash-next-qad-tp4-sparkcache", "qwen38-flash-next-tp2", "swift15-qwen38-flash-next-tp2", "swift15-qwen38-flash-next-tp4"]
     },
     {

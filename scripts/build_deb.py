@@ -2,7 +2,7 @@
 """Build a reproducible Linux ARM64 control-plane package from a clean commit.
 
 By default the package stages an explicit runtime manifest (runtime code,
-transport, integrations, packaging, profiles, recipes, scripts, active release
+transport, integrations, packaging, profiles, scripts, active release
 selection JSONs, and root license/entry-point files) and omits benchmark dumps
 (``performance/``), historical ``runtime/releases/*`` payloads, raw
 ``.tar.gz``/``.gz`` archives, and the full Git history bundle
@@ -66,7 +66,7 @@ AARCH64 = 183
 # Explicit runtime manifest for the default slim .deb payload.
 RUNTIME_TOP_DIRS = frozenset({
     "runtime", "spark_transport", "sparkring_fabric", "integrations", "packaging",
-    "profiles", "recipes", "scripts", "third_party",
+    "profiles", "scripts", "third_party",
 })
 RUNTIME_ROOT_FILES = frozenset({
     "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md",

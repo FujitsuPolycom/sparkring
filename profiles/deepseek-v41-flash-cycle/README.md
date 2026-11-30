@@ -12,9 +12,9 @@ left on each rank's NVMe.
 
 The recorded hardware runs used one four-Spark cycle. This
 profile uses a locally built vLLM image with pinned sources and runtime patches
-([`runtime/deepseek-v41-gb10`](../../runtime/deepseek-v41-gb10/README.md)); no public
+(`runtime/deepseek-v41-gb10`); no public
 image digest exists to replay. The machine-readable contract is
-[`recipes/deepseek-v41-flash-cycle.json`](../../recipes/deepseek-v41-flash-cycle.json); the
+[`recipe.json`](recipe.json); the
 evidence is in the [profile record](../../docs/profiles/DEEPSEEK_V41_FLASH.md) and the
 [benchmark record](../../performance/records/deepseek-v41-flash/cycle-tp4-dspark5-graphs-20260910.md).
 
@@ -68,10 +68,10 @@ copies at ~600 MB/s, so copy to one rank and replicate over the fabric.
 ### Image
 
 Build the image on an idle Spark with
-[`runtime/deepseek-v41-gb10/build-image.sh`](../../runtime/deepseek-v41-gb10/build-image.sh),
+`runtime/deepseek-v41-gb10/build-image.sh`,
 then `docker save | ssh <rank> docker load` to the other three and confirm identical image
 IDs. Record the ID in `IMAGE_ID` in every env file; the launcher refuses a mismatch. Read the
-[builder README](../../runtime/deepseek-v41-gb10/README.md) first: the stable-extension compile
+historical builder README first: the stable-extension compile
 needs an idle node (one CUTLASS translation unit takes a compiler process past 7 GiB), while
 the FlashInfer layers can be built inside a 7 GiB cgroup on a node that is still serving.
 

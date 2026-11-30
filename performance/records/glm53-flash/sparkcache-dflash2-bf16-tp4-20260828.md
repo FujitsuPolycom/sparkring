@@ -108,7 +108,7 @@ is omitted.
 
 ## Provenance
 
-[`runtime/glm53-flash/pins.json`](../../../runtime/glm53-flash/pins.json)
+`runtime/glm53-flash/pins.json`
 records source commits, trees, patches, model hashes, licenses, image digests,
 SBOM hashes, and build-receipt identities. The request receipts are in
 ``performance/receipts/glm53-flash/sparkcache-dflash2-bf16-tp4-20260828/`` (archived in `sparkring-pre-diet-20261129.bundle`).

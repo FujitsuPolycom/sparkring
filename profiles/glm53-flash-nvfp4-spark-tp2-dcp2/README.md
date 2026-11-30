@@ -105,4 +105,4 @@ differences, not a `sparkring install` of this profile.
 **Measured (component only):** the image's B12X kernels on an RTX 5090
 produce bit-identical KDA outputs and retained states for coalesced/split
 prefill, and bit-identical mHC outputs for full/owned rows with the serving
-plan geometry. See the [test scope](../../integrations/vllm/dcp2_prefill/README.md).
+plan geometry. See the historical `dcp2_prefill` test scope.

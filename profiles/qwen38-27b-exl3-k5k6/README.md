@@ -18,9 +18,9 @@ The results use the runtime identified in the benchmark record. Building from
 this quickstart creates a new image with the same serving settings.
 
 The machine-readable settings are in
-[`recipes/qwen38-27b-exl3-k5k6.json`](../../recipes/qwen38-27b-exl3-k5k6.json).
+[`recipe.json`](recipe.json).
 The image builder contract is in
-[`runtime/qwen38/README.md`](../../runtime/qwen38/README.md).
+`runtime/qwen38/README.md`.
 
 | Setting | Four-Spark setup |
 |---|---|

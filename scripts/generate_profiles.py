@@ -294,7 +294,7 @@ def profile_table(root=ROOT, *, compact=False):
         lines.append('')
     if compact:
         return '\n'.join(lines + [END])
-    lines += ['Additional pinned historical variants, including original NVFP4 TP2, are in the [retained deployment index](docs/history/deployment-variants.md).', '', 'Qualification applies only to the exact image, checkpoint, topology and workload in the selected guide.',
+    lines += ['Qualification applies only to the exact image, checkpoint, topology and workload in the selected guide.',
               'Switched deployments have no switched-hardware qualification. Qwen Flash Next TP2 has a bounded-validation SparkCache option;',
               'six-node work remains research-only and is outside this deployment catalog.', '', END]
     text = '\n'.join(lines)
@@ -349,7 +349,7 @@ def profile_catalog_table(rows, names, root, quant_labels=None):
               'Retained for compatibility and historical evidence; use an active deployment above for setup.', '']
     for p, r in sorted(retired, key=lambda item: item[0]['id']):
         lines.append(f"- [{p['id']}]({quickstart_path(p)}) — {names[r['model']['repository']]}; {STATUS_LABELS[p['status']]}")
-    lines += ['', '[Additional historical variants](docs/history/deployment-variants.md)', '', '</details>', '',
+    lines += ['', '</details>', '',
               'The Qwen3.8-Flash-Next SparkCache variants of two and four Sparks are qualified only for bounded correctness, restart and cache-restore checks on release shared-2026.09.3.',
               'Profiles of six and eight Sparks are research-only and appear only under Configuration variants.', '', END]
     text = '\n'.join(lines)

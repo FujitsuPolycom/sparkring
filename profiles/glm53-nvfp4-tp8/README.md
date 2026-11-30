@@ -42,7 +42,7 @@ whose image carries the SIRCL layer and lists the vLLM plugins
 `vllm_plugins`. The default image's lock, release 2026.10.5's, is one; the package also carries two such
 locks, of the SIRCL 0.3.1, libsircl
 and GLM-5.3 plugin image `27e9f75c0d09` ([image record](../../performance/records/images/dev-20261009-kraken-csf-sircl-libsircl-plugins-dcp-image-20261009.md)), for
-Sparks that hold that image. [derive_glm53_plugins.py](../../runtime/images/derive_glm53_plugins.py)
+Sparks that hold that image. `derive_glm53_plugins.py`
 adds the three plugins to a SIRCL and libsircl image and writes such a
 lock from that image's v3 lock
 ([derived layers](../../runtime/images/installer-images.md#derived-layers)).
@@ -73,7 +73,7 @@ default tuning table's `cycle-8` row; a tuning table that `sudo sparkring
 fabric tune` measured on the ring replaces them with the link settings it
 records.
 
-`glm_dcp_decode_comm` ([its guide](../../integrations/vllm/glm_dcp_decode_comm/README.md))
+`glm_dcp_decode_comm` (retired standalone plugin source)
 changes how the DSA attention runs its decode-context-parallel collectives on
 the SIRCL DCP sessions, with exact results. The profile sets its five item
 flags (`GLM_DCP_DECODE_QUERY_PACK`, `GLM_DCP_DECODE_OVERLAP`,
@@ -92,7 +92,7 @@ FlashInfer's CUTLASS MXFP8 kernel, and 1-stream decode falls from about 44 to
 
 Conditions: image `af06e272` (the SIRCL 0.3.0 and libsircl image
 `816c6d6a7e96` with the first two plugins of the plugin layer of
-[derive_glm53_plugins.py](../../runtime/images/derive_glm53_plugins.py);
+`derive_glm53_plugins.py`;
 `glm_dcp_decode_comm` was not loaded),
 checkpoint revision `b472e4ee`, this profile's settings with 8 sequences, one
 eight-Spark ring, SM clocks locked at 2,418 MHz, started outside

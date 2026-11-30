@@ -6,7 +6,7 @@ cache engine. Only the current pinned release snapshot (`4a17f1f5198e`),
 the `gab86b70` lease contract, and the R37 Qwen patch (`qwen38-r37.patch`) are
 retained in this directory; superseded commit snapshots (`8abbe9da67b8`,
 `3daf882e358b`) have been retired. The profile catalog selects the authoritative
-composition recipes under `profiles/`; [legacy recipe paths](../../recipes/sparkcache/README.md)
+composition recipes under `profiles/`; canonical recipes under `profiles/`
 remain generated exports.
 
 The shared resolver in `runtime/common/profiles.py` exposes the selected recipe's

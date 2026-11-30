@@ -208,7 +208,7 @@ python3 scripts/sparkring.py compose stop --deployment .sparkring/deployments/qw
 ## Local source-image trials
 
 For developers testing a locally built image from the
-[Qwen prefill source-image composition](../../runtime/images/compositions/lil-r37-qwen-prefill/README.md),
+Qwen prefill source-image composition (`lil-r37-qwen-prefill`),
 which describes the build and the fields a registered release must pin. Only
 the two SparkCache Qwen profiles accept these options; the installer image lock
 selects the image for the others.

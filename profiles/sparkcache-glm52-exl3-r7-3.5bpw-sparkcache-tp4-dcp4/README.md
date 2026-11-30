@@ -17,7 +17,7 @@ Inspect the resolved configuration without contacting a host:
 python scripts/profiles.py resolve sparkcache-glm52-exl3-r7-3.5bpw-sparkcache-tp4-dcp4
 ```
 
-The [SparkCache composition notes](../../recipes/sparkcache/README.md) record
+The [SparkCache composition notes](../../integrations/sparkcache/README.md) record
 its artifacts and qualification limits. Keep private site inputs outside Git,
 and reproduce it only with its named image, model revisions and topology.
 

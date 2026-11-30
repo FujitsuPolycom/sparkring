@@ -84,8 +84,8 @@ developer override.
 
 `SPARKCACHE_ENABLED=1` enables persistent SparkCache plus vLLM prefix caching.
 `SPARKCACHE_ENABLED=0` omits the persistent connector and retains vLLM prefix
-caching. Both modes use the same image and
-[retained configuration reference](../../docs/GLM53_JJ_R8_GB10_SPARKCACHE_TP4_QUICKSTART.md).
+caching. Both modes use the same image and the retained GLM-5.3 SparkCache TP4
+configuration reference (archived in `archive/pre-flare-v1`).
 
 `glm53-flash-tp4-site.example.yaml` is the companion topology and preflight
 input. Its image identity and DCP4 memory settings match the operator image.
@@ -185,7 +185,7 @@ The configured request limit is 1,048,576 tokens, with eight sequences and an
 The recorded capacity and serving measurements used request limits through
 430,080 tokens; they do not qualify a completed 1M-token request. Follow the
 [DeepSeek-V4.1 quickstart](../../profiles/deepseek-v41-flash-cycle/README.md)
-and [runtime build instructions](../../runtime/deepseek-v41-gb10/README.md).
+and the archived `runtime/deepseek-v41-gb10/` runtime build notes.
 
 ## Qwen3.8-27B EXL3 K5/K6
 
@@ -193,8 +193,8 @@ and [runtime build instructions](../../runtime/deepseek-v41-gb10/README.md).
 two-Spark Qwen research profile. It names one direct-link interface, one RoCE
 device and one site-specific RoCEv2 GID. The pair leaves NCCL algorithm and
 channel selection at library defaults and sets the long-context override used
-by the 1M static-YaRN launch. Follow
-[`docs/QWEN38_27B_EXL3_K5K6_PAIR_QUICKSTART.md`](../../docs/QWEN38_27B_EXL3_K5K6_PAIR_QUICKSTART.md).
+by the 1M static-YaRN launch. Follow the archived
+`docs/QWEN38_27B_EXL3_K5K6_PAIR_QUICKSTART.md` (`archive/pre-flare-v1`).
 
 The pair env also records host model/cache/log paths, API and master ports,
 speculative depth, context, sequence count, and scheduler budget.
@@ -218,8 +218,8 @@ TCP ports; the RoCE devices carry collectives. The template assumes the
 Qwen image built by `runtime/qwen38/build-image.sh` supplies the immutable
 runtime under `/ws`. Host paths in the env select separately mounted model,
 cache, and log directories; they do not attest model bytes or provide live
-evidence. Follow
-[`docs/QWEN38_27B_EXL3_K5K6_QUICKSTART.md`](../../docs/QWEN38_27B_EXL3_K5K6_QUICKSTART.md).
+evidence. Follow the archived `docs/QWEN38_27B_EXL3_K5K6_QUICKSTART.md`
+(`archive/pre-flare-v1`).
 
 The cycle env uses the same host/cache/serving contract as the pair, with
 four-rank defaults from `recipes/qwen38-27b-exl3-k5k6.json`.

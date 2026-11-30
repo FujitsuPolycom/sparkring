@@ -1,2 +1,0 @@
-[vllm.general_plugins]
-glm_dsa_indexer_split = glm_dsa_indexer_split:register

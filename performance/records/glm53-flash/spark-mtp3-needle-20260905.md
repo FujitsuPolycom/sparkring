@@ -43,6 +43,6 @@ and completed within the output budget.
 ## Limitations
 
 These four cases cover the listed contexts, depths, and tasks. The
-[validation runbook](../../../docs/PROFILE_VALIDATION.md) defines the broader
+[validation runbook](../../../docs/operations/profile-validation.md) defines the broader
 depth/context matrix for a complete profile report. Durations here include
 prefill and answer generation.

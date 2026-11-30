@@ -162,7 +162,7 @@ curl --fail http://127.0.0.1:8015/v1/chat/completions \
 
 ### Local source-image testing
 
-For developer tests of the [R37 source image](../../runtime/images/compositions/lil-r37-qwen-prefill/README.md),
+For developer tests of the R37 source image (`lil-r37-qwen-prefill`),
 render the SparkCache profile with
 `--local-source-extension lil-r37-qwen-prefill --local-image-id IMAGE_ID`.
 The installer profile rejects these options.

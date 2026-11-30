@@ -104,4 +104,4 @@ captures, unreferenced PNGs, and raw receipt batches) were retired during the
 post-Flare repository diet and remain archived in full in the pre-diet Git
 bundle (`sparkring-pre-diet-20261129.bundle`).
 
-[Profile validation: performance, accuracy, and restart checks](../docs/PROFILE_VALIDATION.md).
+[Profile validation: performance, accuracy, and restart checks](../docs/operations/profile-validation.md).

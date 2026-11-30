@@ -65,7 +65,7 @@ empty. No long soak was run.
 
 ## Adoption boundary
 
-The [source composition](../../../runtime/images/compositions/lil-r37-glm-spark/README.md)
+The source composition (`lil-r37-glm-spark`)
 contains the source pins, reviewed patches and build procedure. Original requests,
 benchmark outputs and rollback inputs remain in the local evaluation workspace.
 Promote only after reviewing the desired model/topology scope

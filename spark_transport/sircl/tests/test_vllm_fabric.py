@@ -16,7 +16,7 @@ import pytest
 from sparkring_sircl.vllm import fabric, guard
 from sparkring_sircl.vllm.fabric import FabricError, Layout, NcclPolicy, describe_group
 
-VECTORS = Path(__file__).resolve().parent / "data" / "routes.json"
+VECTORS = Path(__file__).resolve().parents[2] / "libsircl" / "tests" / "data" / "routes.json"
 
 
 def _vector_layout(key: str) -> tuple[Layout, list[int] | None]:

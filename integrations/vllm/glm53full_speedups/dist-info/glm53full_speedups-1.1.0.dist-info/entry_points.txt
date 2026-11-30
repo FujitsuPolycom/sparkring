@@ -1,2 +1,0 @@
-[vllm.general_plugins]
-glm53full_speedups = glm53full_speedups:register

@@ -366,8 +366,6 @@ Retained for compatibility and historical evidence; use an active deployment abo
 - [sparkcache-glm52-exl3-r7-3.5bpw-sparkcache-tp4-dcp4](../profiles/sparkcache-glm52-exl3-r7-3.5bpw-sparkcache-tp4-dcp4/README.md) — GLM-5.2; Development
 - [sparkcache-glm53-flash-nvfp4-dflash2-bf16-sparkcache-tp4](../profiles/sparkcache-glm53-flash-nvfp4-dflash2-bf16-sparkcache-tp4/README.md) — GLM-5.3-Flash; Validated
 
-[Additional historical variants](../docs/history/deployment-variants.md)
-
 </details>
 
 The Qwen3.8-Flash-Next SparkCache variants of two and four Sparks are qualified only for bounded correctness, restart and cache-restore checks on release shared-2026.09.3.

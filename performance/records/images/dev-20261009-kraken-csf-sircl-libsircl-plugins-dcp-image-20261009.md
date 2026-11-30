@@ -22,7 +22,7 @@ for byte, so the records and profile guides that ran this image can name the exa
   ([spark_transport/libsircl](../../../spark_transport/libsircl/README.md)), with the fail-stop mode and NCCL
   API level 22705.
 - **vLLM plugins:** `glm_dsa_indexer_split` 1.1.0, `glm53full_speedups` 1.1.0 and `glm_dcp_decode_comm` 2.0.0
-  ([derive_glm53_plugins.py](../../../runtime/images/derive_glm53_plugins.py)).
+  (`derive_glm53_plugins.py`).
 - **Size:** 31,883,175,482 bytes unpacked; 15,308,271,088 bytes to download.
 
 ## Locks

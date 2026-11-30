@@ -68,8 +68,8 @@ library pieces 2 2 "$G/w2.json" SIRCL_LARGE_SCHEDULE=pieces
 library relayed-pair 2 2 "$G/w2.json" LIBSIRCL_FORWARD_WINDOWS=0=65536/65536,1=65536/65536
 # A relayed pair given a ring plan: the pair plan's ring ops and pair exchanges through the ring window.
 library windowed-pair 2 2 "$G/w2.json" LIBSIRCL_FORWARD_WINDOWS=0=65536/65536,1=65536/65536 LIBSIRCL_RING_WINDOW=393216
-[ -f "$G/w2-chain.json" ] && library chain 2 1 "$G/w2-chain.json" $CHAIN
-[ -f "$G/w2-ring.json" ] && library ring 2 1 "$G/w2-ring.json" $RING
+library chain 2 1 "$G/w2.json" $CHAIN
+library ring 2 1 "$G/w2.json" $RING
 # Link ops of one kernel type alternating grids: every link op takes 1, 2, then 4 blocks per role.
 library pair-cycle 2 2 "$G/w2.json" LIBSIRCL_LINK_BLOCKS_CYCLE=1,2,4
 library pieces 3 1 "$G/w3.json"

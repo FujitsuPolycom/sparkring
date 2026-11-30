@@ -18,7 +18,7 @@ resulting Git tree, installed package inventory, retained native library,
 startup helper, and runtime profile. Full hashes in that file are authoritative.
 
 The default lock and frozen `startup/` files reproduce the inputs in
-[publication.json](publication.json), including six nonstreaming single-request
+`publication.json`, including six nonstreaming single-request
 (C1) sampler cases. Default builds and published-image verification use this
 frozen composition. The [canonical helper](../../glm53-flash-jj-r8-gb10/serve_with_warmup.py)
 also implements streaming validation and two concurrent filtered requests (C2); selecting that
@@ -130,7 +130,7 @@ They do not enable SparkCache serving.
 
 ## Download the published image
 
-The [publication record](publication.json) binds the generic `sparkring`
+The publication record (`publication.json`) binds the generic `sparkring`
 repository, immutable image digest, source lock and five CPU profile checks.
 Status: **research-only**; these checks do not establish GPU serving results.
 
@@ -220,7 +220,7 @@ profile. Keep the canonical public image receipt unchanged. Follow
 `runtime/glm53-spark-mtp3-mesh/MANAGED_MESH.md` for host lifecycle and startup
 ownership; replacing a running model remains a separate deployment action.
 
-Use the [GLM-5.3 Flash TP4 Ring quickstart](../../../docs/GLM53_TP4_PREFILL_QUICKSTART.md)
+Use the [GLM-5.3 Flash TP4 Ring quickstart](../../../profiles/glm53-flash-spark-tp4-dcp1-sparkcache/README.md)
 for DCP1 or DCP4. To enable the bounded cache configuration, verify and select
 `tp4-dcp1-mtp3-sparkcache` in both the receipt and private mesh site.
 The [NVFP4-Spark TP2 guide](../../profiles/glm53-flash-spark-tp2/README.md)

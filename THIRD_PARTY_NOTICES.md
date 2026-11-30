@@ -556,8 +556,8 @@ trademarks of NVIDIA Corporation in the United States and other countries.
 
 `integrations/sparkcache/4a17f1f5198e/` contains unmodified sources from
 FujitsuPolycom/SparkCache commit `4a17f1f5198eb2402bcd6669425c62857937d39f`,
-licensed under Apache-2.0. Its [LICENSE](integrations/sparkcache/4a17f1f5198e/LICENSE)
-and [file inventory](integrations/sparkcache/4a17f1f5198e/deployment-files.json)
+licensed under Apache-2.0. Its upstream Apache-2.0 LICENSE
+and deployment file inventory
 travel with the deployment gates and recorded 17-group topology fixture. The
 [image inventory](runtime/images/compositions/installer-sparkcache-4a17f1f5198e/sources.json)
 identifies the GLM, Qwen and DeepSeek runtime files and the separately pinned

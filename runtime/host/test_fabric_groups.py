@@ -93,11 +93,15 @@ def image_lock_file(tmp_path, *, pins=("lil-image-aba309e4610c", "sparkring-krak
                     plugins=True):
     """A v3 lock listing every installer profile, the eight-Spark ones included; its image's vLLM matches the
     pinned builds ``pins``, by default the image's and the build that reads the CSF checkpoint, and, with
-    ``plugins``, the image carries the GLM-5.3 plugin layer (runtime/images/derive_glm53_plugins.py)."""
-    from runtime.images import derive_glm53_plugins
+    ``plugins``, the image carries the GLM-5.3 vLLM general plugin set."""
+    glm53_plugins = {
+        "glm53full_speedups": "1.1.0",
+        "glm_dcp_decode_comm": "2.0.4",
+        "glm_dsa_indexer_split": "1.1.0",
+    }
     profiles = sorted({*installer_image.default_lock()["profiles"], *installer_image.SIRCL_ONLY})
     path = tmp_path / ("sircl-image-" + "-".join(pins) + ("-plugins" if plugins else "") + ".json")
-    added = {"vllm_plugins": dict(derive_glm53_plugins.PLUGINS)} if plugins else {}
+    added = {"vllm_plugins": dict(glm53_plugins)} if plugins else {}
     path.write_text(json.dumps(sircl_lock(profiles=profiles, sircl=dict(sircl_block(), vllm_pins=sorted(pins)),
                                           **added)))
     return path

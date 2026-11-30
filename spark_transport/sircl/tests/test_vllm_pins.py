@@ -21,7 +21,7 @@ from sparkring_sircl.vllm import hooks, pins, platform, plugin, sessionapi, shim
 from sparkring_sircl.vllm.fabric import Layout, describe_group  # noqa: E402
 
 PACKAGE = Path(__file__).resolve().parents[1] / "sparkring_sircl"
-VECTORS = Path(__file__).resolve().parent / "data" / "routes.json"
+VECTORS = Path(__file__).resolve().parents[2] / "libsircl" / "tests" / "data" / "routes.json"
 
 
 def test_file_hash_ignores_line_endings(tmp_path):

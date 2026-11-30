@@ -166,13 +166,7 @@ def test_ci_workflow_has_no_orphaned_or_duplicated_python_tests():
     jobs = workflow["jobs"]
 
     # Documented external-artifact / upstream-only exclusions that cannot run on stock CPU runners.
-    external_exclusions = (
-        "integrations/vllm/glm53full_speedups/tests",
-        "integrations/vllm/glm_dsa_indexer_split/tests",
-        "runtime/deepseek-v41-gb10/tools/test_engram_packed.py",
-        "integrations/sparkcache/4a17f1f5198e/deploy/deployment_contract/test_release_hardening.py",
-        "integrations/sparkcache/4a17f1f5198e/sparkcache/test_deepseek_v41_topology.py",
-    )
+    external_exclusions: tuple[str, ...] = ()
     for excluded in external_exclusions:
         assert (root / excluded).exists(), f"stale external exclusion: {excluded}"
 

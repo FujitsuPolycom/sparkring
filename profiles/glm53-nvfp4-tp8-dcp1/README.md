@@ -52,7 +52,7 @@ this profile in `profiles`. The default image's lock, release 2026.10.5's, is on
 carries `installer-image-ddcd1ae6.json`
 of image `27e9f75c0d09` ([image record](../../performance/records/images/dev-20261009-kraken-csf-sircl-libsircl-plugins-dcp-image-20261009.md)), for Sparks that
 hold that image.
-[derive_glm53_plugins.py](../../runtime/images/derive_glm53_plugins.py)
+`derive_glm53_plugins.py`
 records such a lock from the plugin image
 ([derived layers](../../runtime/images/installer-images.md#derived-layers)).
 

@@ -44,7 +44,7 @@ byte-identical; maintained host launching uses `runtime/common/switched.py`.
 The TP2 compatibility launcher delegates to `runtime/common/tp2.py`.
 
 Two inventories protect published bytes: the
-[preserved-input manifest](../../runtime/releases/preserved-inputs.json) and
+frozen release locks and
 the `profile_assets` map in the [source-image lock](../../runtime/sparkring/source_image/glm53-tp4-lock.json).
 The latter includes Markdown, such as the switched runtime README. Keep those
 files byte-identical and maintain instructions in the corresponding `profiles/`
@@ -53,12 +53,9 @@ guide. The repository layout check validates both inventories.
 The native tiled-prefill substrate remains under its recorded path in
 `spark_transport/experiments/tiled_prefill`. It is consumed by native libraries
 and snapshot manifests, so its directory name does not make it disposable.
-Its [classification](../../experiments/README.md) explains the maintained boundary.
 Maintained fabric code belongs to `spark_transport/`; RoCEnante runtime
 composition belongs to `integrations/vllm/`.
 
-Existing Markdown URLs retain heading anchors and point to their authoritative
-guides. [documentation-paths.json](documentation-paths.json) records the moves.
 Preserve evidence and traces according to their release and measurement contracts.
 
 ## Retiring compatibility paths
@@ -69,8 +66,3 @@ release consumer uses the owner instead. It is then removed in a release that
 announces the breaking change. Frozen release inputs are never regenerated
 from changed implementation. New work belongs with its owner; adding another
 version-named launcher is not the default extension mechanism.
-
-The [migration inventory](layout-migration.md) and the
-[adoption record](repository-layout-adoption.md) are historical records of the
-move to this layout: the callers, dispositions and validation found at that
-time.

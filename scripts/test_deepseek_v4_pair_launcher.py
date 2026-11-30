@@ -14,10 +14,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / "scripts" / "deepseek_v4_pair_serve.sh"
 TEMPLATE = ROOT / "scripts" / "config" / "deepseek-v4-flash-0731-pair.env.example"
-RECIPE = ROOT / "recipes" / "deepseek-v4-flash-0731-pair.json"
+RECIPE = ROOT / "profiles" / "deepseek-v4-flash-0731-pair" / "recipe.json"
 CYCLE_LAUNCHER = ROOT / "scripts" / "deepseek_v4_cycle_serve.sh"
 CYCLE_TEMPLATE = ROOT / "scripts" / "config" / "deepseek-v4-flash-0731.env.example"
-CYCLE_RECIPE = ROOT / "recipes" / "deepseek-v4-flash-0731.json"
+CYCLE_RECIPE = ROOT / "profiles" / "deepseek-v4-flash-0731" / "recipe.json"
 RUNTIME_LOCK = ROOT / "runtime" / "faststart-lock.json"
 
 

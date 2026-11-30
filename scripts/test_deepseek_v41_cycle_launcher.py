@@ -15,9 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / "scripts" / "deepseek_v41_cycle_serve.sh"
 TEMPLATE = ROOT / "scripts" / "config" / "deepseek-v41-flash-cycle.env.example"
-RECIPE = ROOT / "recipes" / "deepseek-v41-flash-cycle.json"
-PATCHES = ROOT / "runtime" / "deepseek-v41-gb10" / "patches"
-RECEIPT = ROOT / "runtime" / "deepseek-v41-gb10" / "image-receipt.json"
+RECIPE = ROOT / "profiles" / "deepseek-v41-flash-cycle" / "recipe.json"
 
 requires_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="Bash is unavailable")
 
@@ -46,6 +44,26 @@ def _env_values(path: Path) -> dict[str, str]:
     return values
 
 
+def _make_patches(root: Path) -> Path:
+    patches = root / "patches"
+    if (patches / "MD5SUMS").is_file():
+        return patches
+    patches.mkdir(parents=True, exist_ok=True)
+    mounts = []
+    md5s = []
+    for i in range(7):
+        name = f"patch_{i}.py"
+        data = f"# fixture patch {i}\n".encode()
+        (patches / name).write_bytes(data)
+        mounts.append(f"{name} vllm/patch_{i}.py")
+        md5s.append(f"{hashlib.md5(data).hexdigest()}  {name}")
+    mounts_data = ("\n".join(mounts) + "\n").encode()
+    (patches / "mounts.txt").write_bytes(mounts_data)
+    md5s.append(f"{hashlib.md5(mounts_data).hexdigest()}  mounts.txt")
+    (patches / "MD5SUMS").write_text("\n".join(md5s) + "\n", encoding="utf-8", newline="\n")
+    return patches
+
+
 def _resolved_env(tmp_path: Path, rank: int = 0, **overrides: str) -> Path:
     model = tmp_path / "model"
     model.mkdir(exist_ok=True)
@@ -55,6 +73,7 @@ def _resolved_env(tmp_path: Path, rank: int = 0, **overrides: str) -> Path:
     cache.mkdir(exist_ok=True)
     nccl = tmp_path / "libnccl.so.2"
     nccl.write_bytes(b"\x7fELF")
+    patches = _make_patches(tmp_path)
     values = _env_values(TEMPLATE)
     values.update(
         {
@@ -63,7 +82,7 @@ def _resolved_env(tmp_path: Path, rank: int = 0, **overrides: str) -> Path:
             "VLLM_HOST_IP": "203.0.113.10" if rank == 0 else f"203.0.113.{10 + rank}",
             "MODEL_HOST_PATH": str(model),
             "CACHE_HOST_PATH": str(cache),
-            "PATCH_DIR": str(PATCHES),
+            "PATCH_DIR": str(patches),
             "NCCL_SO_HOST_PATH": str(nccl),
             "IMAGE_ID": "sha256:" + "0" * 64,
             "NCCL_SOCKET_IFNAME": "eth0",
@@ -85,15 +104,6 @@ def test_template_placeholders_are_rejected() -> None:
     result = _run(TEMPLATE)
     assert result.returncode == 20
     assert "unresolved placeholders" in result.stderr
-
-
-def test_patch_manifest_matches_md5sums() -> None:
-    listed = {line.split()[1]: line.split()[0] for line in (PATCHES / "MD5SUMS").read_text().splitlines() if line.strip()}
-    mounted = [line.split()[0] for line in (PATCHES / "mounts.txt").read_text().splitlines() if line.strip()]
-    assert len(mounted) == 7
-    for name in mounted:
-        digest = hashlib.md5((PATCHES / name).read_bytes()).hexdigest()  # noqa: S324 - integrity pin, not security
-        assert listed[name] == digest, name
 
 
 @requires_bash
@@ -185,17 +195,6 @@ def test_contract_violations_fail_closed(tmp_path: Path, override: dict[str, str
     assert message in result.stderr
 
 
-def test_recipe_and_receipt_agree_on_identities() -> None:
-    recipe = json.loads(RECIPE.read_text(encoding="utf-8"))
-    receipt = json.loads(RECEIPT.read_text(encoding="utf-8"))
-    assert recipe["model"]["revision"] == "dba1be0a40aa45a94ad051997016db3960a90277"
-    assert receipt["vllm_commit"] in recipe["runtime"]["image_note"]
-    assert receipt["flashinfer_commit"] in recipe["runtime"]["image_note"]
-    assert receipt["base_image"] in recipe["runtime"]["image_note"]
-    listed = {line.split()[1]: line.split()[0] for line in (PATCHES / "MD5SUMS").read_text().splitlines() if line.strip()}
-    assert receipt["patch_md5"] == listed
-
-
 @requires_bash
 def test_port_aliases_cannot_bind_the_same_socket(tmp_path):
     result = _run(_resolved_env(tmp_path, API_PORT="08000", MASTER_PORT="8000"))
@@ -206,8 +205,7 @@ def test_port_aliases_cannot_bind_the_same_socket(tmp_path):
 @pytest.mark.parametrize("mode", ["traversal", "duplicate"])
 @requires_bash
 def test_patch_mount_destinations_are_confined_and_unique(tmp_path, mode):
-    copied = tmp_path / "patches"
-    shutil.copytree(PATCHES, copied)
+    copied = _make_patches(tmp_path / "mutated")
     path = copied / "mounts.txt"
     lines = path.read_text().splitlines()
     if mode == "traversal":

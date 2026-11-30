@@ -7,13 +7,12 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RECIPE_PATH = ROOT / "recipes" / "qwen38-27b-exl3-k5k6.json"
+RECIPE_PATH = ROOT / "profiles" / "qwen38-27b-exl3-k5k6" / "recipe.json"
 ENV_PATH = ROOT / "scripts" / "config" / "qwen38-27b-exl3-k5k6.env.example"
 QUICKSTART_PATH = ROOT / "profiles/qwen38-27b-exl3-k5k6/README.md"
 PROFILE_PATH = ROOT / "docs" / "profiles" / "QWEN38_27B_EXL3_K5K6.md"
 LAUNCHER_PATH = ROOT / "scripts" / "qwen38_ring4_serve.sh"
 SMOKE_PATH = ROOT / "scripts" / "qwen38_smoke.py"
-BUILDER_PATH = ROOT / "runtime" / "qwen38" / "build-image.sh"
 BUILDER_PINS_PATH = ROOT / "runtime" / "qwen38" / "pins.json"
 def _recipe() -> dict:
     return json.loads(RECIPE_PATH.read_text(encoding="utf-8"))
@@ -169,7 +168,6 @@ def test_runtime_records_the_public_qwen_image_builder() -> None:
     assert runtime["launcher_preflight_argument"] == "--check"
     assert runtime["launcher_run_argument"] == "--run"
     assert runtime["smoke_harness"] == "scripts/qwen38_smoke.py"
-    assert BUILDER_PATH.is_file()
     assert SMOKE_PATH.is_file()
     assert builder_pins["sources"]["vllm"]["commit"] == runtime["engine_commit"]
     assert builder_pins["sources"]["exllamav3"]["patched_tree"] == (

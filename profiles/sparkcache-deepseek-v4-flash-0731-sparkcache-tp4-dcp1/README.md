@@ -10,7 +10,7 @@ Inspect the resolved configuration without contacting a host:
 python scripts/profiles.py resolve sparkcache-deepseek-v4-flash-0731-sparkcache-tp4-dcp1
 ```
 
-Read the [composition requirements](../../recipes/sparkcache/README.md) and the exact artifact identities in the recipe. The catalog entry is guide-only: `resolve` inspects configuration and does not create a cache-enabled deployment. Do not add a GLM R35/R37 image or its connector contract to this DeepSeek composition. Keep private site inputs outside Git.
+Read the [composition requirements](../../integrations/sparkcache/README.md) and the exact artifact identities in the recipe. The catalog entry is guide-only: `resolve` inspects configuration and does not create a cache-enabled deployment. Do not add a GLM R35/R37 image or its connector contract to this DeepSeek composition. Keep private site inputs outside Git.
 
 The recipe records configuration and evidence boundaries. Its implementation status does not qualify a rebuilt image. Configured context, allocated KV capacity and completed request tests are separate facts.
 

@@ -1,2 +1,0 @@
-[vllm.general_plugins]
-glm_dcp_decode_comm = glm_dcp_decode_comm:register

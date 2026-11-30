@@ -11,18 +11,11 @@ run this workflow. Jobs use read-only repository permissions.
   `install.sh` and `bootstrap.sh`.
 - `tests` runs GPU-free Python contracts across the repository in parallel
   using `pytest-xdist` (`-n auto --dist loadfile`):
-  - Image composition contracts (`runtime/images/composition.py` and
-    `pytest runtime/images`).
-  - Isolated-import suites (`runtime/glm53-flash-e10536a` and the vendored
-    SparkCache deploy/contract tests under
-    `integrations/sparkcache/4a17f1f5198e/deploy` with `PYTHONPATH` set).
+  - Image composition contracts (`pytest runtime/images`).
   - Auto-discovered Python tests from the repository root (`python -m pytest .`),
     including SGLang tests (`runtime/deepseek-v41-sglang/`), with explicit
     `--ignore` entries only for suites owned by dedicated jobs below (zero
-    duplicate runs) and external image/GPU/upstream-only tests
-    (`integrations/vllm/glm53full_speedups/tests`,
-    `integrations/vllm/glm_dsa_indexer_split/tests`, and
-    `runtime/deepseek-v41-gb10/tools/test_engram_packed.py`).
+    duplicate runs).
   - `scripts/test_ci_checks.py` enforces that every tracked `test_*.py` file
     is either covered once by CI or explicitly listed as an external-artifact
     exclusion, so newly added tests cannot be silently orphaned.

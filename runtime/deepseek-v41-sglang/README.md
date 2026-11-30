@@ -15,7 +15,7 @@ No public image is published.
 | Transport | SparkRing patched NCCL 2.30.7, both RoCE devices, four ring channels |
 | Authentication | Required file containing one distinct bearer key per nonempty line |
 | Deployment | Operator-managed rank startup; start workers 3, 2, 1, then rank 0 |
-| Fallback | [vLLM runtime](../deepseek-v41-gb10/README.md) |
+| Fallback | [vLLM profile](../../profiles/deepseek-v41-flash-cycle/README.md) |
 
 ## Build and prepare
 
@@ -32,7 +32,7 @@ Dockerfile and prints the resulting image ID. Distribute that image to all four
 ranks and record its ID in each private environment file. Source and base pins
 do not guarantee byte-identical compiler output on independently built hosts.
 
-Copy the [environment template](../../scripts/config/deepseek-v41-flash-sglang-cycle.env.example)
+Copy the environment template (`profiles/deepseek-v41-flash-sglang-cycle/recipe.json`)
 once per rank outside the checkout. Resolve all placeholders. Values are literal
 `KEY=VALUE` entries and are passed without shell expansion. Inline credentials
 and unknown settings are rejected. Keep node-local paths and credentials out of version control.

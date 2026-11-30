@@ -122,7 +122,7 @@ The B12X kernel library (`local-inference-lab/b12x`) is at
 
 Complete source, pull-request, patch, quantization, image, SBOM, and license
 attribution is in
-[`runtime/glm53-flash/pins.json`](../runtime/glm53-flash/pins.json). The
+`runtime/glm53-flash/pins.json`. The
 functional record is
 [`performance/records/glm53-flash/sparkcache-dflash2-bf16-tp4-20260828.md`](../performance/records/glm53-flash/sparkcache-dflash2-bf16-tp4-20260828.md).
 
@@ -132,4 +132,4 @@ Report runtime or transport problems at
 <https://github.com/FujitsuPolycom/sparkring/issues> and SparkCache-specific
 problems at <https://github.com/FujitsuPolycom/sparkcache/issues>.
 
-[Profile validation: performance, accuracy, and restart checks](PROFILE_VALIDATION.md).
+[Profile validation: performance, accuracy, and restart checks](operations/profile-validation.md).

@@ -1,3 +1,0 @@
-# These small, hash-bound component records are required image build inputs.
-!contracts/evidence/
-!contracts/evidence/**

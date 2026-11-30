@@ -48,5 +48,5 @@ in this composition. Use the resulting lock with the research profile's
 The installer refuses the enabled profile on a lock without the derived
 vLLM pin, even if someone adds the profile ID to the parent lock. Both
 existing environment switches support independent off/on controls on the
-derived image. See [component exactness](../../../../integrations/vllm/dcp2_prefill/README.md)
+derived image. See historical `dcp2_prefill` component exactness notes
 and the [hardware plan](HARDWARE-PLAN.md).

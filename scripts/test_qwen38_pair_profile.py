@@ -12,8 +12,8 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RECIPE = ROOT / "recipes" / "qwen38-27b-exl3-k5k6-pair.json"
-CYCLE_RECIPE = ROOT / "recipes" / "qwen38-27b-exl3-k5k6.json"
+RECIPE = ROOT / "profiles" / "qwen38-27b-exl3-k5k6-pair" / "recipe.json"
+CYCLE_RECIPE = ROOT / "profiles" / "qwen38-27b-exl3-k5k6" / "recipe.json"
 ENV = ROOT / "scripts" / "config" / "qwen38-27b-exl3-k5k6-pair.env.example"
 LAUNCHER = ROOT / "scripts" / "qwen38_pair_serve.sh"
 QUICKSTART = ROOT / "profiles/qwen38-27b-exl3-k5k6-pair/README.md"

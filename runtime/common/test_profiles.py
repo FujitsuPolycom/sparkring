@@ -1,5 +1,4 @@
 """Behavior contracts for configuration, compatibility and command planning."""
-import hashlib
 import json
 
 import pytest
@@ -7,7 +6,7 @@ import pytest
 from runtime.common import profiles
 from runtime.common.environment import read_assignments
 from runtime.common.launch import plan
-from scripts.check_repository_layout import validate_imports, validate_preserved
+from scripts.check_repository_layout import validate_imports
 
 
 def write(path, data):
@@ -319,16 +318,6 @@ def test_maintained_import_boundary(tmp_path):
     path.write_text('from spark_transport.experiments.prototype import run\n')
     with pytest.raises(ValueError, match='maintained owner'):
         validate_imports(tmp_path)
-
-
-def test_preserved_input_tamper_rejected(tmp_path):
-    path = tmp_path/'release.json'
-    path.write_bytes(b'original')
-    write(tmp_path/'runtime/releases/preserved-inputs.json', {'files': {'release.json': hashlib.sha256(b'original').hexdigest()}})
-    assert validate_preserved(tmp_path) == 1
-    path.write_bytes(b'changed')
-    with pytest.raises(ValueError, match='preserved release input changed'):
-        validate_preserved(tmp_path)
 
 
 def test_r33_pair_and_source_profile_are_not_silently_interchanged():

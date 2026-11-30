@@ -24,7 +24,7 @@ scenarios run on this image can name the exact lock.
   `dbf3607484dd47df4cf6c8238eb5b3272466effb`) with its four kernel packs built from CUDA source, the
   fail-stop mode and NCCL API level 22705.
 - **vLLM plugins:** `glm_dsa_indexer_split` 1.1.0, `glm53full_speedups` 1.1.0 and `glm_dcp_decode_comm` 2.0.1
-  ([derive_glm53_plugins.py](../../../runtime/images/derive_glm53_plugins.py)).
+  (`derive_glm53_plugins.py`).
 - **Runtime status:** 0.3.4. **Size:** 31,883,141,118 bytes unpacked; 15,308,236,724 bytes to download.
 
 ## Lock

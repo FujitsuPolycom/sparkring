@@ -70,13 +70,3 @@ Find the page for what you want to do.
   preserved inputs. [installer-releases.json](../runtime/releases/installer-releases.json)
   maps each release tag to its installer image; the installer's default is
   [release 2026.10.5](../runtime/releases/dev-20261016-sparkcache-4a17f1f5198e-status038/README.md).
-
-## History
-
-These pages record retired configurations and past repository changes. They
-are kept for reproduction and are not maintained guidance.
-
-- [Retired deployments](history/deployment-variants.md) and
-  [retained runtime compositions](history/runtime-compositions.md).
-- [Repository layout adoption](development/repository-layout-adoption.md): the
-  record of the move to the present layout.

@@ -57,7 +57,7 @@ another runtime's benchmark defaults.
   with a 1,024-token output budget.
 - Both ranks repeatedly executed mHC with 8,192 input rows and 4,096 owner rows.
 - Continuation-prefill coalescing was enabled under its
-  [TP2/DCP1 source and component contract](../../../runtime/sparkring/jovian-r33/profiles/evidence/tp2-continuation-prefill-coalescing.json).
+  TP2/DCP1 source and component contract.
   The live scheduler selected one 8,192-token span with checkpoint targets at
   tokens 6,144 and 7,936. Both workers initialized the B12X KDA prefill path
   with 32 local heads, checkpoint export enabled, and capacity for four
