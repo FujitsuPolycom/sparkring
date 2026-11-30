@@ -93,6 +93,39 @@ DeepSeek and Qwen pair/cycle profiles bind `LL,LL128,Simple`; that setting is
 not a default for other serving objects. Collective payloads use the selected
 direct RoCE interfaces regardless of the bootstrap interface.
 
+### NCCL 2.31.2 on a two-HCA cycle with SGLang
+
+For a four-Spark cycle with one HCA facing each neighbor on `/30` point-to-point
+link subnets, apply the [2.31.2 patch](nccl-2.31.2-switchless-cycle.patch) to
+NCCL `v2.31.2-1`
+([commit `7b83616`](https://github.com/NVIDIA/nccl/tree/7b83616df3ae082a1f32bb74c27458bfe8153a13)).
+It ports the two-listener-GID and ring-only initialization changes from the
+[2.30.7 cycle patch](nccl-2.30.7-switchless-cycle.patch).
+
+For SGLang, point both `SGLANG_NCCL_SO_PATH` and `LD_PRELOAD` at the patched
+library on every rank and set the explicit `/30` cycle environment rather than
+the `/24` or `NCCL_SKIP_TREE_CONNECT` values above:
+
+```text
+LD_PRELOAD=<patched-nccl-2.31.2-library>
+SGLANG_NCCL_SO_PATH=<patched-nccl-2.31.2-library>
+NCCL_IB_HCA=<two-direct-roce-devices>
+NCCL_IB_MERGE_NICS=0
+NCCL_IB_SUBNET_AWARE_ROUTING=1
+NCCL_IB_SUBNET_PREFIX_LEN=30
+NCCL_CROSS_NIC=1
+NCCL_ALGO=Ring
+NCCL_SWITCHLESS_RING_ONLY=1
+```
+
+On a four-Spark direct-cable fleet with `/30` link subnets and host-staged RoCE,
+stock NCCL 2.30.7 and stock 2.31.2 both timed out on the first all-reduce under
+SGLang, whereas the patched 2.31.2 library with `NCCL_SWITCHLESS_RING_ONLY=1`
+returned exact sums across all four ranks (8 calls each at 1 KiB, 64 KiB, and
+1 MiB) and served chat completions cleanly
+([build and launch instructions](https://github.com/looskis/labski/tree/b4874b107855f9e56e41df923ccd9f3466aaa2e4/inference-recipes/transport/nccl-switchless/) ·
+[controls, counters, and serving results](https://github.com/looskis/labski/tree/b4874b107855f9e56e41df923ccd9f3466aaa2e4/inference-recipes/results/inkling2-gb10-runtime-2026-11-19/)).
+
 ## Fail-closed requirements
 
 Before serving, validate the patched library identity and its image or mount,
