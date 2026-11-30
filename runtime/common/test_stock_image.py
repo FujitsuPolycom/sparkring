@@ -582,3 +582,47 @@ def test_sircl_gid_index_is_configurable_with_documented_fallback(monkeypatch):
     assert spec_explicit.environment["SIRCL_GID_INDEX"] == "1"
 
 
+def test_generic_engine_preflight_binding_and_rank_spec_allow_arbitrary_nccl_containers():
+    wheel = "/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/libnccl.so.2"
+    generic_found = facts(**{"torch.nccl_libraries": [wheel]})
+    generic_found["vllm"] = None
+    generic_found["sglang"] = None
+    user_cmd = ["python3", "-m", "exllamav3.server", "--model", "/model", "--tp", "2"]
+
+    # Without explicit engine="generic", preflight still refuses images without vllm/sglang.
+    assert any("no vllm or sglang" in p for p in stock_image.preflight(image(), generic_found, user_cmd))
+    # With explicit engine="generic", preflight and binding pass cleanly without PyNccl requirements.
+    assert stock_image.preflight(image(), generic_found, user_cmd, size=2, ring_only=True, engine="generic") == []
+    env = stock_image.binding_environment(image(), "0.6.0", generic_found, engine="generic")
+    assert env == {"LD_PRELOAD": TARGET, "LIBSIRCL_NCCL_API_VERSION": str(libsircl.NCCL_API_VERSION)}
+    generic_bind = {"global_provider": TARGET, "torch_provider": TARGET, "torch_runtime_nccl_version": 22705,
+                    "mapped": [TARGET]}
+    assert stock_image.binding_problems(generic_bind, "0.6.0", generic_found, engine="generic") == []
+    bad_mapped = stock_image.binding_problems({**generic_bind, "mapped": [TARGET, wheel]}, "0.6.0",
+                                              generic_found, engine="generic")
+    assert len(bad_mapped) == 1 and "not libsircl alone" in bad_mapped[0]
+
+    _, _, routes, _ = libsircl.group(document("pair", 2), [0, 1])
+    row = {"host": "spark0", "fabric_ip": "192.0.2.20", "interface": "enP7s7"}
+    spec = stock_image.rank_spec(
+        image(entrypoint=()), generic_found, user_cmd, name="sr-stock-generic", reference=REFERENCE,
+        rank=0, row=row, master="192.0.2.20", size=2, routes=routes[0], host_library=LIBRARY,
+        version="0.6.0", model_path=None, directory="/var/lib/sparkring/stock/sr-stock-generic",
+        engine="generic",
+    )
+    assert list(spec.command) == user_cmd
+    assert spec.labels["io.sparkring.engine"] == "generic"
+    assert spec.environment["LD_PRELOAD"] == TARGET
+    assert "VLLM_NCCL_SO_PATH" not in spec.environment and "SGLANG_NCCL_SO_PATH" not in spec.environment
+    assert any(m.target == wheel and m.read_only for m in spec.mounts)
+    assert not any(m.target == "/model" for m in spec.mounts)
+
+
+def test_explicit_engine_disambiguates_image_with_both_vllm_and_sglang():
+    both = facts()
+    both["sglang"] = sglang_facts()["sglang"]
+    assert any("both vllm and sglang" in p for p in stock_image.preflight(image(), both, []))
+    assert stock_image.preflight(image(), both, ["--context-length", "32768"], size=2, engine="sglang") == []
+    assert stock_image.preflight(image(), both, ["--served-model-name", "m"], size=2, engine="vllm") == []
+
+

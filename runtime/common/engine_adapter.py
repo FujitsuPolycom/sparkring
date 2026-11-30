@@ -22,11 +22,17 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+import json
 from pathlib import PurePosixPath
 from typing import Any
+import urllib.parse
 
 from runtime.common import libsircl, parallel_groups, stock_image, transport
 from runtime.common.container_spec import Bind, ContainerSpec
+
+HEALTH_URL_ENV = "SPARKRING_HEALTH_URL"
+DROP_CACHES_ENV = "SPARKRING_DROP_CACHES"
+ENGINE_LABEL = "io.sparkring.engine"
 
 
 @dataclass(frozen=True)
@@ -60,6 +66,37 @@ class HealthVerdict:
 
 
 @dataclass(frozen=True)
+class HealthProbeSpec:
+    """How host recovery and status probe liveness/readiness for an engine deployment."""
+
+    engine: str
+    mode: str
+    endpoints: tuple[HealthEndpoint, ...] = ()
+    health_url: str | None = None
+    fatal_status_codes: tuple[int, ...] = ()
+    fatal_body_markers: tuple[str, ...] = ()
+    bare_503_is_fatal: bool = False
+    silence_timeout_s: int = 300
+
+
+@dataclass(frozen=True)
+class MemorySettleContract:
+    """How ``runtime.host.memory_settle`` evaluates pre-start unified memory for an engine."""
+
+    engine: str
+    display_name: str
+    drop_caches: bool = True
+    enforce_utilization: bool = True
+    utilization_flags: tuple[str, ...] = ()
+    kv_cache_bytes_flags: tuple[str, ...] = ()
+    supports_sparkcache: bool = False
+    requested_utilization: float | None = None
+    requested_kv_cache_bytes: int | None = None
+    pinned_bytes: int = 0
+    skip_reason: str | None = None
+
+
+@dataclass(frozen=True)
 class ParallelValidation:
     """Result of validating a runtime's parallelism widths against ``parallel_groups``."""
 
@@ -78,11 +115,158 @@ class ParallelValidation:
         return not self.problems
 
 
+def _flag_value(command: list[str] | tuple[str, ...] | None, *flags: str) -> str | None:
+    """Return the last value passed for any flag in ``flags`` (supporting ``--flag val`` and ``--flag=val``)."""
+    if not command:
+        return None
+    tokens = [str(token) for token in command]
+    found: str | None = None
+    for index, token in enumerate(tokens):
+        flag, equals, value = token.partition("=")
+        if flag in flags:
+            found = value if equals else (tokens[index + 1] if index + 1 < len(tokens) else None)
+    return found
+
+
+def _float_flag(command: list[str] | tuple[str, ...] | None, *flags: str) -> float | None:
+    raw = _flag_value(command, *flags)
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
+def _int_flag(command: list[str] | tuple[str, ...] | None, *flags: str) -> int | None:
+    raw = _flag_value(command, *flags)
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _vllm_pinned_bytes(command: list[str] | tuple[str, ...] | None) -> int:
+    """Pinned host memory, in bytes, allocated by a vLLM SparkCache connector beside vLLM's share."""
+    raw = _flag_value(command, "--kv-transfer-config")
+    if not raw:
+        return 0
+    try:
+        extra = json.loads(raw).get("kv_connector_extra_config") or {}
+    except (ValueError, AttributeError):
+        return 0
+    total = 0
+    if extra.get("spark_cache_async_page_capture"):
+        total += int(extra.get("spark_cache_async_page_capture_slot_bytes") or 0) * int(
+            extra.get("spark_cache_async_page_capture_slot_count") or 2
+        )
+    if extra.get("spark_cache_cuda_restore"):
+        budget = extra.get("spark_cache_cuda_restore_arena_budget_bytes")
+        total += int(budget) if budget else 2 * int(extra.get("spark_cache_cuda_placement_arena_bytes") or 0)
+    return total
+
+
+def _base_url(api_url: str) -> str:
+    return api_url.removesuffix("/").removesuffix("/v1")
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _extract_parallelism(
+    deployment: dict[str, Any] | None,
+    status: dict[str, Any] | None,
+    *,
+    default_tp_from_count: bool = True,
+) -> dict[str, Any]:
+    """Extract TP/PP/DP/EP/DCP widths from status/deployment metadata and compute a concise summary."""
+    deployment = deployment or {}
+    status = status or {}
+    launch = deployment.get("launch") if isinstance(deployment.get("launch"), dict) else {}
+    settings = status.get("settings") if isinstance(status.get("settings"), dict) else {}
+    parallel = deployment.get("parallelism") if isinstance(deployment.get("parallelism"), dict) else {}
+    command = deployment.get("command") if isinstance(deployment.get("command"), (list, tuple)) else ()
+    positions = deployment.get("positions")
+    ranks = (deployment.get("site") or {}).get("ranks") if isinstance(deployment.get("site"), dict) else None
+    count = (
+        len(positions)
+        if isinstance(positions, (list, tuple)) and positions
+        else len(ranks)
+        if isinstance(ranks, (list, tuple)) and ranks
+        else None
+    )
+
+    def pick(key: str, *cmd_flags: str, setting_key: str | None = None) -> int | None:
+        for candidate in (
+            status.get(key),
+            settings.get(setting_key) if setting_key else None,
+            parallel.get(key),
+            launch.get(key),
+            _int_flag(command, *cmd_flags) if cmd_flags else None,
+        ):
+            parsed = _positive_int(candidate)
+            if parsed is not None:
+                return parsed
+        return None
+
+    tp = pick("tp", "--tensor-parallel-size", "-tp", "--tp-size", "--tp")
+    pp = pick("pp", "--pipeline-parallel-size", "-pp", "--pp-size")
+    dp = pick("dp", "--data-parallel-size", "-dp", "--dp-size")
+    ep = pick("ep", "--ep-size", "--expert-parallel-size", "--ep")
+    dcp = pick("dcp", "--decode-context-parallel-size", "-dcp", setting_key="decode_context_parallel_size")
+
+    if ep is None and command and stock_image._has_flag(command, "--enable-expert-parallel", "-ep"):
+        ep = tp or count
+    if tp is None and default_tp_from_count and count is not None:
+        divisor = (pp or 1) * (dp or 1)
+        tp = count // divisor if divisor > 0 and count % divisor == 0 else count
+
+    parts = []
+    if tp is not None:
+        parts.append(f"TP{tp}")
+    if ep is not None and ep > 1:
+        parts.append(f"EP{ep}")
+    if dcp is not None and dcp > 1:
+        parts.append(f"DCP{dcp}")
+    if pp is not None and pp > 1:
+        parts.append(f"PP{pp}")
+    if dp is not None and dp > 1:
+        parts.append(f"DP{dp}")
+    if not parts:
+        if count is not None:
+            parts.append(f"{count} rank" if count == 1 else f"{count} ranks")
+        else:
+            parts.append("single")
+    return {
+        "tp": tp,
+        "pp": pp,
+        "dp": dp,
+        "ep": ep,
+        "dcp": dcp,
+        "world_size": count,
+        "summary": " / ".join(parts),
+    }
+
+
 class EngineAdapter(ABC):
-    """Protocol/ABC for engine-specific launch, NCCL injection, health, and parallelism checks."""
+    """Protocol/ABC for engine-specific launch, NCCL injection, health, memory settle, and parallelism checks."""
 
     name: str
+    display_name: str
     nccl_so_path_var: str | None = None
+    profile_args_key: str = "vllm_args"
+    api_kind: str = "openai"
+    supports_metrics: bool = True
+    supports_runtime_status: bool = False
 
     @abstractmethod
     def build_rank_command(
@@ -132,8 +316,57 @@ class EngineAdapter(ABC):
         """Return HTTP health/readiness endpoints for ``rank`` (empty for headless workers)."""
 
     @abstractmethod
-    def classify_health_response(self, status_code: int, body: str = "") -> HealthVerdict:
+    def health_probe_spec(
+        self,
+        *,
+        host: str = "127.0.0.1",
+        port: int | None = None,
+        rank: int = 0,
+        api_url: str | None = None,
+        health_url: str | None = None,
+        environment: dict[str, str] | None = None,
+    ) -> HealthProbeSpec:
+        """Describe how recovery/status probes this engine (HTTP endpoints vs process liveness)."""
+
+    @abstractmethod
+    def classify_health_response(
+        self,
+        status_code: int,
+        body: str = "",
+        *,
+        assume_running: bool = False,
+    ) -> HealthVerdict:
         """Classify an HTTP health check response into healthy/starting/unhealthy/dead."""
+
+    @abstractmethod
+    def memory_settle_contract(
+        self,
+        command: list[str] | tuple[str, ...] | None = None,
+        *,
+        environment: dict[str, str] | None = None,
+    ) -> MemorySettleContract:
+        """Describe how ``runtime.host.memory_settle`` validates pre-start unified memory for this engine."""
+
+    def dashboard_summary(
+        self,
+        deployment: dict[str, Any] | None = None,
+        status: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Engine display metadata (badge, API kind, metrics/status capability, TP/PP/EP summary)."""
+        parallelism = _extract_parallelism(
+            deployment,
+            status,
+            default_tp_from_count=self.name != "generic",
+        )
+        return {
+            "engine": self.name,
+            "label": self.display_name,
+            "badge": self.display_name,
+            "api_kind": self.api_kind,
+            "supports_metrics": self.supports_metrics,
+            "supports_runtime_status": self.supports_runtime_status,
+            "parallelism": parallelism,
+        }
 
     def nccl_injection_plan(
         self,
@@ -272,6 +505,7 @@ class EngineAdapter(ABC):
                 "io.sparkring.stock-plan": name,
                 "io.sparkring.rank": str(rank),
                 "io.sparkring.status": libsircl.STATUS,
+                ENGINE_LABEL: self.name,
             },
         )
 
@@ -280,8 +514,13 @@ class VllmAdapter(EngineAdapter):
     """Adapter for vLLM serving runtimes (``vllm serve``, ``VLLM_PLUGINS``, ``--headless``)."""
 
     name = "vllm"
+    display_name = "vLLM"
     nccl_so_path_var = "VLLM_NCCL_SO_PATH"
     profile_args_key = "vllm_args"
+    api_kind = "openai"
+    supports_metrics = True
+    supports_runtime_status = True
+    fatal_health_markers = ("EngineDeadError", "EngineCore encountered an issue")
     managed_flags = (
         "--nnodes",
         "--node-rank",
@@ -373,13 +612,55 @@ class VllmAdapter(EngineAdapter):
             HealthEndpoint(path="/v1/models", url=f"http://{host}:{port}/v1/models", role="api"),
         )
 
-    def classify_health_response(self, status_code: int, body: str = "") -> HealthVerdict:
+    def health_probe_spec(
+        self,
+        *,
+        host: str = "127.0.0.1",
+        port: int | None = stock_image.API_PORT,
+        rank: int = 0,
+        api_url: str | None = None,
+        health_url: str | None = None,
+        environment: dict[str, str] | None = None,
+    ) -> HealthProbeSpec:
+        if rank != 0:
+            return HealthProbeSpec(engine=self.name, mode="process", endpoints=())
+        if api_url:
+            base = _base_url(api_url)
+            endpoints = (
+                HealthEndpoint(path="/health", url=f"{base}/health", role="liveness"),
+                HealthEndpoint(path="/v1/models", url=f"{base}/v1/models", role="api"),
+            )
+        else:
+            endpoints = self.health_endpoints(host=host, port=port, rank=rank)
+        return HealthProbeSpec(
+            engine=self.name,
+            mode="http" if endpoints else "process",
+            endpoints=endpoints,
+            health_url=endpoints[0].url if endpoints else None,
+            fatal_status_codes=(503,),
+            fatal_body_markers=self.fatal_health_markers,
+            bare_503_is_fatal=True,
+        )
+
+    def classify_health_response(
+        self,
+        status_code: int,
+        body: str = "",
+        *,
+        assume_running: bool = False,
+    ) -> HealthVerdict:
         if status_code == 200:
             return HealthVerdict(state="healthy", detail="vLLM /health returned 200 OK", fatal=False)
-        if status_code in (500, 503) and ("EngineDeadError" in body or "EngineCore encountered an issue" in body):
+        if status_code in (500, 503) and any(marker in body for marker in self.fatal_health_markers):
             return HealthVerdict(
                 state="dead",
                 detail=f"vLLM reported fatal EngineDeadError (HTTP {status_code})",
+                fatal=True,
+            )
+        if status_code == 503 and assume_running and not body.strip():
+            return HealthVerdict(
+                state="dead",
+                detail="HTTP 503 from /health: the model engine has stopped",
                 fatal=True,
             )
         if status_code == 503:
@@ -389,6 +670,25 @@ class VllmAdapter(EngineAdapter):
                 fatal=False,
             )
         return HealthVerdict(state="unhealthy", detail=f"vLLM health returned HTTP {status_code}", fatal=False)
+
+    def memory_settle_contract(
+        self,
+        command: list[str] | tuple[str, ...] | None = None,
+        *,
+        environment: dict[str, str] | None = None,
+    ) -> MemorySettleContract:
+        return MemorySettleContract(
+            engine=self.name,
+            display_name=self.display_name,
+            drop_caches=True,
+            enforce_utilization=True,
+            utilization_flags=("--gpu-memory-utilization",),
+            kv_cache_bytes_flags=("--kv-cache-memory-bytes",),
+            supports_sparkcache=True,
+            requested_utilization=_float_flag(command, "--gpu-memory-utilization"),
+            requested_kv_cache_bytes=_int_flag(command, "--kv-cache-memory-bytes"),
+            pinned_bytes=_vllm_pinned_bytes(command),
+        )
 
     def validate_parallelism(
         self,
@@ -457,7 +757,19 @@ class SglangAdapter(EngineAdapter):
     """First-class adapter for SGLang (``python3 -m sglang.launch_server``, shadow mounts, ``parallel_groups``)."""
 
     name = "sglang"
+    display_name = "SGLang"
     nccl_so_path_var = "SGLANG_NCCL_SO_PATH"
+    profile_args_key = "sglang_args"
+    api_kind = "openai"
+    supports_metrics = True
+    supports_runtime_status = False
+    fatal_health_markers = (
+        "SchedulerDead",
+        "EngineDead",
+        "TokenizerManager is dead",
+        "ProcessExitedException",
+        "worker died",
+    )
 
     def build_rank_command(
         self,
@@ -535,15 +847,56 @@ class SglangAdapter(EngineAdapter):
             HealthEndpoint(path="/v1/models", url=f"http://{host}:{port}/v1/models", role="api"),
         )
 
-    def classify_health_response(self, status_code: int, body: str = "") -> HealthVerdict:
+    def health_probe_spec(
+        self,
+        *,
+        host: str = "127.0.0.1",
+        port: int | None = stock_image.API_PORT,
+        rank: int = 0,
+        api_url: str | None = None,
+        health_url: str | None = None,
+        environment: dict[str, str] | None = None,
+    ) -> HealthProbeSpec:
+        if rank != 0:
+            return HealthProbeSpec(engine=self.name, mode="process", endpoints=())
+        if api_url:
+            base = _base_url(api_url)
+            endpoints = (
+                HealthEndpoint(path="/health", url=f"{base}/health", role="liveness"),
+                HealthEndpoint(path="/health_generate", url=f"{base}/health_generate", role="readiness"),
+                HealthEndpoint(path="/v1/models", url=f"{base}/v1/models", role="api"),
+            )
+        else:
+            endpoints = self.health_endpoints(host=host, port=port, rank=rank)
+        return HealthProbeSpec(
+            engine=self.name,
+            mode="http" if endpoints else "process",
+            endpoints=endpoints,
+            health_url=endpoints[0].url if endpoints else None,
+            fatal_status_codes=(503,),
+            fatal_body_markers=self.fatal_health_markers,
+            bare_503_is_fatal=True,
+        )
+
+    def classify_health_response(
+        self,
+        status_code: int,
+        body: str = "",
+        *,
+        assume_running: bool = False,
+    ) -> HealthVerdict:
         if status_code == 200:
             return HealthVerdict(state="healthy", detail="SGLang server returned 200 OK", fatal=False)
-        if status_code in (500, 503) and any(
-            marker in body for marker in ("SchedulerDead", "EngineDead", "TokenizerManager is dead")
-        ):
+        if status_code in (500, 503) and any(marker in body for marker in self.fatal_health_markers):
             return HealthVerdict(
                 state="dead",
                 detail=f"SGLang reported fatal runtime crash (HTTP {status_code})",
+                fatal=True,
+            )
+        if status_code == 503 and assume_running and not body.strip():
+            return HealthVerdict(
+                state="dead",
+                detail="HTTP 503 from /health: SGLang server has stopped",
                 fatal=True,
             )
         if status_code == 503:
@@ -553,6 +906,25 @@ class SglangAdapter(EngineAdapter):
                 fatal=False,
             )
         return HealthVerdict(state="unhealthy", detail=f"SGLang health returned HTTP {status_code}", fatal=False)
+
+    def memory_settle_contract(
+        self,
+        command: list[str] | tuple[str, ...] | None = None,
+        *,
+        environment: dict[str, str] | None = None,
+    ) -> MemorySettleContract:
+        return MemorySettleContract(
+            engine=self.name,
+            display_name=self.display_name,
+            drop_caches=True,
+            enforce_utilization=True,
+            utilization_flags=("--mem-fraction-static",),
+            kv_cache_bytes_flags=(),
+            supports_sparkcache=False,
+            requested_utilization=_float_flag(command, "--mem-fraction-static"),
+            requested_kv_cache_bytes=None,
+            pinned_bytes=0,
+        )
 
     def validate_parallelism(
         self,
@@ -601,7 +973,12 @@ class GenericContainerAdapter(EngineAdapter):
     """
 
     name = "generic"
+    display_name = "Generic"
     nccl_so_path_var = None
+    profile_args_key = "container_args"
+    api_kind = "process"
+    supports_metrics = False
+    supports_runtime_status = False
 
     def build_rank_command(
         self,
@@ -654,17 +1031,95 @@ class GenericContainerAdapter(EngineAdapter):
         host: str = "127.0.0.1",
         port: int | None = None,
         rank: int = 0,
+        health_url: str | None = None,
     ) -> tuple[HealthEndpoint, ...]:
-        if rank != 0 or port is None:
+        if rank != 0:
+            return ()
+        if health_url:
+            parsed = urllib.parse.urlsplit(health_url)
+            path = parsed.path or "/health"
+            return (HealthEndpoint(path=path, url=health_url, role="liveness"),)
+        if port is None:
             return ()
         return (HealthEndpoint(path="/health", url=f"http://{host}:{port}/health", role="liveness"),)
 
-    def classify_health_response(self, status_code: int, body: str = "") -> HealthVerdict:
+    def health_probe_spec(
+        self,
+        *,
+        host: str = "127.0.0.1",
+        port: int | None = None,
+        rank: int = 0,
+        api_url: str | None = None,
+        health_url: str | None = None,
+        environment: dict[str, str] | None = None,
+    ) -> HealthProbeSpec:
+        if rank != 0:
+            return HealthProbeSpec(engine=self.name, mode="process", endpoints=())
+        resolved_url = health_url or (environment or {}).get(HEALTH_URL_ENV) or None
+        if resolved_url:
+            endpoints = self.health_endpoints(rank=rank, health_url=resolved_url)
+        elif port is not None:
+            endpoints = self.health_endpoints(host=host, port=port, rank=rank)
+        elif api_url:
+            base = _base_url(api_url)
+            endpoints = (HealthEndpoint(path="/health", url=f"{base}/health", role="liveness"),)
+        else:
+            endpoints = ()
+        return HealthProbeSpec(
+            engine=self.name,
+            mode="http" if endpoints else "process",
+            endpoints=endpoints,
+            health_url=endpoints[0].url if endpoints else None,
+            fatal_status_codes=(),
+            fatal_body_markers=(),
+            bare_503_is_fatal=False,
+        )
+
+    def classify_health_response(
+        self,
+        status_code: int,
+        body: str = "",
+        *,
+        assume_running: bool = False,
+    ) -> HealthVerdict:
         if 200 <= status_code < 300:
             return HealthVerdict(state="healthy", detail=f"endpoint returned HTTP {status_code}", fatal=False)
         if status_code == 503:
             return HealthVerdict(state="starting", detail="endpoint returned 503", fatal=False)
         return HealthVerdict(state="unhealthy", detail=f"endpoint returned HTTP {status_code}", fatal=False)
+
+    def memory_settle_contract(
+        self,
+        command: list[str] | tuple[str, ...] | None = None,
+        *,
+        environment: dict[str, str] | None = None,
+    ) -> MemorySettleContract:
+        env = environment or {}
+        drop = str(env.get(DROP_CACHES_ENV, "")).strip().lower() in ("1", "true", "yes")
+        return MemorySettleContract(
+            engine=self.name,
+            display_name="generic container",
+            drop_caches=drop,
+            enforce_utilization=False,
+            utilization_flags=(),
+            kv_cache_bytes_flags=(),
+            supports_sparkcache=False,
+            requested_utilization=None,
+            requested_kv_cache_bytes=None,
+            pinned_bytes=0,
+            skip_reason=None if drop else "generic container uses process liveness without managed KV-cache utilization",
+        )
+
+    def dashboard_summary(
+        self,
+        deployment: dict[str, Any] | None = None,
+        status: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        summary = super().dashboard_summary(deployment, status)
+        dep = deployment or {}
+        has_http = bool(dep.get("health_url") or (dep.get("api_host") and dep.get("api_port")))
+        summary["api_kind"] = "http" if has_http else "process"
+        return summary
 
     def validate_parallelism(
         self,
@@ -723,3 +1178,120 @@ def adapter_for_facts(facts: dict[str, Any] | None) -> EngineAdapter:
     if detected == "both":
         raise stock_image.StockImageError("the image has both vllm and sglang packages; select one serving runtime")
     return get_engine_adapter(detected or "generic")
+
+
+def _engine_from_command(command: list[str] | tuple[str, ...]) -> str | None:
+    """Infer an engine name from a container command argv, or None when ambiguous/empty."""
+    tokens = [str(item) for item in command if item is not None]
+    if not tokens:
+        return None
+    joined = " ".join(tokens).lower()
+    if any(
+        marker in joined
+        for marker in ("sglang", "--mem-fraction-static", "--dist-init-addr", "--tp-size", "--ep-size")
+    ):
+        return "sglang"
+    first_name = PurePosixPath(tokens[0]).name.lower()
+    if (
+        first_name in ("vllm", "serve")
+        or any(
+            PurePosixPath(tok).name.lower() == "vllm"
+            or tok.startswith(("--gpu-memory-utilization", "--kv-cache-memory-bytes", "--kv-transfer-config", "--headless"))
+            for tok in tokens
+        )
+    ):
+        return "vllm"
+    return "generic"
+
+
+def _engine_from_env(environment: dict[str, Any]) -> str | None:
+    keys = {str(k) for k in environment}
+    if "SGLANG_NCCL_SO_PATH" in keys or any(k.startswith("SGLANG_") for k in keys):
+        return "sglang"
+    if any(k in keys for k in ("VLLM_NCCL_SO_PATH", "VLLM_HOST_IP", "VLLM_PLUGINS")):
+        return "vllm"
+    if HEALTH_URL_ENV in keys or ({"RANK", "WORLD_SIZE"} <= keys):
+        return "generic"
+    return None
+
+
+def _normalize_engine_name(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    low = value.strip().lower()
+    if low in ADAPTERS:
+        return low
+    if low in ("unknown", "gpu-job", "custom", "torch", "pytorch", "exllamav3"):
+        return "generic"
+    return None
+
+
+def detect_engine(deployment_or_facts: Any = None) -> EngineAdapter:
+    """Resolve the ``EngineAdapter`` for a deployment lock, site row, stock plan, probe facts, or command.
+
+    Resolution order:
+    1. An existing ``EngineAdapter`` instance.
+    2. An explicit engine name string (``vllm``, ``sglang``, ``generic``; ``unknown`` maps to ``generic``).
+    3. Explicit metadata fields on a dict: ``engine``, ``framework``, ``labels["io.sparkring.engine"]``,
+       ``selection["engine"]``, ``stock["engine"]``, or ``launch["engine"]``.
+    4. Stock-image probe facts (``vllm`` / ``sglang`` / ``torch`` / ``library`` keys).
+    5. Container command tokens (``command`` / ``argv``, or a bare list/tuple of tokens).
+    6. Container environment hints (``SGLANG_*``, ``VLLM_*``, ``SPARKRING_HEALTH_URL``).
+    7. Default ``VllmAdapter`` for legacy deployments that carry no engine metadata.
+    """
+    if isinstance(deployment_or_facts, EngineAdapter):
+        return deployment_or_facts
+    if deployment_or_facts is None:
+        return ADAPTERS["vllm"]
+    if isinstance(deployment_or_facts, str):
+        normalized = _normalize_engine_name(deployment_or_facts)
+        if normalized is not None:
+            return ADAPTERS[normalized]
+        inferred = _engine_from_command(deployment_or_facts.split())
+        return ADAPTERS[inferred or "vllm"]
+    if isinstance(deployment_or_facts, (list, tuple)):
+        inferred = _engine_from_command(deployment_or_facts)
+        return ADAPTERS[inferred or "vllm"]
+    if not isinstance(deployment_or_facts, dict):
+        return ADAPTERS["vllm"]
+
+    # 1. Explicit engine/framework fields (most authoritative)
+    candidates = [
+        deployment_or_facts.get("engine"),
+        deployment_or_facts.get("framework"),
+    ]
+    for nested_key in ("stock", "selection", "launch"):
+        nested = deployment_or_facts.get(nested_key)
+        if isinstance(nested, dict):
+            candidates.append(nested.get("engine"))
+            candidates.append(nested.get("framework"))
+    labels = deployment_or_facts.get("labels")
+    if isinstance(labels, dict):
+        candidates.append(labels.get(ENGINE_LABEL))
+    for raw in candidates:
+        normalized = _normalize_engine_name(raw)
+        if normalized is not None:
+            return ADAPTERS[normalized]
+
+    # 2. Probe facts record (from stock_image_probe)
+    if any(key in deployment_or_facts for key in ("vllm", "sglang", "torch", "library")):
+        return adapter_for_facts(deployment_or_facts)
+
+    # 3. Container command tokens
+    for cmd_key in ("command", "argv"):
+        cmd = deployment_or_facts.get(cmd_key)
+        if isinstance(cmd, (list, tuple)) and cmd:
+            inferred = _engine_from_command(cmd)
+            if inferred is not None:
+                return ADAPTERS[inferred]
+
+    # 4. Container environment hints
+    for env_key in ("environment", "env"):
+        env = deployment_or_facts.get(env_key)
+        if isinstance(env, dict) and env:
+            inferred = _engine_from_env(env)
+            if inferred is not None:
+                return ADAPTERS[inferred]
+
+    # 5. Legacy deployment records without engine metadata default to vLLM
+    return ADAPTERS["vllm"]
