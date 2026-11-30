@@ -17,7 +17,7 @@ weights on the installer image with `--checkpoint nvidia-nvfp4`. It pins
 revision `da920bb0b9f4a06727223a349e55468e38352348`, whose weights and weight
 index equal this revision's and whose `config.json` itself excludes the BF16
 MTP layer from quantization, so that selection needs no override
-([installer checkpoints](../docs/operations/install-reference.md#another-checkpoint-of-a-profile)).
+([installer checkpoints](../docs/operations/install-checkpoints.md#another-checkpoint-of-a-profile)).
 
 ## R37 deployment
 

@@ -93,7 +93,7 @@
     "worker_exit_code": 70
   },
   "sidecars": {
-    "source_marker_source": "spark_transport/experiments/cx7_hairpin_diagonal/native/mlx5_rdma_tx_rewrite_probe.c",
+    "source_marker_source": "spark_transport/fabric/cx7_hairpin_diagonal/native/mlx5_rdma_tx_rewrite_probe.c",
     "source_marker_runtime_seconds": 7200,
     "source_marker_match_udp_port": 65535,
     "source_marker_ether_type": "0x88b5",

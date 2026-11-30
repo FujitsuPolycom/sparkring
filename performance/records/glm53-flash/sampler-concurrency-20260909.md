@@ -23,7 +23,7 @@ JIT namespace already existed; this was not a controlled cold-cache test.
 | Complete recipe helper SHA-256 | `2104e7d83e84d7e2ccbb19e331b487cafea4515ac75eda2dc0082cfc7187a841` |
 
 The image digest identifies local bytes, not a registry release. The
-[JSON record](sampler-concurrency-20260909.json) includes installed rank-zero
+`JSON record` (archived in `sparkring-pre-diet-20261129.bundle`) includes installed rank-zero
 sampler, state, rejection-sampler, Triton-kernel and monitor file hashes. The
 vLLM composition comes from the source lock and image label; inherited package
 version text is not used as that identity.

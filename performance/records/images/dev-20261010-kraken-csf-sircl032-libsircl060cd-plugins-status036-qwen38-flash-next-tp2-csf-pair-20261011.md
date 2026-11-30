@@ -42,7 +42,7 @@ its API with GPU clocks not locked; not serving-qualified.**
 - **Time to first token:** cold (`cached_tokens` 0), the median of the
   samples at 8K, 16K and 32K prompts.
 - **Outputs:** the runner's four temperature-0 fingerprint prompts.
-- **Raw files:** [tables.txt, summary.json and source.json](dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036-qwen38-flash-next-tp2-csf-pair-20261011/).
+- **Raw files:** `tables.txt, summary.json and source.json` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Result
 

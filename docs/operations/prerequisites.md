@@ -6,7 +6,7 @@ instead.
 
 Commands: [host preparation](host-preparation.md), then the
 [pair network guide](pair-network.md) or
-[ring host setup](../GLM53_SPARK_MESH_HOST_SETUP.md#2-cable-the-four-node-data-ring)
+[ring host setup](host-preparation.md)
 for the fabric.
 
 ## Hardware and topology
@@ -50,7 +50,7 @@ actual destination filesystems with `sparkring setup storage`
 
 ### Four-Spark managed hardware-forwarded mesh
 
-Follow [mesh host setup](../GLM53_SPARK_MESH_HOST_SETUP.md) for cabling, all
+Follow [mesh host setup](host-preparation.md) for cabling, all
 four RDMA functions, driver settings and managed services. Pass the
 [startup memory checks](../../runtime/glm53-spark-mtp3-mesh/MANAGED_MESH.md#automatic-startup-memory-preparation)
 before loading the model.

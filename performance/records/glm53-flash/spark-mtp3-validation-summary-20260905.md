@@ -20,9 +20,9 @@ and the public runbook at `49cb4e9656664b509234642bd46c7f07251d7f41`.
 
 ## Measurement
 
-The [numeric summary](spark-mtp3-validation-summary-20260905.json) retains
+The `numeric summary` (archived in `sparkring-pre-diet-20261129.bundle`) retains
 source hashes, coverage counts, the supplemental 8K matrix, and computed
-prefill statistics. The [prefill receipt](../../receipts/glm53-flash/mtp3-prefill-temperature1-20260905.jsonl)
+prefill statistics. The `prefill receipt` (archived in `sparkring-pre-diet-20261129.bundle`)
 contains all 15 samples. It uses temperature one, unique prefixes, server
 token counts, and client TTFT from a separate Linux benchmark controller.
 All samples reported zero cached tokens.

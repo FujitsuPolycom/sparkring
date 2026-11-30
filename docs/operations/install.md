@@ -33,7 +33,7 @@ Node A, the Spark connected to your network.
 ![A four-Spark ring: each Spark's p0 to the next Spark's p1](assets/spark-ring-cabling.svg)
 
 Not supported: other port layouts, Docker's containerd image store
-([check which one a Spark uses](install-reference.md#check-for-the-containerd-image-store)),
+([check which one a Spark uses](install-storage.md#check-for-the-containerd-image-store)),
 and one model on a line of six or more Sparks. The six-Spark GLM-5.3 profile
 runs on six positions of an eight-Spark ring (research-only).
 
@@ -53,9 +53,9 @@ curl -fsSL https://fujitsupolycom.github.io/sparkring/install.sh | bash -s -- --
 - Stopping another program's GPU container needs its own answer, or
   `--stop-workloads`.
 - `--checkpoint NAME` installs another checkpoint of the profile
-  ([checkpoints](install-reference.md#another-checkpoint-of-a-profile)).
+  ([checkpoints](install-checkpoints.md#another-checkpoint-of-a-profile)).
 - `--download-limit 850Mbit` caps the Hugging Face download
-  ([details](install-reference.md#limit-the-download-rate)).
+  ([details](install-storage.md#limit-the-download-rate)).
 
 A model that is already running keeps serving while the new model's image and
 weights are prepared. The first start on new Sparks can take 10 to 30 minutes;
@@ -67,12 +67,12 @@ request and the commands to watch logs, stop, start again or uninstall.
 
 This command installs the release the Install Builder describes. To install
 `main` or another commit, use the
-[pinned command](install-reference.md#get-the-package).
+[pinned command](install-package.md#get-the-package).
 
 ## Rings and several models
 
 On a ring, the installer applies a ConnectX driver setting (hairpin) and the
-fabric's [relay table](install-reference.md#the-relay-table) on every Spark and
+fabric's [relay table](install-fabrics.md#the-relay-table) on every Spark and
 restores both at each boot. After a reboot, `sudo sparkring fabric verify`
 checks the fabric. If `sudo sparkring status` shows `needs-attention`, run
 `sudo sparkring hairpin`.
@@ -89,11 +89,11 @@ Pairs (`--on 0,1` to `--on 6,7`) and groups across the cable to Node A
 (`--on 6-1`) work the same way. Each group serves its API on its first Spark;
 `sudo sparkring status` prints one block per group, and `--on` names the group
 for `down`, `up` and `check`
-([models on part of the fabric](install-reference.md#models-on-part-of-the-fabric)).
+([models on part of the fabric](install-fabrics.md#models-on-part-of-the-fabric)).
 
 `sudo sparkring fabric tune --execute`, run while no model serves, measures
 SIRCL's tuning table for your cables; install again afterwards
-([measure the tuning table](install-reference.md#measure-the-tuning-table)).
+([measure the tuning table](install-fabrics.md#measure-the-tuning-table)).
 
 ## Reuse a model already on disk
 
@@ -125,7 +125,7 @@ model. Installer logs are in `/var/log/sparkring/`.
 
 Node A restarts a model that stops serving. `sudo sparkring recover off --on
 GROUP` turns that off for one group, and `--no-auto-recover` installs a model
-without it ([automatic recovery](install-reference.md#automatic-recovery)).
+without it ([automatic recovery](install-models.md#automatic-recovery)).
 
 ## Security
 
@@ -133,7 +133,7 @@ The model API has no key and listens on every interface of the Spark that
 serves it: keep that Spark on a trusted network or firewall the port. Setup
 adds a WireGuard administration network and an SSH service on port 2222 for
 Node A's key, and shares Node A's Internet connection with the workers
-([details](install-reference.md#security-and-host-exposure)).
+([details](install-package.md#security-and-host-exposure)).
 
 ## Troubleshooting
 
@@ -144,7 +144,7 @@ Node A's key, and shares Node A's Internet connection with the workers
 | The plan does not use your copy | `--model-path N=PATH` |
 | `The checkpoint plan differs from the plan reviewed with --plan` | Run with `--plan` again, then `--yes` |
 | `in use. No ConnectX driver was restarted` | Stop what the message lists, then repeat |
-| A model log shows `NVMLError_Unknown` or `Can't initialize NVML` | Run the install command again ([details](install-reference.md#install-a-model)) |
+| A model log shows `NVMLError_Unknown` or `Can't initialize NVML` | Run the install command again ([details](install-models.md#install-a-model)) |
 | Deleting a copy freed no space | `sudo sparkring checkpoints --release PATH` |
 
 ## Uninstall
@@ -155,4 +155,4 @@ sudo apt remove sparkring       # on each Spark
 ```
 
 Removal stops SparkRing's services and keeps models, caches and network
-settings ([what removal keeps](install-reference.md#what-is-installed)).
+settings ([what removal keeps](install-package.md#what-is-installed)).

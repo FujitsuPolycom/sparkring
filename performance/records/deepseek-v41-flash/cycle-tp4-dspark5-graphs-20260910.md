@@ -11,7 +11,7 @@ verification off), `FULL_AND_PIECEWISE` CUDA graphs with exact capture sizes, to
 The [lever campaign](#lever-campaign-one-variable-per-rebooted-boot) that follows moved the recorded recipe to a
 430,080-token limit, `gpu-memory-utilization 0.83`, greedy draft, 64 Engram threads and
 `VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=0`; that profile carries the 400K needle and the six-hour soak.
-All four ranks were rebooted before every boot. Raw data: [`cycle-tp4-dspark5-graphs-20260910.json`](cycle-tp4-dspark5-graphs-20260910.json).
+All four ranks were rebooted before every boot. Raw data: ``cycle-tp4-dspark5-graphs-20260910.json`` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Method
 

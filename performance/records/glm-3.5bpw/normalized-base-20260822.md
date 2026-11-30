@@ -64,7 +64,7 @@ launcher can safely revalidate and reuse an exact match.
 - Pre-boundary-fix hardware summaries are not used for exact thermal claims.
 - Available memory was approximately 1.3–3.5 GB per rank during this campaign.
 - Sanitized decode and Coding Peak receipts are published in the
-  [receipt bundle](../../receipts/glm-3.5bpw/temp1/). Endpoint bindings, SSH
+  `receipt bundle` (archived in `sparkring-pre-diet-20261129.bundle`). Endpoint bindings, SSH
   targets, local paths, event logs, and unreliable hardware summaries are
   removed; each file retains a public replay command and the private source
   receipt's SHA-256 digest.

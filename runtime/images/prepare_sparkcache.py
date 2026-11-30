@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from runtime.images import derived_layer as layer, sparkcache_metrics
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCES = ROOT / "runtime/images/compositions/installer-sparkcache-8abbe9da67b8/sources.json"
+SOURCES = ROOT / "runtime/images/compositions/installer-sparkcache-4a17f1f5198e/sources.json"
 PACKAGE = layer.SITE + "sparkcache/"
 
 

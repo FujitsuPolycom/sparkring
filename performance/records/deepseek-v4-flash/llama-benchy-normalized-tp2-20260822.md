@@ -97,7 +97,7 @@ Aggregate `ctx_tg` tokens/s for the prefix-cache setup request:
 
 ## Source data
 
-The [CSV](llama-benchy-normalized-tp2-20260822.csv) contains all 104 summary
+The `CSV` (archived in `sparkring-pre-diet-20261129.bundle`) contains all 104 summary
 rows, including means, standard deviations, per-request rates, peak generation
 rates, and latency fields.
 

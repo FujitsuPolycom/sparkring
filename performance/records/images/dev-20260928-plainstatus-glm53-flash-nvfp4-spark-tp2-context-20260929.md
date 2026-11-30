@@ -42,11 +42,11 @@ brackets. Prefill (tok/s) per context length.
 Coding peak: 45.9 tok/s mean over 5 of 5 runs (42.9–47.4).
 Tool calling: 94/100 (80 passed, 5 partial, 3 failed), responsiveness 35/100 (median turn 4.5s), deployability 76/100.
 
-Files: [matrices](dev-20260928-plainstatus-glm53-flash-nvfp4-spark-tp2-context-20260929/run1-matrix.json) (runs [1](dev-20260928-plainstatus-glm53-flash-nvfp4-spark-tp2-context-20260929/run1-matrix.json), [2](dev-20260928-plainstatus-glm53-flash-nvfp4-spark-tp2-context-20260929/run2-matrix.json), [3](dev-20260928-plainstatus-glm53-flash-nvfp4-spark-tp2-context-20260929/run3-matrix.json)), [coding peak](dev-20260928-plainstatus-glm53-flash-nvfp4-spark-tp2-context-20260929/coding-peak.json), [tool calling](dev-20260928-plainstatus-glm53-flash-nvfp4-spark-tp2-context-20260929/tool-eval.json).
+Files: `matrices` (archived in `sparkring-pre-diet-20261129.bundle`) (runs `1` (archived in `sparkring-pre-diet-20261129.bundle`), `2` (archived in `sparkring-pre-diet-20261129.bundle`), `3` (archived in `sparkring-pre-diet-20261129.bundle`)), `coding peak` (archived in `sparkring-pre-diet-20261129.bundle`), `tool calling` (archived in `sparkring-pre-diet-20261129.bundle`).
 
-![Decode and prefill by context](dev-20260928-plainstatus-glm53-flash-nvfp4-spark-tp2-context-20260929/matrix.png)
+`Decode and prefill by context` (archived in `sparkring-pre-diet-20261129.bundle`)
 
-![Tool-calling results](dev-20260928-plainstatus-glm53-flash-nvfp4-spark-tp2-context-20260929/tool-calls.png)
+`Tool-calling results` (archived in `sparkring-pre-diet-20261129.bundle`)
 
 ## Conclusion
 

@@ -4,7 +4,7 @@ Status: **Experimental**. These bounded checks cover one ARM64 candidate using
 LIL R37 application sources and SparkRing integrations. They do not establish
 long-duration stability or resolve the previously observed native TP4 stall.
 
-The [machine-readable record](r37-tp4-source-upgrade.json) binds image
+The `machine-readable record` (archived in `sparkring-pre-diet-20261129.bundle`) binds image
 `sha256:beeb32253aa754cf8e22f7c054b21d659e041388a06c0427473bebe77d564f97`
 to the integrated source trees, benchmark settings and worker-log hashes.
 The tested image is published under the immutable digest in its

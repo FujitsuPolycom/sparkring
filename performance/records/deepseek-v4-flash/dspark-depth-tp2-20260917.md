@@ -16,7 +16,7 @@ only the explicit DSpark speculative-depth argument changed.
 
 The checkpoint's `dspark_block_size=5` is a lower bound, not a ceiling. A replay
 of the pinned vLLM `e2666d9a…` block-size guard rejected four and admitted five,
-six and seven. The [JSON record](dspark-depth-tp2-20260917.json) retains that
+six and seven. The `JSON record` (archived in `sparkring-pre-diet-20261129.bundle`) retains that
 source hash and the completed serving observations. Guard admission alone does
 not qualify every kernel or shape.
 

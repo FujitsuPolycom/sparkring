@@ -90,8 +90,7 @@ ARM64 rebuild of the R33 composition, and `Jovian Judgement Community R10` is
 a separate community release; the `r8` of `sparkring-glm53-jj-r8-gb10`
 numbers that builder's interface, not a release. LIL abbreviates Local
 Inference Lab in composition names such as `lil-r37-shared`, which build on
-R37; `lil` alone names a separate launcher tool
-([lil integration](../../integrations/lil/README.md)).
+R37; `lil` alone named a separate Go launcher tool that has been retired.
 
 The default tuning table's rows are the accepted defaults until a
 measurement replaces them: the `pair`, `path-4`, `cycle-4` and `cycle-8` rows

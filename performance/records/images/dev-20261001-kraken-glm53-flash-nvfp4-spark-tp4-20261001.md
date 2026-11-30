@@ -7,7 +7,7 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 ## Conditions
 
 - **Profile and image:** `glm53-flash-nvfp4-spark-tp4` on installer image `dev-20261001-kraken-cuda1342-nccl2323-status034`, selected by an explicit development image lock (`--image-lock`) with the image ID and receipts that the [installer image lock](../../../runtime/releases/dev-20261001-kraken-cuda1342-nccl2323-status034/installer-image.json) records; the image was preloaded on Node A and relayed to the other Sparks; API port 8015.
-- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 381.7 s ([installer phases](dev-20261001-kraken-glm53-flash-nvfp4-spark-tp4-20261001/install-phases.txt)).
+- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 381.7 s (`installer phases` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Cluster:** one four-Spark ring (`direct-cycle-4`).
 - **Client:** a separate machine on Node A's network sent every request.
 - **Harness:** [`accept_profile.py`](../../../performance/harnesses/acceptance/accept_profile.py) at commit `5925dfa71d34`.
@@ -20,9 +20,9 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 
 ## Result
 
-**Correctness.** 7 of 7 functional checks passed ([output](dev-20261001-kraken-glm53-flash-nvfp4-spark-tp4-20261001/functional.txt)). The screen returned 256 responses in 118.4 s: 0 degenerate, 0 failed and 0 wrong ([summary](dev-20261001-kraken-glm53-flash-nvfp4-spark-tp4-20261001/stress.json)).
+**Correctness.** 7 of 7 functional checks passed (`output` (archived in `sparkring-pre-diet-20261129.bundle`)). The screen returned 256 responses in 118.4 s: 0 degenerate, 0 failed and 0 wrong (`summary` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
-**Throughput** ([matrix](dev-20261001-kraken-glm53-flash-nvfp4-spark-tp4-20261001/tp4-matrix.json)):
+**Throughput** (`matrix` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Decode 1 / 8 / 16 streams (tok/s) | Steps/s | Tokens/step | Prefill 8K / 64K / 128K (tok/s) |
 |---|---|---|---|

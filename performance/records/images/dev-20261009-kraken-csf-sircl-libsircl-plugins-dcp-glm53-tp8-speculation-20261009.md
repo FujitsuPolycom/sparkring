@@ -30,7 +30,7 @@ acceptance-length adaptation; and the separate DFlash2 drafter with seven draft 
   (temperature 0, 30 s cells, at most 1,024 output tokens), and the time to first token of a cold 8K, 16K
   and 32K prompt (three samples each). Each run directory holds `tables.txt`, `summary.json` and the
   identifying fields of its `plan.json`
-  ([directory](dev-20261009-kraken-csf-sircl-libsircl-plugins-dcp-glm53-tp8-speculation-20261009/)).
+  (`directory` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
 | Run | Speculative configuration |
 |---|---|
@@ -71,7 +71,7 @@ levels (about 6 s or about 10 s) in every run.
 
 `mx-t8-dflash2` did not start: rank 0's engine core refused its KV cache layout while sizing the KV cache,
 "KV cache layout LBNHC cannot express this model's mixed page sizes ([16896, 83968, 147456])"
-([refusal.txt](dev-20261009-kraken-csf-sircl-libsircl-plugins-dcp-glm53-tp8-speculation-20261009/mx-t8-dflash2/refusal.txt)).
+(`refusal.txt` (archived in `sparkring-pre-diet-20261129.bundle`)).
 The drafter's sliding-window layers form a second KV cache group whose page size differs from the target's;
 vLLM expresses mixed page sizes across several groups only in a layout without the layer dimension
 outermost, and GLM-5.3's B12X DSA sparse-MLA backend accepts only `LBNHC`, which has it outermost. No

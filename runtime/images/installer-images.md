@@ -50,7 +50,7 @@ The install plan follows `derivation.parent_release` and
 [install_space.py](../host/install_space.py)): a Spark holding any image of
 that chain lacks only the layers added after it, and the plan counts them from
 the difference of the two locks' `image_bytes` and `download_bytes`
-([storage](../../docs/operations/install-reference.md#downloads-storage-and-outbound-hosts)).
+([storage](../../docs/operations/install-storage.md#downloads-storage-and-outbound-hosts)).
 The plan relies on each derived image keeping its parent's layers unchanged
 and adding its own on top, as `docker build` on the parent image produces
 them.

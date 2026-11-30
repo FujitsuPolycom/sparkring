@@ -1,7 +1,7 @@
 # Qwen QAD: bounded TP2/TP4 SparkCache qualification
 
 Status: **qualified for sequential text generation and cache restart/restore**.
-The [sanitized receipts](shared-22da81ca-tp2-tp4-cache-20260918.json) identify image
+The `sanitized receipts` (archived in `sparkring-pre-diet-20261129.bundle`) identify image
 `sha256:22da81cae0572ae2985a5c34a125db4f3cc58e871fa7e6256dffe59828f1ae5d`
 and Qwen3.8-Flash-Next NVFP4-QAD checkpoint revision
 `629bc3218833a38b475b719f34aa571666f4a03e`.

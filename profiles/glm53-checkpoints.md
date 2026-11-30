@@ -24,7 +24,7 @@ image and the image of the
 
 | Profiles | Default checkpoint | Reason |
 |---|---|---|
-| `glm53-flash-nvfp4-spark-tp2`, `glm53-flash-nvfp4-spark-tp4` | CSF (`csf`) on an image that reads it; NVFP4-Spark (`nvfp4-spark`) on every other image, 2026.10.1's among them | Installer images without the CSF sources also list them, so each image keeps a default it can serve; `--checkpoint nvfp4-spark` and `--checkpoint nvfp4-qad` select the others ([checkpoint names](../docs/operations/install-reference.md#another-checkpoint-of-a-profile)) |
+| `glm53-flash-nvfp4-spark-tp2`, `glm53-flash-nvfp4-spark-tp4` | CSF (`csf`) on an image that reads it; NVFP4-Spark (`nvfp4-spark`) on every other image, 2026.10.1's among them | Installer images without the CSF sources also list them, so each image keeps a default it can serve; `--checkpoint nvfp4-spark` and `--checkpoint nvfp4-qad` select the others ([checkpoint names](../docs/operations/install-checkpoints.md#another-checkpoint-of-a-profile)) |
 | `glm53-flash-csf-tp8` | CSF, its only checkpoint | Runs only on SIRCL ring sessions, on an image whose lock lists the pinned build |
 | `glm53-flash-spark-tp2-dcp1`, `glm53-flash-spark-tp2-dcp1-nocache`, `glm53-flash-spark-tp2-dcp1-sparkcache`, `glm53-flash-spark-tp4-dcp1`, `glm53-flash-spark-tp4-dcp1-nocache`, `glm53-flash-spark-tp4-dcp1-sparkcache`, `glm53-flash-spark-tp4-dcp4`, `glm53-flash-spark-tp4-dcp4-sparkcache` | NVFP4-Spark | Their releases, `shared-2026.09.3` and `sparkring-r33-dcp4`, are published native images with neither the `nvfp4_csf` loader nor its B12X kernels |
 | `glm53-flash-spark-tp4-switched` | NVFP4-Spark | Its release, `glm53-source`, builds its image from the [GLM source lock](../runtime/sparkring/source_image/glm53-tp4-lock.json), without the CSF sources |
@@ -57,7 +57,7 @@ profile `glm53-flash-nvfp4-spark-tp2` installs the same QAD revision with
 524,288-token context window to make room for its larger weights; that entry
 is implemented, measured on one pair, and the pair does not offer the NVIDIA
 checkpoint
-([names, settings and status](../docs/operations/install-reference.md#another-checkpoint-of-a-profile)).
+([names, settings and status](../docs/operations/install-checkpoints.md#another-checkpoint-of-a-profile)).
 
 The [Spark target record](glm53-target-variants.json) owns its runtime revision,
 metadata hashes and checkpoint identity. R35/R37 host launchers incorporate the

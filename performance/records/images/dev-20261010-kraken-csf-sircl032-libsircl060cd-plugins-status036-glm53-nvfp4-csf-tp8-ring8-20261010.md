@@ -50,7 +50,7 @@ measurement waits for the owner.
   temperature 0; 30 s cells of at most 1,024 output tokens; contexts 0, 16K
   and 32K; 1, 2, 4 and 8 streams; one observation per cell.
 - **Time to first token:** cold, median of the valid samples.
-- **Raw files:** [tables.txt, summary.json and source.json](dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036-glm53-nvfp4-csf-tp8-ring8-20261010/).
+- **Raw files:** `tables.txt, summary.json and source.json` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Result
 

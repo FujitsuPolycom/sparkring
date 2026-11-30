@@ -24,7 +24,7 @@ image downloads only the added layers: 692 KiB for 2026.10.5 over 2026.10.4,
 default first, with the GitHub release that published it, its transports and
 the profiles it runs. `--image` accepts a release tag (`2026.10.2`), a full
 image name, or a part of the name that only one image has
-([Another image](install-reference.md#another-image)).
+([Another image](install-models.md#another-image)).
 
 ## Installer image
 
@@ -41,7 +41,7 @@ five SparkCache profiles (research-only):
 `qwen38-flash-next-csf-sparkcache-tp2`, `glm53-flash-nvfp4-sparkcache-crc32-tp2`
 and `glm53-flash-nvfp4-sparkcache-crc32-tp4`, which take `--sparkcache-size`,
 `--sparkcache-integrity` and `--sparkcache-debug`
-([install reference](install-reference.md#serving-image-and-profiles)).
+([install reference](install-models.md#serving-image-and-profiles)).
 Transports and default checkpoints are the 2026.10.4 image's.
 
 Status: **implemented**, release maturity candidate. Two SparkCache profiles
@@ -68,7 +68,7 @@ adds these layers to the [2026.10.2 image](#2026102-installer-image):
 On a fabric that `sudo sparkring setup` recorded, `sparkring install` runs
 profiles on this image with SIRCL ring sessions and NCCL off, and on the
 prepared RoCE transport elsewhere
-([transport and receipts](install-reference.md#transport-and-receipts)).
+([transport and receipts](install-models.md#transport-and-receipts)).
 The GLM-5.3-Flash two- and four-Spark profiles and `qwen38-flash-next-tp2`
 install their CSF checkpoints by default
 ([default checkpoint by profile](../../profiles/glm53-checkpoints.md#default-checkpoint-by-profile)).
@@ -116,7 +116,7 @@ SIRCL layer, so its deployments run on the prepared RoCE transport. Its
 | CUDA 13.4.2 and NCCL 2.32.3 | CUDA runtime and the NCCL library the installer selects |
 | Prepared RoCE transport (`tp2-rocenante-adaptive-prepared`) | Collectives over RoCE through B12X's RoCE communication package, RoCEnante, on two- and four-Spark profiles ([prepared transport](../../integrations/vllm/rocenante_prepared/README.md)). All Sparks of a deployment must run the same image |
 | runtime-status 0.3.4 | The [model status page](dashboard.md) at `/v1/sparkring/status/view` on the model API port |
-| SparkRing vLLM and B12X changes | B12X [selection-cache reconciliation](../../integrations/b12x/selection_cache/README.md), the [tool-result contract](../../integrations/vllm/tool_choice_contract/README.md), the shared-memory reader window that `--save-cpu` sets ([serving settings](install-reference.md#serving-settings)), MiMo-V2.6 vision attention sinks ([derive_mimo_vision.py](../../runtime/images/derive_mimo_vision.py)), and Qwen decode and host-to-device staging fixes |
+| SparkRing vLLM and B12X changes | B12X [selection-cache reconciliation](../../integrations/b12x/selection_cache/README.md), the [tool-result contract](../../integrations/vllm/tool_choice_contract/README.md), the shared-memory reader window that `--save-cpu` sets ([serving settings](install-models.md#serving-settings)), MiMo-V2.6 vision attention sinks ([derive_mimo_vision.py](../../runtime/images/derive_mimo_vision.py)), and Qwen decode and host-to-device staging fixes |
 
 The [publication record](../../runtime/releases/dev-20261004-kraken-cuda1342-nccl2323-status034/publication.json)
 names the base image and the layers.

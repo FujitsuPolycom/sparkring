@@ -198,6 +198,17 @@ def test_bundle_converts_private_v24_manifest_and_supplies_health_files(
         },
     )
 
+    support_root = tmp_path / "repo"
+    support_vllm = support_root / "integrations" / "vllm"
+    support_here = support_vllm / "rocenante"
+    support_here.mkdir(parents=True)
+    for name in sorted(build_bundle.SUPPLIED_SIRCL_SUPPORT):
+        (support_vllm / name).write_bytes((name + "\n").encode())
+    for item in build_bundle.HERE.iterdir():
+        if item.is_file():
+            (support_here / item.name).write_bytes(item.read_bytes())
+    monkeypatch.setattr(build_bundle, "HERE", support_here)
+
     output = tmp_path / "composed"
     manifest = build_bundle.build(base, b12x, output)
 

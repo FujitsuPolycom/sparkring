@@ -232,7 +232,7 @@ does not replace the canonical environment. Apply it after the canonical file
 only for an authorized matched A/B, and resolve both direct peer addresses
 against the device named beside each address. The offline plan and evidence
 requirements are documented in
-[`docs/DEEPSEEK_V4_FLASH_SIRCL_AB.md`](../../docs/DEEPSEEK_V4_FLASH_SIRCL_AB.md).
+`docs/DEEPSEEK_V4_FLASH_SIRCL_AB.md` (archived in `sparkring-pre-diet-20261129.bundle`).
 The environment overlay is not sufficient by itself: both generated A/B
 commands require the same six read-only, SHA-bound runtime mounts for the
 vLLM capture overlays and SIRCL implementation. The control leaves their

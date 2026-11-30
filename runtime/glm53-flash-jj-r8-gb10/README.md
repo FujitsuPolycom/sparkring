@@ -147,7 +147,7 @@ ${EDITOR:-vi} "$HOME/glm53-flash.env"
 
 Replace every `REPLACE` value and set both primary RDMA devices for each rank.
 Device slot 0 reaches rank XOR 1; slot 1 reaches rank XOR 3. With the
-[documented cabling](../../docs/GLM53_SPARK_MESH_HOST_SETUP.md), even ranks use
+[documented cabling](../../docs/operations/host-preparation.md), even ranks use
 `rocep1s0f0`/`rocep1s0f1` and odd ranks use `rocep1s0f1`/`rocep1s0f0`.
 Apply the same slot ordering to secondary peers and device functions.
 The secondary values select
@@ -547,7 +547,7 @@ timeout while allocation progresses. The monitor exports both
 
 An unhealthy result does not restart the cluster. Use the deployment's
 coordinated stop/recovery procedure after collecting all worker-thread stacks.
-See [the executor-stall investigation](../../docs/ISSUE224_ENGINE_STALL.md).
+See the executor-stall investigation (archived in `sparkring-pre-diet-20261129.bundle`).
 For isolation of the pinned B12X indexer's histogram-publication race, the
 launcher accepts `B12X_FUSED_INDEXER=0` and forwards it to the container. Use a
 separate JIT cache namespace and coordinated restart on all ranks. This bypass
@@ -556,7 +556,7 @@ The image builder applies the GPU-tested publication barrier and compile-cache
 revision through `patch_indexer_barrier.py` before generating the B12X source
 manifest. A [published child image](hotfix/README.md) includes this correction,
 sampling/reasoning readiness warmup, and output-stall detection. The default
-image pins remain unchanged. See [the source trace and fix](../../docs/ISSUE224_INDEXER_BARRIER.md).
+image pins remain unchanged. See the source trace and fix (archived in `sparkring-pre-diet-20261129.bundle`).
 
 Idle KV retention is warning-only. The default 330-second warning interval is
 longer than the GLM profile's 300-second shared-prefix lease, so an intentional

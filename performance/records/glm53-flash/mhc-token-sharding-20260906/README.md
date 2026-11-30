@@ -27,7 +27,7 @@ recover launch memory; driver/kernel, CPU governor, and reported GPU application
 and maximum clocks matched peers afterward. The first sharded startup failed;
 the unchanged image passed on retry. Requests use concurrency one, temperature
 zero, one output token, unique prefixes, exact prompt usage, and zero cached
-tokens. Full conditions and source identities are in [the record](mhc-evidence.json).
+tokens. Full conditions and source identities are in `the record` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Measurement
 
@@ -38,9 +38,9 @@ idle gates passed; one shape-warmup cycle is excluded. Three measurements per
 shape produce median, min, and max TTFT. Throughput is prompt tokens divided by
 median TTFT; change is `100 * (control TTFT / sharded TTFT - 1)`.
 
-Raw [control rows](mhc-control-prefill.json), [sharded rows](mhc-candidate-prefill.json),
-and [all-rank activation records](mhc-activation.json) are retained exactly.
-[Provenance](provenance.json) binds the public files and retained historical
+Raw `control rows` (archived in `sparkring-pre-diet-20261129.bundle`), `sharded rows` (archived in `sparkring-pre-diet-20261129.bundle`),
+and `all-rank activation records` (archived in `sparkring-pre-diet-20261129.bundle`) are retained exactly.
+`Provenance` (archived in `sparkring-pre-diet-20261129.bundle`) binds the public files and retained historical
 harness copy; it is not a signed execution-time attestation.
 
 ## Result

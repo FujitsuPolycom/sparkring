@@ -34,7 +34,7 @@ PLE group and one attention group with 12 QSA layers plus BF16 MTP. The
 corrected composition requires hardware qualification of incremental saves
 and restored outputs. Prefix-cache retention remains at vLLM's default zero.
 
-The [source composition](../../runtime/images/compositions/installer-sparkcache-3daf882e358b/README.md)
-pins SparkCache `3daf882e358b0c0846f14b44122204a8774f2f66`. Checkpoint and native-library pins
+The current [source composition](../../runtime/images/compositions/installer-sparkcache-4a17f1f5198e/README.md)
+supersedes the earlier `3daf882e358b` snapshot. Checkpoint and native-library pins
 are unchanged. The normalized worker identity misses entries written by
 SparkCache a136fc5 with wrapper metadata. Build and qualify the image before selecting its local lock.

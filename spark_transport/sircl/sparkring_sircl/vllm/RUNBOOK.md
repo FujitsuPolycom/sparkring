@@ -74,7 +74,7 @@ or the profile's value applies; `plan` shows which):
 | `--nccl-debug` (implied by `--require-no-nccl`) | `NCCL_DEBUG=INFO`, `NCCL_DEBUG_SUBSYS=INIT` | NCCL logs every communicator it creates |
 | `--mhc-prefill-shard off` | `VLLM_GLM53_MHC_PREFILL_SHARD=0` | section "mHC prefill sharding" |
 | `--b12x-cache-dir CONTAINERPATH` | `B12X_COMPILE_CACHE_DIR` | where B12X compiles its kernels; must lie outside the read-only mounts |
-| `--reasoning-effort LEVEL` | rank 0's `--default-chat-template-kwargs '{"reasoning_effort":"LEVEL"}'` | effort of requests that name none; LEVEL must be a level `profiles/thinking.json` records for the checkpoint (GLM-5.3-Flash: `low`, `high`, `max`); SparkRing's installer sets it the same way ([install reference](../../../../docs/operations/install-reference.md#thinking)) |
+| `--reasoning-effort LEVEL` | rank 0's `--default-chat-template-kwargs '{"reasoning_effort":"LEVEL"}'` | effort of requests that name none; LEVEL must be a level `profiles/thinking.json` records for the checkpoint (GLM-5.3-Flash: `low`, `high`, `max`); SparkRing's installer sets it the same way ([install reference](../../../../docs/operations/install-models.md#thinking)) |
 | `--env KEY=VALUE` | any other variable, every rank | replaces the profile's value (the plan shows `<profile's value> -> <value> (--env)`); refuses every `SIRCL_*` variable, naming its option, and the other variables the launcher sets: `PYTHONPATH`, `VLLM_PLUGINS`, `B12X_COMPILE_CACHE_DIR`, the addresses and interfaces, `NCCL_IB_HCA`, `VLLM_GLM53_MHC_PREFILL_SHARD` and the transport switches |
 
 The launcher leaves `SIRCL_POST_ORDER` unset, so each session posts its lanes

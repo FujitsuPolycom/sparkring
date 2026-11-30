@@ -13,7 +13,7 @@ a 20-second measurement window. Contexts are 8K, 32K, and 64K tokens. Each
 column below is their equally weighted arithmetic mean, not per-request
 throughput and not a mean of repeated benchmark runs.
 
-The [sanitized matrices](spark-mtp3-compute-matrices-20260905.json) retain all
+The `sanitized matrices` (archived in `sparkring-pre-diet-20261129.bundle`) retain all
 cell values, acceptance lengths, prefill scouts, configuration labels, full
 compute-image identities, and hashes of the original receipts. The historical
 mesh reference is identified by its benchmark receipt; its filename contains

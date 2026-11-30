@@ -59,7 +59,7 @@ restart, and persistent-cache checks were not repeated on the public image ID.
 
 ## Measurement
 
-[Sanitized per-run samples](spark-mtp3-nvfp4-proposal-samples-20260905.json)
+`Sanitized per-run samples` (archived in `sparkring-pre-diet-20261129.bundle`)
 include all decode windows, token counts, per-context prefill scouts, and
 recorded settings for the two control and three proposal repetitions.
 Each decode cell requests five seconds of warmup, allows 900 seconds to reach
@@ -87,7 +87,7 @@ the harness's aggregate sequence steps per second, computed from drafted and
 non-speculative request work. It is not a count of batched engine iterations.
 Speculative acceptance can move raw tokens per second, so both metrics are
 reported. The machine-readable values and receipt hashes are in
-[`spark-mtp3-nvfp4-proposal-head-20260905.json`](spark-mtp3-nvfp4-proposal-head-20260905.json).
+``spark-mtp3-nvfp4-proposal-head-20260905.json`` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 Proposal-head receipt hashes:
 

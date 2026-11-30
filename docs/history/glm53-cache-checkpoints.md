@@ -24,7 +24,7 @@ gate requires a rebuilt image and separate startup verification.
 
 ## Prerequisites
 
-Use four NVIDIA Sparks with the [managed mesh host setup](../GLM53_SPARK_MESH_HOST_SETUP.md).
+Use four NVIDIA Sparks with the [managed mesh host setup](../operations/host-preparation.md).
 The model uses TP4/DCP4 and native MTP depth three. Keep the reviewed fabric,
 driver, GID and interface settings; this guide does not reconfigure NICs.
 Follow [host prerequisites](../operations/prerequisites.md#four-spark-managed-hardware-forwarded-mesh),

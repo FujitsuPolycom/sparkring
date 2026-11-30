@@ -31,7 +31,7 @@ It does not change published image selections or serving deployments.
 `sparkring install` runs every installer profile on release 2026.10.5's image,
 `dev-20261016-sparkcache-4a17f1f5198e-status038`, unless `--image` selects
 another; `--image 2026.10.2` selects the rollback image, release 2026.10.2's
-([serving image and profiles](../../docs/operations/install-reference.md#serving-image-and-profiles),
+([serving image and profiles](../../docs/operations/install-models.md#serving-image-and-profiles),
 [builders](installer-images.md)).
 
 [Shared runtime 2026.09.3](../releases/shared-2026.09.3/README.md) is selected by
@@ -41,7 +41,7 @@ GLM Spark and QAD are separate checkpoint choices. The release record covers
 bounded text/media and restart checks, including all-rank persistent-cache
 restore. It retains full-context, stability and other-model limits.
 
-The [shared ARM64 serving candidate](../releases/shared-2026.09.0-rc.1/README.md)
+The [shared ARM64 serving release](../releases/shared-2026.09.3/README.md)
 publishes pinned vLLM/B12X integration and isolated SGLang, with a verified
 anonymous digest pull;
 [bounded Qwen TP2/TP4 text and SparkCache restart/restore checks passed](../../performance/records/qwen38-flash-next/shared-22da81ca-tp2-tp4-cache-20260918.md).
@@ -54,7 +54,7 @@ GHCR Packages stores the image. The candidate guide owns its digest, scope and l
 
 | Package / runtime | Profile | Details |
 |---|---|---|
-| SparkRing shared ARM64 `shared-2026.09.0-rc.1` | Bounded Qwen TP2/TP4 text/cache and DeepSeek text checks; GLM limitations retained | [Digest pull, source records and qualification](../releases/shared-2026.09.0-rc.1/README.md) |
+| SparkRing shared ARM64 `shared-2026.09.3` | Bounded Qwen TP2/TP4 text/cache and GLM SparkCache checks | [Digest pull, source records and qualification](../releases/shared-2026.09.3/README.md) |
 | Local SparkRing vLLM + SGLang composition | DeepSeek-V4.1-Flash SGLang passed bounded TP4 checks; Qwen vLLM payload preserved | [Runtime isolation, build inputs and validation scope](../deepseek-v41-sglang/combined-image/README.md) |
 | Published SparkRing R37 ARM64 | GLM-5.3-Flash TP4/DCP1 cache-on bounded checks; other selections experimental | [Published composition and quickstarts](compositions/lil-r37-glm-spark/README.md) |
 | Published SparkRing R35 ARM64 | GLM-5.3-Flash TP2/TP4 fallback; bounded checks do not establish long-duration stability | [Pull and launch instructions](../../docs/operations/r35-local-launch.md) |

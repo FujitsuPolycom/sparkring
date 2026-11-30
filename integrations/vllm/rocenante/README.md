@@ -69,8 +69,8 @@ RoCEnante is Local Inference Lab's communication implementation, not a
 SparkRing invention. Credit includes Luke (`lukealonso`), the project's
 contributors, and PR author `original-el8`. The included implementation derives from
 [B12X PR 295](https://github.com/local-inference-lab/b12x/pull/295).
-[`third_party/b12x_roce`](../../../third_party/b12x_roce/README.md) contains
-the selected modified source, provenance, and retained Apache-2.0 license.
+[`integrations/vllm/rocenante_prepared`](../rocenante_prepared/README.md) contains
+the maintained prepared transport source and retained Apache-2.0 license.
 [vLLM PR 597](https://github.com/local-inference-lab/vllm/pull/597) supplied
 integration ideas, including rank-wide agreement and post-step health checks;
 the adapter here is bound to the separately pinned serving runtime. Neither

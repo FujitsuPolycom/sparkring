@@ -3,7 +3,8 @@ from __future__ import annotations
 import pytest
 
 import spark_cudagraph_bucket_contract as contract
-import spark_tp4_query_contract as transport_contract
+
+ABSOLUTE_MAX_QUERY_ROWS = 40
 
 
 def test_initial_prefill_policy_covers_observed_shapes_with_bounded_padding() -> None:
@@ -83,13 +84,9 @@ def test_current_decode_and_prefill_buckets_remain_separate() -> None:
 
 
 def test_prefill_graph_policy_does_not_expand_native_transport() -> None:
-    assert transport_contract.ABSOLUTE_MAX_QUERY_ROWS == 40
-    assert max(contract.DECODE_CAPTURE_BUCKETS) == (
-        transport_contract.ABSOLUTE_MAX_QUERY_ROWS
-    )
-    assert min(contract.DEFAULT_PREFILL_PIECEWISE_BUCKETS) > (
-        transport_contract.ABSOLUTE_MAX_QUERY_ROWS
-    )
+    assert ABSOLUTE_MAX_QUERY_ROWS == 40
+    assert max(contract.DECODE_CAPTURE_BUCKETS) == ABSOLUTE_MAX_QUERY_ROWS
+    assert min(contract.DEFAULT_PREFILL_PIECEWISE_BUCKETS) > ABSOLUTE_MAX_QUERY_ROWS
 
 
 def test_policy_allows_a_future_broader_bounded_bucket_set() -> None:

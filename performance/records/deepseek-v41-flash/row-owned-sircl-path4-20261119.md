@@ -36,7 +36,7 @@ measured from request submission to the first text delta. Every request
 reported zero cached prompt tokens and returned one output token. Decode
 used three 384-token runs of the same short prompt at temperature zero,
 measured after the first token. DSpark accepted 775 of 1,603 drafted
-tokens over those runs. [Sample data](row-owned-sircl-path4-20261119.jsonl)
+tokens over those runs. `Sample data` (archived in `sparkring-pre-diet-20261129.bundle`)
 
 The 16K samples cleared 6,000 tok/s. The 64K and 128K samples remained
 below that mark. The earlier [cycle trial](row-owned-full-head-ring-20261119.md#decode-only-graph-trial)
@@ -47,7 +47,7 @@ used a different transport and topology.
 A separate probe ran each workload twice with 384 output tokens. The
 median rates distinguish decode after the first token from request
 throughput including prefill. The sampled runs used temperature one and
-fixed seeds. [Sample data](row-owned-sircl-path4-20261119.jsonl)
+fixed seeds. `Sample data` (archived in `sparkring-pre-diet-20261129.bundle`)
 
 | Prompt and temperature | Decode tok/s | End-to-end tok/s |
 |---|---:|---:|
@@ -99,7 +99,7 @@ TP and EP again reported `nccl=none`, `pynccl=skipped` and zero NCCL calls.
 Both fixed prompts returned the reference first token. Prefix continuation
 reused 7,936 tokens and a concurrent 64-token decode finished during an
 unaligned prefill. The serving trial used manual containers. The installer
-plan was verified offline. [Sample data](row-owned-sircl-path4-20261119.jsonl)
+plan was verified offline. `Sample data` (archived in `sparkring-pre-diet-20261129.bundle`)
 
 Two temperature-one requests per workload measured 59.45 short-prompt
 and 49.84 8K decode tok/s after the first token. The earlier probe
@@ -127,4 +127,4 @@ three 384-token runs. All ranks recorded native chain column gathers and
 zero NCCL calls. The two fixed prompts matched their reference first
 tokens. Prefix continuation reused 7,936 tokens, and an unaligned prefill
 completed during a concurrent 64-token decode.
-[Sample data](row-owned-sircl-path4-20261119.jsonl)
+`Sample data` (archived in `sparkring-pre-diet-20261129.bundle`)

@@ -21,7 +21,7 @@ Find the page for what you want to do.
 - [Status dashboard](operations/dashboard.md): each model's status page and
   the ring dashboard on Node A (`sparkring dashboard`, port 8090).
 - [Install reference](operations/install-reference.md): serving settings,
-  checkpoints, [two models on one ring](operations/install-reference.md#two-models-on-one-ring),
+  checkpoints, [two models on one ring](operations/install-fabrics.md#two-models-on-one-ring),
   storage and security.
 - [Enhancements by model](../performance/enhancements.md): every speed
   enhancement, how to enable it and its measured gain; check a deployment
@@ -31,7 +31,7 @@ Find the page for what you want to do.
 
 - [Install troubleshooting](operations/install.md#troubleshooting): common
   messages and their fixes.
-- [When a model stops serving](operations/install-reference.md#when-a-model-stops-serving):
+- [When a model stops serving](operations/install-models.md#when-a-model-stops-serving):
   automatic recovery and the admin tunnel.
 - [Ring networking](operations/fabric-repair.md): inspect and repair fabric
   routing.

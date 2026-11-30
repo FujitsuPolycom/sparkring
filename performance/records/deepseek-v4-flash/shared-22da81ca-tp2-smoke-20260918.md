@@ -5,7 +5,7 @@ shared image with Docker configuration ID
 `sha256:22da81cae0572ae2985a5c34a125db4f3cc58e871fa7e6256dffe59828f1ae5d`
 started DeepSeek-V4-Flash-0731 on two NVIDIA GB10 nodes and returned the correct
 answer `42` to a multiplication prompt. The response ended normally after two
-completion tokens. [Machine-readable evidence](shared-22da81ca-tp2-smoke-20260918.json)
+completion tokens. `Machine-readable evidence` (archived in `sparkring-pre-diet-20261129.bundle`)
 records checkpoint metadata and receipt hashes.
 
 | Setting | Tested value |

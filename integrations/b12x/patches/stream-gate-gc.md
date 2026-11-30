@@ -1,7 +1,7 @@
 # Automatic collection during CUDA autotuning
 
 Status: **qualified for the bounded CUDA reproducer and Qwen TP2/TP4 startup
-and retained-restart checks** in [SparkRing 2026.09.2](../../../runtime/releases/shared-2026.09.2/qualification.json).
+and retained-restart checks** in [SparkRing 2026.09.3](../../../runtime/releases/shared-2026.09.3/qualification.json).
 The linked record identifies the exact image, settings and limits; this is not
 a guarantee against every CUDA or driver stall.
 
@@ -51,4 +51,4 @@ opens, without watchdog intervention. On an unpatched control image, `--mode all
 compares direct destruction, automatic cyclic collection, and scoped collection
 deferral. Direct-reference destruction remains outside the guard's contract.
 This is a correctness check, not a throughput benchmark. Full-model startup and
-restart evidence is recorded separately in the [release correctness summary](../../../runtime/releases/shared-2026.09.2/correctness.json).
+restart evidence is recorded separately in the [release correctness summary](../../../runtime/releases/shared-2026.09.3/correctness.json).

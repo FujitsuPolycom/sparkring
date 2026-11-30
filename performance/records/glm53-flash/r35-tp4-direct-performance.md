@@ -5,7 +5,7 @@ They are **performance evidence, not stability qualification**. A native TP4
 collective stall observed during serving remains unresolved. Long-duration
 stability testing is deferred; these records do not establish a stable release.
 
-The [measurement record](r35-tp4-direct-performance.json) contains exact image,
+The `measurement record` (archived in `sparkring-pre-diet-20261129.bundle`) contains exact image,
 model revision, source identities, raw-result hashes, settings and ranges.
 Raw files are retained locally because they contain private deployment metadata;
 the record includes the curated measurements needed to read these results.
@@ -65,7 +65,7 @@ validation, with `kv_computed` accounting and no invalid result reason. Model
 kernels were warm; KV prefixes were cold. SparkCache remained enabled, but these
 measurements do not test cache reuse or restart restoration.
 
-A separate [managed restart record](r35-managed-restart.json) verifies one
+A separate `managed restart record` (archived in `sparkring-pre-diet-20261129.bundle`) verifies one
 coordinated four-rank restart. Every worker restored the 8K prefix; the request
 returned the expected answer with 8,192 cached tokens and zero recreated cache
 tokens in 0.72 seconds. This bounded check does not establish long-run stability.

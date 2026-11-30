@@ -7,7 +7,7 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 ## Conditions
 
 - **Profile and image:** `glm53-flash-nvfp4-spark-tp2` on installer image `dev-20260930-spinwait-cuda1342-nccl2323-status033`, selected by [`release.json`](../../../runtime/releases/dev-20260930-spinwait-cuda1342-nccl2323-status033/release.json); API port 8000.
-- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 336.6 s ([installer phases](dev-20260930-spinwait-glm53-flash-nvfp4-spark-tp2-nvfp4-qad-20261001/install-phases.txt)).
+- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 336.6 s (`installer phases` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Checkpoint:** `--checkpoint nvfp4-qad`: the main model on B12X as with NVFP4-Spark, the draft's MXFP8 experts on the Humming MoE backend, 5 GiB of KV cache per Spark instead of the profile's 10 GiB, and a 524,288-token context window instead of 1,048,576. vLLM reported a KV cache of 736,274 tokens, 1.40 requests at the full context; model loading took 93.65 GiB on rank 0.
 - **Cluster:** one directly cabled Spark pair (`direct-pair-2`).
 - **Client:** a separate machine on Node A's network sent every request.
@@ -21,9 +21,9 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 
 ## Result
 
-**Correctness.** 7 of 7 functional checks passed ([output](dev-20260930-spinwait-glm53-flash-nvfp4-spark-tp2-nvfp4-qad-20261001/functional.txt)). The screen returned 256 responses in 198.6 s: 0 degenerate, 0 failed and 0 wrong ([summary](dev-20260930-spinwait-glm53-flash-nvfp4-spark-tp2-nvfp4-qad-20261001/stress.json)).
+**Correctness.** 7 of 7 functional checks passed (`output` (archived in `sparkring-pre-diet-20261129.bundle`)). The screen returned 256 responses in 198.6 s: 0 degenerate, 0 failed and 0 wrong (`summary` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
-**Throughput** ([matrix](dev-20260930-spinwait-glm53-flash-nvfp4-spark-tp2-nvfp4-qad-20261001/tp2-matrix.json)):
+**Throughput** (`matrix` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Decode 1 / 8 / 16 streams (tok/s) | Steps/s | Tokens/step | Prefill 8K / 64K / 128K (tok/s) |
 |---|---|---|---|
@@ -33,7 +33,7 @@ Benchmark request errors: 0.
 
 README profile table values: decode 1 / 8 / 16 users 30.7 / 94 / 96 tok/s, prefill 64K 2,497 tok/s. The profile serves at most 8 requests at a time, so 16 streams measure 8.
 
-**Node A memory.** After the acceptance run, Node A had 4.34 GiB of `MemAvailable`. One request with 8 unseen random-noise images (29,555 prompt tokens), run by the GLM memory record's [`image_load.py`](../glm53-flash/installer-memory-20260929/programs/image_load.py) under its [`guarded.py`](../glm53-flash/installer-memory-20260929/programs/guarded.py) with a 1.2 GiB floor, took Node A to a low of 2.19 GiB, and it settled at 3.0 GiB; the guard did not fire. The [GLM memory record](../glm53-flash/installer-memory-20260929.md) measured the same step on the NVFP4-Spark pair profile from 4.11 to 1.99 GiB.
+**Node A memory.** After the acceptance run, Node A had 4.34 GiB of `MemAvailable`. One request with 8 unseen random-noise images (29,555 prompt tokens), run by the GLM memory record's ``image_load.py`` (archived in `sparkring-pre-diet-20261129.bundle`) under its ``guarded.py`` (archived in `sparkring-pre-diet-20261129.bundle`) with a 1.2 GiB floor, took Node A to a low of 2.19 GiB, and it settled at 3.0 GiB; the guard did not fire. The [GLM memory record](../glm53-flash/installer-memory-20260929.md) measured the same step on the NVFP4-Spark pair profile from 4.11 to 1.99 GiB.
 
 ## Conclusion
 

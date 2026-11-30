@@ -79,7 +79,11 @@ def prepare(bundle: Path, context: Path, compute: Path | None = None) -> dict:
     base_path = (HERE / profile["image_pins"]).resolve()
     base = read_json(base_path)
     records = verify_bundle(bundle, profile["canonical_bundle_manifest_sha256"])
-    marker = (HERE / profile["marker"]["source"]).resolve()
+    marker_rel = profile["marker"]["source"].replace(
+        "spark_transport/experiments/cx7_hairpin_diagonal/",
+        "spark_transport/fabric/cx7_hairpin_diagonal/",
+    )
+    marker = (HERE / marker_rel).resolve()
     if sha256(marker) != profile["marker"]["source_sha256"]:
         raise ValueError("RDMA transmit marker source differs from the profile pin")
     files = {
@@ -94,8 +98,7 @@ def prepare(bundle: Path, context: Path, compute: Path | None = None) -> dict:
         "receipts/sparkring/LICENSE": ROOT / "LICENSE",
         "receipts/sparkring/NOTICE": ROOT / "NOTICE",
         "receipts/sparkring/THIRD_PARTY_NOTICES.md": ROOT / "THIRD_PARTY_NOTICES.md",
-        "receipts/b12x-roce-LICENSE": ROOT / "third_party/b12x_roce/LICENSE",
-        "receipts/b12x-roce-provenance.json": ROOT / "third_party/b12x_roce/provenance.json",
+        "receipts/b12x-roce-LICENSE": ROOT / "integrations/vllm/rocenante_prepared/LICENSE",
         f"bundle/{MANIFEST}": bundle / MANIFEST,
     }
     files.update({f"bundle/{record['path']}": bundle / record["path"] for record in records})

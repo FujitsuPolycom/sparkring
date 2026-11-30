@@ -1,7 +1,7 @@
 # Qwen QAD TP4 prefill attribution
 
 Status: **research-only** measurement. The
-[trace summary](qad-tp4-prefill-attribution.json) records a cold 16,384-token
+`trace summary` (archived in `sparkring-pre-diet-20261129.bundle`) records a cold 16,384-token
 request with one output token on four GB10 nodes, QAD revision
 `629bc3218833a38b475b719f34aa571666f4a03e`, R37, TP4/DCP1 and MTP3.
 The bounded collective policy remained enabled. Unprofiled request time was

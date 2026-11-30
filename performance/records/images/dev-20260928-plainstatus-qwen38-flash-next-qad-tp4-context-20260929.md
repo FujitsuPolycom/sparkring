@@ -42,11 +42,11 @@ brackets. Prefill (tok/s) per context length.
 Coding peak: 102.3 tok/s mean over 5 of 5 runs (93.6–108.5).
 Tool calling: 91/100 (76 passed, 8 partial, 4 failed), responsiveness 62/100 (median turn 2.2s), deployability 82/100.
 
-Files: [matrices](dev-20260928-plainstatus-qwen38-flash-next-qad-tp4-context-20260929/run1-matrix.json) (runs [1](dev-20260928-plainstatus-qwen38-flash-next-qad-tp4-context-20260929/run1-matrix.json), [2](dev-20260928-plainstatus-qwen38-flash-next-qad-tp4-context-20260929/run2-matrix.json), [3](dev-20260928-plainstatus-qwen38-flash-next-qad-tp4-context-20260929/run3-matrix.json)), [coding peak](dev-20260928-plainstatus-qwen38-flash-next-qad-tp4-context-20260929/coding-peak.json), [tool calling](dev-20260928-plainstatus-qwen38-flash-next-qad-tp4-context-20260929/tool-eval.json).
+Files: `matrices` (archived in `sparkring-pre-diet-20261129.bundle`) (runs `1` (archived in `sparkring-pre-diet-20261129.bundle`), `2` (archived in `sparkring-pre-diet-20261129.bundle`), `3` (archived in `sparkring-pre-diet-20261129.bundle`)), `coding peak` (archived in `sparkring-pre-diet-20261129.bundle`), `tool calling` (archived in `sparkring-pre-diet-20261129.bundle`).
 
-![Decode and prefill by context](dev-20260928-plainstatus-qwen38-flash-next-qad-tp4-context-20260929/matrix.png)
+`Decode and prefill by context` (archived in `sparkring-pre-diet-20261129.bundle`)
 
-![Tool-calling results](dev-20260928-plainstatus-qwen38-flash-next-qad-tp4-context-20260929/tool-calls.png)
+`Tool-calling results` (archived in `sparkring-pre-diet-20261129.bundle`)
 
 ## Conclusion
 

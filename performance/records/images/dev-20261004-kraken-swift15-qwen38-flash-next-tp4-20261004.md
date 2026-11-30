@@ -7,7 +7,7 @@ Status: **research-only; all 7 functional checks passed; a 256-request correctne
 ## Conditions
 
 - **Profile and image:** `swift15-qwen38-flash-next-tp4` on installer image `dev-20261004-kraken-cuda1342-nccl2323-status034`, selected by an explicit development image lock (`--image-lock`) with the image ID and receipts that the [installer image lock](../../../runtime/releases/dev-20261004-kraken-cuda1342-nccl2323-status034/installer-image.json) records; the image was loaded on every Spark before the installation; API port 8015.
-- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. An installation with the same profile and image lock, for the [decode matrices](dev-20261004-kraken-matrix-20261004.md), had started this deployment 2 h 22 min earlier, and it was still serving, so Node 0's API readiness step took 0.5 s ([installer phases](dev-20261004-kraken-swift15-qwen38-flash-next-tp4-20261004/install-phases.txt)).
+- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. An installation with the same profile and image lock, for the [decode matrices](dev-20261004-kraken-matrix-20261004.md), had started this deployment 2 h 22 min earlier, and it was still serving, so Node 0's API readiness step took 0.5 s (`installer phases` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Cluster:** one four-Spark ring (`direct-cycle-4`).
 - **Client:** a separate machine on Node A's network sent every request.
 - **Harness:** [`accept_profile.py`](../../../performance/harnesses/acceptance/accept_profile.py) at commit `9bcc9ca18b19`.
@@ -20,9 +20,9 @@ Status: **research-only; all 7 functional checks passed; a 256-request correctne
 
 ## Result
 
-**Correctness.** 7 of 7 functional checks passed ([output](dev-20261004-kraken-swift15-qwen38-flash-next-tp4-20261004/functional.txt)). The screen returned 256 responses in 84.3 s: 0 degenerate, 0 failed and 0 wrong ([summary](dev-20261004-kraken-swift15-qwen38-flash-next-tp4-20261004/stress.json)).
+**Correctness.** 7 of 7 functional checks passed (`output` (archived in `sparkring-pre-diet-20261129.bundle`)). The screen returned 256 responses in 84.3 s: 0 degenerate, 0 failed and 0 wrong (`summary` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
-**Throughput** (matrices: [run 1](dev-20261004-kraken-swift15-qwen38-flash-next-tp4-20261004/tp4-matrix-run1.json), [run 2](dev-20261004-kraken-swift15-qwen38-flash-next-tp4-20261004/tp4-matrix-run2.json)):
+**Throughput** (matrices: `run 1` (archived in `sparkring-pre-diet-20261129.bundle`), `run 2` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Decode 1 / 8 / 16 streams (tok/s) | Steps/s | Tokens/step | Prefill 8K / 64K / 128K (tok/s) |
 |---|---|---|---|

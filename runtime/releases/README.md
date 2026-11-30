@@ -32,9 +32,10 @@ container layers. A serving Release links an exact image digest, build/source
 receipts and profile-specific evidence. Auxiliary host tools and build inputs
 retain their separate identities.
 
-The [shared ARM64 candidate](shared-2026.09.0-rc.1/README.md) records published
-image version `shared-2026.09.0-rc.1`, its verified registry digest, source inputs
-and bounded qualification. The matching GitHub prerelease links its assets. Its release
+The [shared ARM64 release](shared-2026.09.3/README.md) records published
+image version `shared-2026.09.3`, its verified registry digest, source inputs
+and bounded qualification. Earlier `shared-2026.09.{0-rc.1,0,1,2}` snapshots have
+been retired from this checkout. Its release
 selection is opt-in; profile defaults remain on their pinned releases until
 each configuration is qualified and explicitly promoted.
 

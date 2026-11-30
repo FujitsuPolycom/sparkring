@@ -36,7 +36,7 @@ token-level inter-token latency. Reported cached tokens come from API usage.
 They do not independently distinguish local hits from external restores.
 
 The numeric observations are in
-[`mtp3-cache-history-observations.json.gz`](mtp3-cache-history-observations.json.gz).
+``mtp3-cache-history-observations.json.gz`` (archived in `sparkring-pre-diet-20261129.bundle`).
 The artifact identifies the raw receipt and harness by SHA-256 and preserves
 all 551 response timings and stream offsets. Endpoint addresses, request IDs,
 and prompt/generated text are omitted; numeric observations are unchanged.

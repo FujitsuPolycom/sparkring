@@ -17,14 +17,23 @@ _process_reporter_lock = threading.Lock()
 
 def collect_graph_status() -> dict[str, object]:
     from spark_collective_audit import stock_collective_snapshot
-    from spark_tp4_backend import graph_q1_diagnostic_snapshot
-    from spark_tp4_vocab_allgather_backend import (
-        vocab_graph_diagnostic_snapshot,
-    )
+
+    try:
+        from spark_tp4_backend import graph_q1_diagnostic_snapshot
+        all_reduce: dict[str, object] = graph_q1_diagnostic_snapshot()
+    except ModuleNotFoundError:
+        all_reduce = {}
+    try:
+        from spark_tp4_vocab_allgather_backend import (
+            vocab_graph_diagnostic_snapshot,
+        )
+        vocabulary: dict[str, object] = vocab_graph_diagnostic_snapshot()
+    except ModuleNotFoundError:
+        vocabulary = {}
 
     snapshot: dict[str, object] = {
-        "all_reduce": graph_q1_diagnostic_snapshot(),
-        "vocabulary": vocab_graph_diagnostic_snapshot(),
+        "all_reduce": all_reduce,
+        "vocabulary": vocabulary,
         "stock_collectives": stock_collective_snapshot(),
     }
     if os.getenv("SPARK_CUDAGRAPH_REPLAY_TIMING") == "1":

@@ -32,7 +32,7 @@ its aggregate decode includes time to first token. A separate balanced,
 packed-Engram configuration recorded **1,873 tok/s at 16K** and **2,058 tok/s
 at 64K** prefill. Those values do not share the row's decode configuration.
 
-See [full results](../docs/RESULTS.md) and the
+See [full results](benchmarks.md) and the
 [mesh validation report](records/glm53-flash/spark-mtp3-validation-summary-20260905.md)
 for repeat counts, accuracy checks, settings, and limitations.
 

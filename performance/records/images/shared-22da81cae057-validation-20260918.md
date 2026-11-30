@@ -1,7 +1,7 @@
 # Shared serving candidate: image validation
 
 Status: **qualified for bounded image checks and separately recorded Qwen
-text/cache checks; unpublished**. The [sanitized record](shared-22da81cae057-validation-20260918.json)
+text/cache checks; unpublished**. The `sanitized record` (archived in `sparkring-pre-diet-20261129.bundle`)
 binds runtime-build ID
 `sha256:768620d56aaed88528941bf97b1d1d8a7f4aec0918a4c2d681689372f3838b32`
 to metadata-only candidate ID

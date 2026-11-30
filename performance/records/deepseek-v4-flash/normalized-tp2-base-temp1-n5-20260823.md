@@ -22,7 +22,7 @@ Each decode cell waited for full concurrency, zero queue, and three seconds of s
 
 The tables report means and sample standard deviations from accepted cells. C1/C2 use at least five observations per context; other applicable decode cells use at least three. Included cells passed alignment, request-error, timeout, and capacity gates.
 
-Raw records: [all sanitized TP2 command receipts](../../receipts/deepseek-v4-flash/temp1/).
+Raw records: `all sanitized TP2 command receipts` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Result
 

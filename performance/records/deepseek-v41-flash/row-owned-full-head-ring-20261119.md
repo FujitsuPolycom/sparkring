@@ -34,7 +34,7 @@ Every measured request reported zero cached tokens.
 | Add Engram feature bands | 6,332 | 6,197 | 6,095 |
 
 All nine compressor-variant samples cleared 6,000 tok/s. The 128K
-samples ranged from 6,113 to 6,145 tok/s. [Samples](row-owned-full-head-ring-20261119.jsonl)
+samples ranged from 6,113 to 6,145 tok/s. `Samples` (archived in `sparkring-pre-diet-20261129.bundle`)
 
 The Engram banding experiment split each replicated-projection lookup
 reduction into feature bands of at most 80 MiB. The counters recorded four

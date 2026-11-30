@@ -4,7 +4,6 @@ scripts/compose_builder/*.js text eol=lf
 *.patch text eol=lf
 integrations/sparkcache/*.patch whitespace=-trailing-space
 integrations/vllm/patches/**/*.patch whitespace=-trailing-space
-runtime/releases/shared-2026.09.0-rc.1/sources/*.patch whitespace=-trailing-space
 # Qualification receipts bind the maintained conversation harness by file hash.
 performance/harnesses/validation/conversation_soak.py text eol=lf
 runtime/** text eol=lf
@@ -26,10 +25,6 @@ runtime/deepseek0731-gb10/patches/*.patch whitespace=-trailing-space
 
 # Runtime overlays use byte-level hashes; these sources use LF on every platform.
 spark_transport/integrations/vllm/*.py text eol=lf
-spark_transport/experiments/glm53_rocenante_overlay/** text eol=lf
-spark_transport/experiments/cx7_hairpin_diagonal/** text eol=lf
-# Preserve the vendored package's supplied bytes for its canonical tree digest.
-third_party/b12x_roce/** -text whitespace=cr-at-eol
 runtime/transport_profiles/tp2-rocenante-adaptive/roce/** -text whitespace=cr-at-eol
 runtime/transport_profiles/tp2-rocenante-adaptive/LICENSE -text whitespace=cr-at-eol
 
@@ -56,5 +51,4 @@ runtime/deepseek-v41-sglang/patches/*.patch whitespace=-trailing-space,-blank-at
 integrations/vllm/dcp2_prefill/*.patch whitespace=-trailing-space
 
 # Pinned SparkCache source bytes must survive Windows checkouts unchanged.
-integrations/sparkcache/8abbe9da67b8/** -text
 integrations/sparkcache/4a17f1f5198e/** -text whitespace=cr-at-eol

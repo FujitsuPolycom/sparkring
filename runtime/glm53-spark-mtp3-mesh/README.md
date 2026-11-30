@@ -18,7 +18,7 @@ At TP4, the proposal head adds approximately 85.08 MiB of packed NVFP4 values
 and scales per rank. The BF16 target/verifier head remains allocated. The
 proposal-head figure is an added allocation, not a net memory reduction.
 
-Follow the [operator quickstart](../../docs/GLM53_SPARK_MTP3_MESH_QUICKSTART.md).
+Follow the [operator quickstart](../../profiles/glm53-spark-mtp3-managed-mesh-tp4/README.md).
 It starts from a public checkout and image/model artifacts, explains the
 private site schema and four-rank distribution, and links the managed
 installation commands. No private experiment checkout or existing cache is
@@ -101,7 +101,7 @@ The contracts below describe the retained compute-image composition.
 | Topology and rank-local filesystem inputs | [`site.example.json`](site.example.json), [`fabric.example.json`](fabric.example.json) |
 | Source-bound collective dispatch and health checks | [`glm53_rocenante_overlay`](../../integrations/vllm/rocenante/README.md) |
 | Hardware-forwarding plan and native source marker | [`cx7_hairpin_diagonal`](../../spark_transport/fabric/cx7_hairpin_diagonal/README.md) |
-| Modified RoCEnante communication package | [`third_party/b12x_roce`](../../third_party/b12x_roce/README.md) |
+| Maintained RoCEnante prepared transport | [`rocenante_prepared`](../../integrations/vllm/rocenante_prepared/README.md) |
 
 The retained compute-image configuration uses the [published image reference](public-image.json);
 [IMAGE_BUILD.md](IMAGE_BUILD.md) describes its construction. It

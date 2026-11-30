@@ -34,7 +34,7 @@ nonempty text delta. Throughput divides server-reported prompt tokens by
 that time.
 
 Engine warmup and the short, 8,192-token and continuation checks completed
-before the timed requests. The [raw observations](row-owned-prefill-ring-20261119.jsonl)
+before the timed requests. The `raw observations` (archived in `sparkring-pre-diet-20261129.bundle`)
 retain per-request timing, cache use and per-rank collective counts.
 
 ## Result

@@ -57,7 +57,7 @@ sudo usermod -aG docker "$(id -un)"
 Log out and back in; `docker info` must then work without sudo. Docker-group
 membership is equivalent to root. Ring repair and managed mesh operations also
 need noninteractive sudo on the affected ranks; set that up before running
-bootstrap repairs, as the [mesh authorization procedure](../GLM53_SPARK_MESH_HOST_SETUP.md#4-configure-management-ssh-and-root-authorization)
+bootstrap repairs, as the [mesh authorization procedure](host-preparation.md)
 describes. Pair networking uses interactive sudo.
 
 ## 3. Install and record one checkout
@@ -160,7 +160,7 @@ file again as headroom, at most 16 GiB, from the pin manifest in
 [storage-planning.json](../../profiles/storage-planning.json). The image figure
 is that file's image allowance, because these selections record no image
 sizes, and the compile cache figure its compile cache allowance, whose
-evidence the [install reference](install-reference.md#downloads-storage-and-outbound-hosts)
+evidence the [install reference](install-storage.md#downloads-storage-and-outbound-hosts)
 states.
 `--reuse-model` (an existing, nonempty model directory) and `--reuse-image`
 drop the checkpoint and image figures; they do not verify the assets. Also allow

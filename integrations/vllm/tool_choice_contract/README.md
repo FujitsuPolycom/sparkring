@@ -183,7 +183,7 @@ runs the installer's admission, including the image's `verify`, for every
 profile of the lock. The written lock names the local image ID, so
 `sudo sparkring install --profile PROFILE --image-lock LOCK` streams the image
 from Node A to the other Sparks
-([image distribution](../../../docs/operations/install-reference.md#image-distribution-and-caches)).
+([image distribution](../../../docs/operations/install-storage.md#image-distribution-and-caches)).
 Run the probe against the installed API with the measured budgets, for
 `mimo-v26-flash-mopd-tp4` and `glm53-flash-nvfp4-spark-tp2`:
 

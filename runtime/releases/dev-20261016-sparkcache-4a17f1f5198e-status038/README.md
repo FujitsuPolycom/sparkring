@@ -86,7 +86,7 @@ the scheduler; per-rank restore lines are at DEBUG.
 Transport selection is release 2026.10.4's: SIRCL ring sessions with NCCL
 off where `sudo sparkring setup` recorded the fabric, the prepared transport
 elsewhere, and `--transport prepared`, `nccl` or `libsircl` (research-only)
-on request ([transport and receipts](../../../docs/operations/install-reference.md#transport-and-receipts)).
+on request ([transport and receipts](../../../docs/operations/install-models.md#transport-and-receipts)).
 The lock's `tuning_defaults_sha256`, `92bd95e6…`, is unchanged from the
 parent's.
 

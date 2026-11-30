@@ -6,7 +6,7 @@ Status: **research-only; serving A/B runner, one warm-up and one measured start 
 
 - Ring A of the two rings of four (fabric `097062777e17…`), image lock `dev-20261009-kraken-csf-sircl032-libsircl-plugins` (`1a8c10354eb0`, SIRCL 0.3.2), profile `glm53-flash-nvfp4-spark-tp4` on its `csf` checkpoint with the runner's settings, SIRCL ring sessions with NCCL off, the runner's site on each Spark's LAN address; GPU SM clocks locked to 2,418 MHz.
 - Arm "rules" passes no SIRCL tuning table, which is what an installation takes from the default table's `cycle` row (source `rules`). Arm "measured" passes `runtime/common/sircl-tuning/cycle-4.json` (sha256 `3b8f02ba…`, table `df333d97acb1a4b2`: 8 link slots of 1 MiB and its measured algorithm choices), which the default table's measured `cycle-4` row gives an installation. The rank environments differ only in `SIRCL_TUNING_TABLE` (`plan-facts.json` in each run directory).
-- `phase1-16k` requests; each arm's arm checks passed and its 4 output fingerprints were identical. Run directories: [dev-20261009-kraken-csf-sircl032-libsircl-plugins-csf-tp4-tuning-row-vs-rules-20261010](dev-20261009-kraken-csf-sircl032-libsircl-plugins-csf-tp4-tuning-row-vs-rules-20261010/).
+- `phase1-16k` requests; each arm's arm checks passed and its 4 output fingerprints were identical. Run directories: `dev-20261009-kraken-csf-sircl032-libsircl-plugins-csf-tp4-tuning-row-vs-rules-20261010` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Result
 

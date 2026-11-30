@@ -28,7 +28,7 @@ lists every saved configuration.
 
 Each Spark has a ConnectX-7 network card with two ports, port 0 (p0) and
 port 1 (p1). `sparkring setup` accepts three layouts
-([cabling](../operations/install-reference.md#cabling)):
+([cabling](../operations/install-package.md#cabling)):
 
 | Layout | Cabling |
 |---|---|
@@ -38,27 +38,27 @@ port 1 (p1). `sparkring setup` accepts three layouts
 
 Node A is position 0, and positions follow the cables. Each port appears to
 the operating system as two network functions, so each cable carries two
-fabric subnets ([addresses](../operations/install-reference.md#addresses-on-any-layout)).
+fabric subnets ([addresses](../operations/install-fabrics.md#addresses-on-any-layout)).
 
 **Relays.** A Spark can only send directly to its cable neighbours. To reach
 a Spark further away, its packets pass through the Sparks in between, whose
 ConnectX-7 cards forward them in hardware without involving their CPU or GPU.
 On a ring of eight, traffic from Spark 0 to Spark 3 crosses Sparks 1 and 2:
 two relays. `sparkring setup` installs one
-[relay table](../operations/install-reference.md#the-relay-table) on every
+[relay table](../operations/install-fabrics.md#the-relay-table) on every
 Spark that serves every pair of Sparks: routes toward Sparks it shares no
 cable with, ConnectX rules that pass a packet out of the other port, and a
 marker process that tags each RDMA packet with the number of relays left.
 Every Spark between two cables also needs the ConnectX
-[hairpin setting](../operations/install-reference.md#the-hairpin-setting).
+[hairpin setting](../operations/install-fabrics.md#the-hairpin-setting).
 Boot services restore the setting and the relay table after every reboot
-([boot and reboot](../operations/install-reference.md#boot-and-reboot)).
+([boot and reboot](../operations/install-fabrics.md#boot-and-reboot)).
 
 A SIRCL connection crosses at most three relays. A ring of eight stays within
 that limit (the farthest Spark is three relays away either way round), and so
 does a line of up to five Sparks. One model on a line of six or more Sparks
 is **unsupported** because its end Sparks are four or more relays apart
-([models on part of the fabric](../operations/install-reference.md#models-on-part-of-the-fabric)).
+([models on part of the fabric](../operations/install-fabrics.md#models-on-part-of-the-fabric)).
 The six-Spark GLM-5.3 profile `glm53-nvfp4-csf-tp6` (**research-only**)
 runs on positions 0-5 of an eight-Spark ring and routes around the whole
 ring, so none of its connections crosses more than three relays
@@ -110,7 +110,7 @@ messages are small, so there a collective's latency matters more than
 bandwidth; prefill sends large messages.
 
 `sparkring install` runs collectives on one of four transports
-([transport and receipts](../operations/install-reference.md#transport-and-receipts)):
+([transport and receipts](../operations/install-models.md#transport-and-receipts)):
 
 | Transport | When it runs | Status |
 |---|---|---|

@@ -724,7 +724,7 @@ fabric; that evidence comes from the ring harness on Sparks
   plan, and each deployment takes its ring-session settings from the
   release's default tuning table or the one `sudo sparkring fabric tune`
   measures
-  ([install reference](../../docs/operations/install-reference.md#measure-the-tuning-table)).
+  ([install reference](../../docs/operations/install-fabrics.md#measure-the-tuning-table)).
 - Further limits of layouts, relays and serving:
   [STATUS.md, Limitations](STATUS.md#limitations).
 

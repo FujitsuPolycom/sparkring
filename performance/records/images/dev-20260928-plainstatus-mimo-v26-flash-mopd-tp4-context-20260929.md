@@ -42,11 +42,11 @@ brackets. Prefill (tok/s) per context length.
 Coding peak: 98.3 tok/s mean over 5 of 5 runs (89.4–105.2).
 Tool calling: 90/100 (74 passed, 11 partial, 3 failed), responsiveness 78/100 (median turn 1.3s), deployability 86/100.
 
-Files: [matrices](dev-20260928-plainstatus-mimo-v26-flash-mopd-tp4-context-20260929/run1-matrix.json) (runs [1](dev-20260928-plainstatus-mimo-v26-flash-mopd-tp4-context-20260929/run1-matrix.json), [2](dev-20260928-plainstatus-mimo-v26-flash-mopd-tp4-context-20260929/run2-matrix.json), [3](dev-20260928-plainstatus-mimo-v26-flash-mopd-tp4-context-20260929/run3-matrix.json)), [coding peak](dev-20260928-plainstatus-mimo-v26-flash-mopd-tp4-context-20260929/coding-peak.json), [tool calling](dev-20260928-plainstatus-mimo-v26-flash-mopd-tp4-context-20260929/tool-eval.json).
+Files: `matrices` (archived in `sparkring-pre-diet-20261129.bundle`) (runs `1` (archived in `sparkring-pre-diet-20261129.bundle`), `2` (archived in `sparkring-pre-diet-20261129.bundle`), `3` (archived in `sparkring-pre-diet-20261129.bundle`)), `coding peak` (archived in `sparkring-pre-diet-20261129.bundle`), `tool calling` (archived in `sparkring-pre-diet-20261129.bundle`).
 
-![Decode and prefill by context](dev-20260928-plainstatus-mimo-v26-flash-mopd-tp4-context-20260929/matrix.png)
+`Decode and prefill by context` (archived in `sparkring-pre-diet-20261129.bundle`)
 
-![Tool-calling results](dev-20260928-plainstatus-mimo-v26-flash-mopd-tp4-context-20260929/tool-calls.png)
+`Tool-calling results` (archived in `sparkring-pre-diet-20261129.bundle`)
 
 ## Conclusion
 

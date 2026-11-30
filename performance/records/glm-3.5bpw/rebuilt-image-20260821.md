@@ -101,7 +101,7 @@ claims from another image.
 
 - The rebuilt image has not run the fixed-seed equivalence and bounded C1/C2/C8
   procedure in
-  [`GLM52_35BPW_ACCEPTANCE_RUNBOOK.md`](../../../docs/GLM52_35BPW_ACCEPTANCE_RUNBOOK.md).
+  `GLM52_35BPW_ACCEPTANCE_RUNBOOK.md` (archived in `sparkring-pre-diet-20261129.bundle`).
 - Post-workload rank and transport health has not been recorded.
 - Raw receipts are not public, so the public record cannot independently
   recompute the counts or duration range.

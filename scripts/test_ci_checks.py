@@ -170,7 +170,6 @@ def test_ci_workflow_has_no_orphaned_or_duplicated_python_tests():
         "integrations/vllm/glm53full_speedups/tests",
         "integrations/vllm/glm_dsa_indexer_split/tests",
         "runtime/deepseek-v41-gb10/tools/test_engram_packed.py",
-        "runtime/releases/shared-2026.09.0-rc.1/qualification",
         "integrations/sparkcache/4a17f1f5198e/deploy/deployment_contract/test_release_hardening.py",
         "integrations/sparkcache/4a17f1f5198e/sparkcache/test_deepseek_v41_topology.py",
     )

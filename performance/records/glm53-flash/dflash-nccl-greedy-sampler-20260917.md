@@ -20,7 +20,7 @@ The target was a local runtime conversion of
 `520de24eabf507659eaef7c70f14fd584527facc`; the draft was
 `incoai/GLM-5.3-Flash-DFlash2` revision
 `dc77ff1c99eeb2df044ee3d4f0094eb033fee410`.
-The [JSON record](dflash-nccl-greedy-sampler-20260917.json) identifies the exact
+The `JSON record` (archived in `sparkring-pre-diet-20261129.bundle`) identifies the exact
 local config/index hashes, all seven installed source hashes, neutralized SIRCL
 selectors and request parameters. Metadata matched across four ranks; full
 weight checksums were not collected, so the converted payload is not asserted

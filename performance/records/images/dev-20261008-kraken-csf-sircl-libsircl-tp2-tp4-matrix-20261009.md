@@ -57,7 +57,7 @@ in 30 s cells at temperature 0 with at most 1,024 output tokens, at 0 and 32K to
 to first token of a cold 8K and 32K prompt; four fixed prompts' output fingerprints and prompt
 log-probabilities compared between the two measured starts. Each campaign directory holds `tables.txt`
 and `summary.json` as the runner wrote them and the identifying fields of its `plan.json`
-([directory](dev-20261008-kraken-csf-sircl-libsircl-tp2-tp4-matrix-20261009/)). Steps per second are
+(`directory` (archived in `sparkring-pre-diet-20261129.bundle`)). Steps per second are
 the median of the two starts with their range.
 
 ## Result

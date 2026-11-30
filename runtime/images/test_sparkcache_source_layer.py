@@ -7,7 +7,7 @@ import shutil
 
 import pytest
 
-from runtime.common import image_lock, installer_image
+from runtime.common import installer_image
 from runtime.images import derived_layer as layer, prepare_sparkcache as cache, sparkcache_metrics
 
 
@@ -15,54 +15,7 @@ def sources():
     return json.loads(cache.SOURCES.read_text(encoding="utf-8"))
 
 
-def test_pinned_source_inventory_and_native_contract():
-    record = sources()
-    assert layer.digest(cache.SOURCES.read_bytes()) == "3fbfb64315b630cae371f8582d9a6880eda05cdc1849ad115a233506f1b0baf1"
-    assert record["source"]["commit"] == "8abbe9da67b8143831d21b43d0395c4f347a619a"
-    assert record["source"]["tree"] == "1ee0294eccbf233d2c8f08d7a91bb43afea724e0"
-    assert record["source"]["native_tree"] == "9d70fdafe087951277770181fcb4d081f9cc3343"
-    for row in record["files"].values():
-        assert layer.digest((cache.ROOT / row["source"]).read_bytes()) == row["sha256"]
-    for profile in installer_image.SPARKCACHE_CRC32_VARIANTS:
-        config = json.loads((cache.ROOT / "profiles" / profile / "config.json").read_text())
-        args = config["vllm_args"]
-        extra = json.loads(args[args.index("--kv-transfer-config") + 1])["kv_connector_extra_config"]
-        for field in ("spark_cache_cuda_placement_library", "spark_cache_async_page_capture_library"):
-            assert record["native_libraries"][extra[field]] == extra[field + "_sha256"]
-    contract = record["files"][cache.PACKAGE + "runtime_patches/vllm-connector-jobs-gab86b70.json"]
-    assert contract["sha256"] == "ab53c097d7ca408e995bac7c2bc915b64119881ed64b9cec0b3cc3b30ed2f990"
-
-
-def test_parent_and_build_inputs_preserve_release_and_admission():
-    record = sources()
-    raw = (cache.ROOT / record["parent_lock"]).read_bytes()
-    assert layer.digest(raw) == record["parent_lock_sha256"]
-    parent = json.loads(raw)
-    build = json.loads((cache.SOURCES.parent / "build-inputs.json").read_text())
-    assert build["parent_image_id"] == parent["image_id"]
-    assert parent["name"] == "dev-20261013-dcp2prefill-status038-sircl-tp6"
-    assert set(build["profiles"]) == set(parent["profiles"]) | set(installer_image.SPARKCACHE_CRC32_VARIANTS)
-    assert len(build["profiles"]) == 17
-    assert not (cache.ROOT / build["output"]).exists()
-    assert layer.digest((cache.SOURCES.parent / "built-image.json").read_bytes()) == "1be5d2e5a07b5352b597fe60f290526167d2f2266a645b4c0ab15061cf758a9d"
-    recipe = (cache.SOURCES.parent / "build.sh").read_text()
-    for value in (build["parent_image_id"], build["tag"], build["name"], build["output"], ",".join(build["profiles"])):
-        assert value in recipe
-    assert recipe.index("/verify.py --vllm-root") < recipe.index("derived_layer.py build")
-    for sha in record["native_libraries"].values():
-        assert sha in recipe
-    plan = {"parent_lock": parent, "payload_bytes": 123, "status_version": parent["status_version"],
-            "receipts": {layer.BASE_RECEIPT: "1" * 64, layer.TOOLCHAIN_RECEIPT: "2" * 64}}
-    derived = layer.derived_lock(plan, {"Id": "sha256:" + "3" * 64, "Size": 123}, build["name"], build["profiles"])
-    for field in ("sircl", "libsircl", "line", "transports", "vllm_plugins", "tuning_defaults_sha256"):
-        assert derived[field] == parent[field]
-    for profile in installer_image.SPARKCACHE_CRC32_VARIANTS:
-        image_lock.validate(derived, profile)
-        with pytest.raises(ValueError, match="not admitted"):
-            image_lock.validate(parent, profile)
-
-
-@pytest.fixture(params=[cache.SOURCES, cache.SOURCES.parent.with_name("installer-sparkcache-4a17f1f5198e") / "sources.json", cache.SOURCES.parent.with_name("installer-sparkcache-3daf882e358b") / "sources.json"])
+@pytest.fixture(params=[cache.SOURCES])
 def prepared_inputs(tmp_path, request):
     """Synthetic receipts exercise preparation without claiming real image bytes."""
     repository = tmp_path / "repository"
@@ -167,32 +120,8 @@ def test_native_pin_cannot_be_omitted():
         cache.resolve_descriptor(record, base, cache.ROOT)
 
 
-def test_qwen_layer_pins_runtime_and_admits_both_model_families_without_release_selection():
-    directory = cache.SOURCES.parent.with_name("installer-sparkcache-3daf882e358b")
-    record = json.loads((directory / "sources.json").read_text())
-    build = json.loads((directory / "build-inputs.json").read_text())
-    parent = json.loads((cache.ROOT / record["parent_lock"]).read_text())
-    assert record["source"]["commit"] == "3daf882e358b0c0846f14b44122204a8774f2f66"
-    assert record["source"]["native_tree"] == sources()["source"]["native_tree"]
-    assert record["native_libraries"] == sources()["native_libraries"]
-    assert set(build["profiles"]) == (set(parent["profiles"]) | set(installer_image.SPARKCACHE_CRC32_VARIANTS)
-                                      | set(installer_image.QWEN_SPARKCACHE_VARIANTS))
-    assert len(build["profiles"]) == 19
-    assert (cache.ROOT / build["output"]).parent == directory
-    assert layer.digest((cache.ROOT / build["output"]).read_bytes()) == "6a77a18bb6196a317b9f4f32bf5415b3f37d5b866d0eaa7febf699d6bdacb7a2"
-    for row in record["files"].values():
-        assert layer.digest((cache.ROOT / row["source"]).read_bytes()) == row["sha256"]
-    recipe = (directory / "build.sh").read_text()
-    assert "--sources " + (directory / "sources.json").relative_to(cache.ROOT).as_posix() in recipe
-    for value in (build["name"], build["tag"], build["output"], ",".join(build["profiles"])):
-        assert value in recipe
-    assert recipe.index("/verify.py --vllm-root") < recipe.index("derived_layer.py build")
-    for sha in record["native_libraries"].values():
-        assert sha in recipe
-
-
 def test_deepseek_layer_pins_runtime_deployment_tools_and_admission():
-    directory = cache.SOURCES.parent.with_name("installer-sparkcache-4a17f1f5198e")
+    directory = cache.SOURCES.parent
     record = json.loads((directory / "sources.json").read_text())
     assert layer.digest((directory / "sources.json").read_bytes()) == "3feeab40a3aa2bbba50c7534f7731a2ed6ec1c4fa217654345503fb5d5c00e94"
     assert record["source"]["commit"] == "4a17f1f5198eb2402bcd6669425c62857937d39f"

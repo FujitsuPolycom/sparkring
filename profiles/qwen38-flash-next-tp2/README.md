@@ -37,7 +37,7 @@ steps per second than step 5500 on one pair,
 [record](../../performance/records/images/dev-20261001-kraken-qwen38-flash-next-tp2-qad-step5500-mxfp8-attention-20261002.md)),
 and `--checkpoint jmni-qad5500-hybrid`, a third-party build of the same idea
 (research-only)
-([checkpoints](../../docs/operations/install-reference.md#another-checkpoint-of-a-profile)).
+([checkpoints](../../docs/operations/install-checkpoints.md#another-checkpoint-of-a-profile)).
 The CSF checkpoint carries the hybrid's layer recipes with compressed expert
 block scales and a quantized vision tower. It installs only on two Sparks,
 with an image whose vLLM reads it, such as release 2026.10.5's, 2026.10.4's or 2026.10.2's;

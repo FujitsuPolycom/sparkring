@@ -80,12 +80,9 @@ _SPDX_CPE = re.compile(r"^cpe:2\.3:[aho]:[A-Za-z0-9._-]+:[A-Za-z0-9._-]+:[A-Za-z
 _SPDX_PURL = re.compile(r"^pkg:[a-z0-9+.-]+/[^@\s]+@[0-9][A-Za-z0-9._:%+~-]*(\?[^\s]*)?$")
 # The untracked file of site values (.gitignore lists it).
 SITE_VALUES = Path("scripts/config/site-values.txt")
-# Lines that keep a site value on purpose: path -> {line: reason}. A file listed here is bound by SHA-256
-# elsewhere, so editing it would change a frozen input.
-SITE_VALUE_ALLOWED = {
-    "performance/records/transport/eager-width-validation-20260817.md": {
-        182: "frozen preserved input (runtime/releases/preserved-inputs.json)"},
-}
+# Lines that keep a site value on purpose: path -> {line: reason}. Kept empty now
+# that legacy raw dumps containing site values have been retired from Git.
+SITE_VALUE_ALLOWED: dict[str, dict[int, str]] = {}
 _MAC = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}")
 
 

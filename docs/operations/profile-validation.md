@@ -238,7 +238,7 @@ CACHE_PROBE=(python3 performance/harnesses/validation/needle_hunt.py
 Require matching prompt hashes, a correct answer, compatible cache identities,
 external-hit counters and per-rank restoration in the logs. GPU prefix reuse
 inside one process does not test disk restoration. For the managed MTP3
-profile, the [cache procedure](../GLM53_SPARK_MTP3_MESH_QUICKSTART.md#model-output-and-persistent-cache-restoration)
+profile, the [cache procedure](../../profiles/glm53-spark-mtp3-managed-mesh-tp4/README.md)
 gives concrete restart commands and a second recall fixture.
 
 ## Mixed traffic and sustained operation

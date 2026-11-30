@@ -705,9 +705,9 @@ are not part of this quickstart. Diagnostic tool-call evidence, benchmark
 image identities, acceptance lengths, dates, and published-digest replay
 requirements are retained in
 [the profile record](../profiles/DEEPSEEK_V4_FLASH_0731.md) and
-[results](../RESULTS.md).
+[results](../../performance/benchmarks.md).
 
-The offline-only [four-Spark SIRCL A/B plan](../DEEPSEEK_V4_FLASH_SIRCL_AB.md)
+The offline-only four-Spark SIRCL A/B plan (archived in `sparkring-pre-diet-20261129.bundle`)
 validates both transport arms against this quickstart's machine-readable
 recipe, applies a 4,096-token batch budget to both arms, and uses the same
 model, memory, scheduler mode, and five-token DSpark

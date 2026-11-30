@@ -3,7 +3,7 @@
 Status: **research-only; bounded results with unresolved limitations**.
 The tested Docker configuration is
 `sha256:22da81cae0572ae2985a5c34a125db4f3cc58e871fa7e6256dffe59828f1ae5d`.
-[Machine-readable evidence](shared-22da81ca-tp2-tp4-cache-20260918.json) binds
+`Machine-readable evidence` (archived in `sparkring-pre-diet-20261129.bundle`) binds
 the test settings and private receipt hashes. The local NVFP4-Spark checkpoint
 revision is `df116c4fb16b1d37ae43d2cfd624de26ffbc832e`, not the public profile's
 `ec0c3c` selection. No profile defaults were changed.
