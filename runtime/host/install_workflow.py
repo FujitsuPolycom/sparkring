@@ -60,10 +60,12 @@ import subprocess
 import re
 import sys
 import time
+import urllib.parse
 from pathlib import Path, PurePosixPath
 
 from runtime.common import (
     distribution,
+    engine_adapter,
     fabric_layout,
     image_lock,
     installer,
@@ -476,12 +478,13 @@ def _select_mesh(site, cluster, profile, hint, **options):
 
 
 def profile_arguments(card):
-    """The vLLM arguments of the card's profile with the card's checkpoint settings."""
+    """The serving arguments of the card's profile with the card's checkpoint settings."""
     from runtime.common import toolchain_profiles
     configuration = profiles.read_json(installer.ROOT / card["configuration"])
     if "checkpoints" in configuration:
         configuration = toolchain_profiles.checkpoint_settings(configuration, card["target_variant"])
-    return configuration.get("vllm_args", [])
+    adapter = engine_adapter.detect_engine(configuration)
+    return configuration.get(adapter.profile_args_key, configuration.get("vllm_args", []))
 
 
 ENDPOINT_SETTINGS = ("api_port", "api_bind")
@@ -997,20 +1000,21 @@ CONTAINER_RUNNING = "docker --context default inspect --format '{{{{.State.Runni
 
 def settle_memory(directory, *, run=None, say=print):
     """Drop the page cache on every Spark of the deployment in ``directory`` and wait for settled memory before
-    its vLLM starts (runtime.host.memory_settle); a Spark with less available memory than vLLM asks for
-    refuses the start. vLLM's ask is rank 0's --gpu-memory-utilization of the total, read from the rendered
-    container of a Compose-rendered deployment, and its SparkCache connector's pinned host memory counts
-    beside it (memory_settle.pinned_bytes); another backend's start drops caches without those checks.
+    its engine starts (``runtime.host.memory_settle``), dispatched through ``EngineAdapter.memory_settle_contract``.
 
+    vLLM enforces ``--gpu-memory-utilization`` plus SparkCache pinned bytes; SGLang enforces
+    ``--mem-fraction-static``; generic containers settle or skip cleanly without requiring vLLM flags.
     A Spark where this deployment's own rank container already runs is left out: its model holds that memory,
     and the start keeps the running container (an installation repeated while it serves). When the model runs
     on every Spark of the deployment, nothing is settled and nothing is refused."""
     lock = installer.load(directory)
-    utilization, pinned = None, 0
+    contract, utilization, pinned = None, None, 0
     if lock.get("backend") == "compose":
-        command = installer.specifications(lock, only_rank=0)[0].command
-        utilization, _ = memory_settle.requested(command)
-        pinned = memory_settle.pinned_bytes(command)
+        spec = installer.specifications(lock, only_rank=0)[0]
+        adapter = engine_adapter.detect_engine(lock if ("engine" in lock or "stock" in lock) else list(spec.command))
+        contract = adapter.memory_settle_contract(spec.command, environment=getattr(spec, "environment", None))
+        utilization = contract.requested_utilization
+        pinned = contract.pinned_bytes
     if run is None:
         from scripts.installer_runner import ssh
 
@@ -1022,7 +1026,7 @@ def settle_memory(directory, *, run=None, say=print):
     if not hosts:
         say("Memory settle skipped: this deployment's model already runs on every Spark.")
         return []
-    return memory_settle.settle(hosts, utilization, run=run, pinned_bytes=pinned, say=say)
+    return memory_settle.settle(hosts, utilization, run=run, pinned_bytes=pinned, say=say, contract=contract)
 
 
 def check_managed_namespace(lock):
@@ -1798,6 +1802,298 @@ def execute(args):
         return completed
 
 
+_STOCK_LIBRARY_RE = re.compile(r"/[^\0]*/libsircl\.so\.([0-9]+\.[0-9]+\.[0-9]+)")
+STOCK_SPARK_DIRECTORY = "/var/lib/sparkring/stock"
+
+
+def _stock_needs(message, field, details=None):
+    raise NeedsInput(f"{message}. Nothing has been changed.", field=field, details=details)
+
+
+def _validate_health_url(value):
+    if value is None:
+        return None
+    parsed = urllib.parse.urlsplit(str(value))
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        _stock_needs(f"--health-url must be an http:// or https:// URL with a host, got {value!r}", "health_url")
+    return str(value)
+
+
+def execute_stock_engine(args, arguments, *, state, invoke):
+    """Plan or execute a stock-image deployment through ``EngineAdapter`` (``--engine vllm|sglang|generic``).
+
+    Keeps fail-closed validation via ``stock_image.preflight``, ``parallel_groups``, and
+    ``stock_image.binding_problems``. With ``--plan`` it writes each rank's Compose file,
+    ``deployment.lock.json`` (carrying explicit ``"engine": adapter.name``), and ``plan.json``
+    without mutating any Spark. With ``--yes`` (and without ``--plan``) it settles unified memory
+    through ``adapter.memory_settle_contract``, distributes the Compose files, and starts workers
+    before rank 0.
+    """
+    from runtime.common import libsircl, loader_policy, stock_image
+    from runtime.host import relays
+
+    adapter = engine_adapter.get_engine_adapter(args.engine or "generic")
+    if args.transport != libsircl.BACKEND:
+        _stock_needs(f"--image {args.image} names a stock image, which runs only with --transport libsircl", "transport")
+    if args.nccl is not None:
+        _stock_needs("--nccl applies to deployments on SIRCL; a stock image runs every collective on libsircl", "transport")
+    if args.profile:
+        _stock_needs("--image REF runs the selected engine adapter with the arguments after --; it takes no --profile",
+                     "profile")
+    if not args.plan and not args.yes:
+        _stock_needs("Specify --plan to review or --yes to execute this stock-image deployment", "plan")
+    library = getattr(args, "libsircl_library", None)
+    found = _STOCK_LIBRARY_RE.fullmatch(library or "")
+    if not found:
+        _stock_needs("--libsircl-library names the host build of libsircl every Spark holds, an absolute path ending in "
+                     "libsircl.so.<version> (runtime/images/libsircl_layer.py host-library)", "libsircl_library")
+    version = found.group(1)
+    paths = args.model_path or []
+    if adapter.name == "generic":
+        if len(paths) > 1 or (paths and ("=" in paths[0] or not PurePosixPath(paths[0]).is_absolute())):
+            _stock_needs("--model-path, when given for generic containers, names one absolute directory", "model_path")
+        model_path = paths[0] if paths else None
+    else:
+        if len(paths) != 1 or "=" in paths[0] or not PurePosixPath(paths[0]).is_absolute():
+            _stock_needs("--model-path names one absolute directory that holds the model on every Spark", "model_path")
+        model_path = paths[0]
+    health_url = _validate_health_url(getattr(args, "health_url", None))
+
+    require_head()
+    try:
+        cluster = installer.read(Path(state) / "cluster.json")
+    except OSError:
+        _stock_needs("Run sudo sparkring setup first: a stock image runs on the recorded fabric", "setup")
+    document = recorded_fabric(state, cluster)
+    ring_only = bool(getattr(args, "ring_only", False))
+    reason = libsircl.fabric_unavailable(document, ring_only=ring_only)
+    if reason:
+        _stock_needs(f"--transport libsircl cannot run here: {reason}", "transport")
+    layout = placements.layout_of(cluster)
+    try:
+        placement = placements.parse(args.on, layout) if args.on else None
+    except ValueError as error:
+        _stock_needs(str(error), "placement")
+    positions = list(placement) if placement is not None else list(range(len(cluster["plan"]["spec"]["hosts"])))
+    try:
+        group, devices, routes, planner = libsircl.group(document, positions, ring_only=ring_only)
+    except transports.TransportError as error:
+        _stock_needs(f"--transport libsircl cannot run on positions {positions}: {error}", "placement")
+
+    reference_document = (relays.group_reference(state, cluster)
+                          if (not ring_only and placements.relayed(layout, placement)) else None)
+    site = controller.model_site(cluster, f"stock-{adapter.name}", "main", placement, fabric=reference_document)
+    rows = site["hosts"]
+
+    def _ssh(host, command, data=None):
+        try:
+            return invoke(host, command, data=data) if data is not None else invoke(host, command)
+        except (RuntimeError, OSError) as error:
+            raise NeedsInput(f"Spark {host} could not run {' '.join(command[:4])}: {error}. Nothing has been changed.",
+                             field="image") from None
+
+    reports, problems = [], {}
+    for rank, row in enumerate(rows):
+        host = row["host"]
+        image_record = json.loads(_ssh(host, ["sudo", "-n", "docker", "image", "inspect", args.image]))[0]
+        digest = _ssh(host, ["sha256sum", library]).split()[0]
+        facts = stock_image.parse(_ssh(host, stock_image.probe_command(args.image, library, version),
+                                       data=stock_image.PROBE_SOURCE))
+        found_problems = stock_image.preflight(
+            image_record, facts, list(arguments), size=len(rows), positions=positions, ring_only=ring_only,
+            engine=adapter.name,
+        )
+        parallel_check = adapter.validate_parallelism(
+            list(arguments), size=len(rows), positions=positions, ring_only=ring_only,
+        )
+        for issue in parallel_check.problems:
+            if issue not in found_problems:
+                found_problems.append(issue)
+        bound = None
+        if not found_problems:
+            bound = stock_image.parse(_ssh(
+                host,
+                stock_image.probe_command(
+                    args.image, library, version,
+                    environment=stock_image.binding_environment(image_record, version, facts, engine=adapter.name),
+                    binding=True,
+                    shadow_paths=stock_image.nccl_shadow_paths(facts, version),
+                ),
+                data=stock_image.PROBE_SOURCE,
+            ))
+            found_problems = stock_image.binding_problems(bound, version, facts, engine=adapter.name)
+        if found_problems:
+            problems[f"rank {rank} ({host})"] = found_problems
+        reports.append({"host": host, "image": image_record, "library_sha256": digest, "facts": facts, "binding": bound})
+    if len({report["image"]["Id"] for report in reports}) > 1:
+        problems["image"] = ["the Sparks hold different images under " + args.image]
+    if len({report["library_sha256"] for report in reports}) > 1:
+        problems["library"] = [f"the Sparks hold different bytes at {library}"]
+    if problems:
+        lines = [f"{where}: {problem}" for where, found_list in problems.items() for problem in found_list]
+        _stock_needs("The stock image cannot run with libsircl here: " + "; ".join(lines), "image",
+                     details={"problems": problems})
+
+    image_record = reports[0]["image"]
+    digest = reports[0]["library_sha256"]
+    identity = {
+        "engine": adapter.name,
+        "image": image_record["Id"],
+        "library": digest,
+        "positions": positions,
+        "model": model_path,
+        "arguments": list(arguments),
+        "fabric": document["id"],
+    }
+    if ring_only:
+        identity["ring_only"] = True
+    if health_url:
+        identity["health_url"] = health_url
+    name = "sr-stock-" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:12]
+    spark_directory = f"{STOCK_SPARK_DIRECTORY}/{name}"
+    output = Path(state) / "stock" / name
+    output.mkdir(parents=True, exist_ok=True)
+
+    lock = installer.make_stock_lock(
+        name,
+        image_record,
+        reports[0]["facts"],
+        list(arguments),
+        engine=adapter.name,
+        reference=image_record["Id"],
+        rows=rows,
+        routes=routes,
+        host_library=library,
+        version=version,
+        directory=spark_directory,
+        model_path=model_path,
+        positions=positions,
+        ring_only=ring_only,
+        health_url=health_url,
+    )
+    specs = installer.specifications(lock)
+    files, commands = {}, {"prepare": [], "start": [], "stop": []}
+    seccomp_text = None
+    for rank, (row, spec) in enumerate(zip(rows, specs, strict=True)):
+        compose_name = f"compose.rank{rank}.yaml"
+        files[compose_name] = stock_image.compose_text(spec, image_record["Id"])
+        rank_dir = output / f"rank{rank}"
+        rank_dir.mkdir(parents=True, exist_ok=True)
+        (rank_dir / "container.json").write_text(installer.compose.encoded(spec.document()), encoding="utf-8",
+                                                 newline="\n")
+        host_quoted = shlex.quote(row["host"])
+        remote = f"{spark_directory}/{compose_name}"
+        commands["prepare"].append(
+            f"ssh {host_quoted} 'sudo install -d -m 0755 {spark_directory}/{stock_image.RECEIPTS}' && "
+            f"ssh {host_quoted} 'sudo tee {remote} >/dev/null' < {output / compose_name}"
+        )
+        if spec.security_opt:
+            seccomp_text = loader_policy.PROFILE.read_text(encoding="utf-8")
+            files["loader-seccomp.json"] = seccomp_text
+            commands["prepare"].append(
+                f"ssh {host_quoted} 'sudo tee {spark_directory}/loader-seccomp.json >/dev/null' "
+                f"< {output / 'loader-seccomp.json'}"
+            )
+        commands["start"].append(f"ssh {host_quoted} 'sudo docker compose -f {remote} up -d'")
+        commands["stop"].append(f"ssh {host_quoted} 'sudo docker compose -f {remote} down'")
+    for file_name, text in files.items():
+        (output / file_name).write_text(text, encoding="utf-8", newline="\n")
+    (output / "deployment.lock.json").write_text(installer.compose.encoded(lock), encoding="utf-8", newline="\n")
+
+    conn = installer.connection(lock)
+    probe_spec = adapter.health_probe_spec(
+        api_url=conn["api_url"], health_url=health_url, environment=specs[0].environment,
+    )
+    dash_summary = adapter.dashboard_summary(
+        {"engine": adapter.name, "positions": positions, "command": list(specs[0].command),
+         "api_host": rows[0]["fabric_ip"] if conn["port"] else None, "api_port": conn["port"],
+         "health_url": health_url},
+    )
+    result = {
+        "schema": stock_image.SCHEMA,
+        "state": "planned" if args.plan else "complete",
+        "status": libsircl.STATUS,
+        "name": name,
+        "engine": adapter.name,
+        "framework": adapter.name,
+        "image": {"reference": args.image, "id": image_record["Id"]},
+        "library": {"path": library, "sha256": digest},
+        "group": group,
+        "positions": positions,
+        "routes": routes,
+        "planner": planner,
+        "directory": {"node_a": str(output), "sparks": spark_directory},
+        "files": sorted(files),
+        "commands": commands,
+        "api_url": conn["api_url"],
+        "health_probe": {"mode": probe_spec.mode, "endpoints": [ep.url for ep in probe_spec.endpoints]},
+        "dashboard_summary": dash_summary,
+        "preflight": [{
+            "host": report["host"],
+            "engine": adapter.name,
+            "framework": stock_image.framework(report["facts"]) or adapter.name,
+            "glibc": report["facts"].get("glibc"),
+            "cuda_driver_api": (report["facts"].get("cuda") or {}).get("driver_api"),
+            "vllm": (report["facts"].get("vllm") or {}).get("version"),
+            "sglang": (report["facts"].get("sglang") or {}).get("version"),
+            "torch": (report["facts"].get("torch") or {}).get("version"),
+            "torch_nccl": (report["binding"] or {}).get("torch_nccl_version"),
+            "torch_runtime_nccl": (report["binding"] or {}).get("torch_runtime_nccl_version"),
+        } for report in reports],
+    }
+    if health_url:
+        result["health_url"] = health_url
+    (output / "plan.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+                                      newline="\n")
+    if args.plan:
+        return result
+
+    # Execution path (--engine ... --yes): settle memory via EngineAdapter, distribute files, start workers then rank 0.
+    settle_memory(output, run=lambda host, argv: _ssh(host, argv))
+    for rank, (row, spec) in enumerate(zip(rows, specs, strict=True)):
+        host = row["host"]
+        compose_name = f"compose.rank{rank}.yaml"
+        remote = f"{spark_directory}/{compose_name}"
+        _ssh(host, ["sudo", "-n", "install", "-d", "-m", "0755", f"{spark_directory}/{stock_image.RECEIPTS}"])
+        _ssh(host, ["sudo", "-n", "tee", remote], data=files[compose_name])
+        if spec.security_opt and seccomp_text is not None:
+            _ssh(host, ["sudo", "-n", "tee", f"{spark_directory}/loader-seccomp.json"], data=seccomp_text)
+    for rank in [*range(1, len(rows)), 0]:
+        remote = f"{spark_directory}/compose.rank{rank}.yaml"
+        _ssh(rows[rank]["host"], ["sudo", "-n", "docker", "compose", "-f", remote, "up", "-d"])
+    (output / "state.json").write_text(
+        json.dumps({"generation": 1, "operation": "up", "complete": True}, indent=2) + "\n",
+        encoding="utf-8", newline="\n",
+    )
+    return result
+
+
+def stock_engine_lines(result):
+    """Human-readable summary for a stock-image ``EngineAdapter`` plan or execution."""
+    from runtime.common import libsircl
+    group = result["group"]
+    engine = result.get("engine") or result.get("framework") or "vllm"
+    adapter = engine_adapter.get_engine_adapter(engine)
+    label = f"{adapter.display_name} ({adapter.name})"
+    header = (
+        f"Stock image {result['image']['reference']} ({result['image']['id'][7:19]}) on libsircl "
+        f"[{label}] ({result['state']}): {result['library']['path']}"
+    )
+    printed = [
+        header,
+        f"  libsircl group: {group['name']} at positions {', '.join(map(str, group['positions']))}; "
+        f"{group['lanes']} lanes per peer, {libsircl.relays_text(group)}",
+        f"  Files: {result['directory']['node_a']}",
+    ]
+    if result.get("api_url"):
+        printed.append(f"  Endpoint: {result['api_url']}")
+    if result["state"] == "planned":
+        printed += ["  Copy them to every Spark:"] + ["    " + cmd for cmd in result["commands"]["prepare"]]
+        printed += ["  Start every rank:"] + ["    " + cmd for cmd in result["commands"]["start"]]
+        printed += ["  Stop:"] + ["    " + cmd for cmd in result["commands"]["stop"]]
+    return printed
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="sparkring install", parents=[colour.parser()],
                                      description="Set up this Spark ring and deploy one exact model profile.")
@@ -1876,6 +2172,12 @@ def main(argv=None):
     parser.add_argument("--ring-only", action="store_true",
                         help="with --transport libsircl: connect only ring neighbors with LIBSIRCL_RING_ONLY=1 "
                              "(direct-cable pairs and whole cycles, no ConnectX relay table required)")
+    parser.add_argument("--engine", choices=tuple(sorted(engine_adapter.ADAPTERS)),
+                        help="with --image REF --transport libsircl: explicit engine adapter (vllm, sglang, generic) "
+                             "supporting both --plan and --yes execution through EngineAdapter")
+    parser.add_argument("--health-url", metavar="URL",
+                        help="with --engine generic: optional HTTP health probe URL (sets SPARKRING_HEALTH_URL); "
+                             "when omitted, recovery uses container running-state liveness")
     serving_settings.add_arguments(parser, install=True)
     # A stock image's runtime arguments follow --.
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -1917,6 +2219,8 @@ def main(argv=None):
         parser.error("--expert-parallel requires a SparkRing installer image name")
     if vllm_arguments and not stock:
         parser.error("arguments after -- are a stock image's vLLM arguments: use them with --image REF")
+    if (args.engine is not None or args.health_url is not None) and not stock:
+        parser.error("--engine and --health-url apply only with --image REF")
     if args.ring_only and args.transport != transports.LIBSIRCL:
         parser.error("--ring-only applies only with --transport libsircl")
     if args.nccl is not None:
@@ -1944,7 +2248,9 @@ def main(argv=None):
             except OSError:
                 before[journal] = None
         try:
-            if stock:
+            if stock and (args.engine is not None or args.health_url is not None):
+                result = execute_stock_engine(args, vllm_arguments, state=controller.STATE, invoke=discovery.ssh)
+            elif stock:
                 from runtime.host import stock_install
                 result = stock_install.plan(args, vllm_arguments, state=controller.STATE, invoke=discovery.ssh)
             else:
@@ -1974,14 +2280,17 @@ def main(argv=None):
             # refresh prints one line and never changes the result.
             from runtime.host import dashboard_admin
             dashboard_admin.refresh_site()
-        if result["state"] == "complete":
+        if result["state"] == "complete" and stock:
+            for line in stock_engine_lines(result):
+                print(line)
+        elif result["state"] == "complete":
             if (result.get("hairpin") or {}).get("required"):
                 print(hairpin_ring.complete_text(len(result["hairpin"].get("ranks") or []) or 4))
             ready_line = model_ready_line(result)
             if ready_line:
                 print("Model ready: " + ready_line)
             else:
-                print("Model ready: " + result["api_url"])
+                print("Model ready: " + str(result.get("api_url") or result.get("name") or "ready"))
             for line in summary_lines(result):
                 print(line)
         elif result["state"] == "cancelled":
@@ -1993,6 +2302,9 @@ def main(argv=None):
             if result.get("field") != "checkpoint":
                 for line in controller.detail_lines(result.get("details")):
                     print("  " + line)
+        elif result["state"] == "planned" and stock and (args.engine is not None or args.health_url is not None):
+            for line in stock_engine_lines(result):
+                print(line)
         elif result["state"] == "planned" and stock:
             from runtime.host import stock_install
             for line in stock_install.lines(result):

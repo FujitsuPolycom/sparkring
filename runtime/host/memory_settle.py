@@ -1,25 +1,31 @@
-"""Free the page cache and wait for settled memory on a deployment's Sparks before vLLM starts.
+"""Free the page cache and wait for settled memory on a deployment's Sparks before an engine starts.
 
 On GB10 the CPU and GPU share one memory, so the page cache that checkpoint reads and the previous model's
-teardown leave behind counts against the free memory vLLM checks at startup: vLLM refuses to start when the
-free memory is below ``--gpu-memory-utilization`` of the total. Before every start of a deployment,
-``settle`` therefore
+teardown leave behind counts against the free memory serving engines check at startup: vLLM refuses to start
+when free memory is below ``--gpu-memory-utilization`` of the total, and SGLang checks ``--mem-fraction-static``.
+Generic containers (ExLlamaV3, PyTorch DDP/FSDP, custom NCCL jobs) dispatch through
+``EngineAdapter.memory_settle_contract`` and settle or skip cleanly without requiring vLLM flags.
+
+Before every start of a deployment, ``settle`` therefore:
 
 1. writes back dirty pages and drops the page, dentry and inode caches on each of its Sparks
-   (``sync; echo 3 > /proc/sys/vm/drop_caches``, which frees caches only and changes no setting);
+   (``sync; echo 3 > /proc/sys/vm/drop_caches``, which frees caches only and changes no setting), unless
+   the engine's contract skips cache-dropping;
 2. reads ``MemTotal`` and ``MemAvailable`` from ``/proc/meminfo`` every 5 s until two readings differ by
    less than 256 MiB on every Spark, for at most 180 s;
-3. refuses the start, naming each Spark's settled available memory and the share vLLM asks for, when any
-   Spark has less available than that share.
+3. refuses the start, naming each Spark's settled available memory and the share the engine asks for, when
+   utilization enforcement is active and any Spark has less available than that share.
 
-Before it waits, it also refuses a start whose vLLM share (``--gpu-memory-utilization`` of the total) plus
-the pinned host memory of a SparkCache connector (``pinned_bytes``: its page-capture slots and CUDA restore
-arenas, which it allocates beside vLLM's share) exceeds a Spark's total less HEADROOM_GIB for the system.
+Before it waits, it also refuses a start whose engine share (``--gpu-memory-utilization`` /
+``--mem-fraction-static`` of the total) plus the pinned host memory of a SparkCache connector
+(``pinned_bytes``: its page-capture slots and CUDA restore arenas, which it allocates beside vLLM's share)
+exceeds a Spark's total less HEADROOM_GIB for the system.
 
 The serving A/B runner (performance/harnesses/serving_ab) applies the same steps before each of its starts.
 """
-import json
 import time
+
+from runtime.common import engine_adapter
 
 DROP_CACHES = ["sudo", "-n", "sh", "-c", "sync; echo 3 > /proc/sys/vm/drop_caches"]
 MEMINFO = ["awk", "/^MemTotal:|^MemAvailable:/ {print $2}", "/proc/meminfo"]
@@ -31,83 +37,112 @@ HEADROOM_GIB = 6.0
 
 
 class MemoryShort(RuntimeError):
-    """A Spark has less settled available memory than vLLM asks for at startup."""
+    """A Spark has less settled available memory than the serving engine asks for at startup."""
 
 
-def requested(command):
-    """``(utilization, kv_cache_bytes)`` of a vLLM command's ``--gpu-memory-utilization`` and
-    ``--kv-cache-memory-bytes``, each None when the command does not set it."""
-    tokens = [str(token) for token in command]
-    values = {}
-    for index, token in enumerate(tokens):
-        flag, equals, value = token.partition("=")
-        if flag in ("--gpu-memory-utilization", "--kv-cache-memory-bytes"):
-            values[flag] = value if equals else (tokens[index + 1] if index + 1 < len(tokens) else None)
-    utilization = values.get("--gpu-memory-utilization")
-    kv_bytes = values.get("--kv-cache-memory-bytes")
-    return (float(utilization) if utilization else None), (int(kv_bytes) if kv_bytes else None)
+def contract_for(command=None, *, engine=None, environment=None):
+    """Resolve the ``MemorySettleContract`` for ``command`` via ``EngineAdapter``."""
+    adapter = (
+        engine_adapter.get_engine_adapter(engine)
+        if isinstance(engine, str)
+        else (engine if isinstance(engine, engine_adapter.EngineAdapter) else engine_adapter.detect_engine(command))
+    )
+    return adapter.memory_settle_contract(command, environment=environment)
 
 
-def pinned_bytes(command):
-    """Pinned host memory, in bytes, that the SparkCache connector of a vLLM command allocates beside vLLM's
-    share: with ``spark_cache_async_page_capture`` on, its capture slots
-    (``spark_cache_async_page_capture_slot_bytes`` times ``spark_cache_async_page_capture_slot_count``, 2 by
-    default); with ``spark_cache_cuda_restore`` on, its restore arenas
-    (``spark_cache_cuda_restore_arena_budget_bytes``, else one lane's two placement arenas). 0 for a command
-    without ``--kv-transfer-config`` or with another connector."""
-    tokens = [str(token) for token in command]
-    raw = None
-    for index, token in enumerate(tokens):
-        flag, equals, value = token.partition("=")
-        if flag == "--kv-transfer-config":
-            raw = value if equals else (tokens[index + 1] if index + 1 < len(tokens) else None)
-    if not raw:
-        return 0
-    try:
-        extra = json.loads(raw).get("kv_connector_extra_config") or {}
-    except (ValueError, AttributeError):
-        return 0
-    total = 0
-    if extra.get("spark_cache_async_page_capture"):
-        total += int(extra.get("spark_cache_async_page_capture_slot_bytes") or 0) * int(
-            extra.get("spark_cache_async_page_capture_slot_count") or 2)
-    if extra.get("spark_cache_cuda_restore"):
-        budget = extra.get("spark_cache_cuda_restore_arena_budget_bytes")
-        total += int(budget) if budget else 2 * int(extra.get("spark_cache_cuda_placement_arena_bytes") or 0)
-    return total
+def requested(command, *, engine=None):
+    """``(utilization, kv_cache_bytes)`` extracted via ``EngineAdapter.memory_settle_contract``.
+
+    Reads ``--gpu-memory-utilization`` / ``--kv-cache-memory-bytes`` for vLLM,
+    ``--mem-fraction-static`` for SGLang, and ``(None, None)`` for generic containers.
+    """
+    contract = contract_for(command, engine=engine)
+    return contract.requested_utilization, contract.requested_kv_cache_bytes
+
+
+def pinned_bytes(command, *, engine=None):
+    """Pinned host memory, in bytes, allocated beside the engine's share (vLLM SparkCache connector; 0 for others)."""
+    return contract_for(command, engine=engine).pinned_bytes
 
 
 def _gib(kib):
     return round(kib / 2 ** 20, 2)
 
 
-def budget_problem(rows, utilization, pinned):
-    """The refusal text when vLLM's share plus ``pinned`` bytes exceed a Spark's total less HEADROOM_GIB, or
+def _contract_labels(contract=None, engine=None):
+    if contract is None and engine is not None:
+        contract = contract_for(engine=engine)
+    if contract is None:
+        return "vLLM", "--gpu-memory-utilization", True
+    flag = contract.utilization_flags[0] if contract.utilization_flags else "--gpu-memory-utilization"
+    return contract.display_name, flag, contract.supports_sparkcache
+
+
+def budget_problem(rows, utilization, pinned, *, contract=None, engine=None):
+    """The refusal text when the engine's share plus ``pinned`` bytes exceed a Spark's total less HEADROOM_GIB, or
     None. ``rows`` are ``(host, total KiB)``."""
+    if contract is not None and not contract.enforce_utilization:
+        return None
     if not utilization:
         return None
+    display_name, flag_name, supports_sparkcache = _contract_labels(contract, engine)
     over = []
     for host, total in rows:
         total_gib = total / 2 ** 20
         share, pinned_gib = utilization * total_gib, pinned / 2 ** 30
         if share + pinned_gib > total_gib - HEADROOM_GIB:
-            over.append(f"{host} (vLLM's share {utilization:g} of {total_gib:.2f} GiB is {share:.2f} GiB, "
-                        f"SparkCache pins {pinned_gib:.2f} GiB, together {share + pinned_gib:.2f} GiB, above "
-                        f"{total_gib - HEADROOM_GIB:.2f} GiB: the total less {HEADROOM_GIB:g} GiB for the system)")
+            if supports_sparkcache:
+                over.append(
+                    f"{host} ({display_name}'s share {utilization:g} of {total_gib:.2f} GiB is {share:.2f} GiB, "
+                    f"SparkCache pins {pinned_gib:.2f} GiB, together {share + pinned_gib:.2f} GiB, above "
+                    f"{total_gib - HEADROOM_GIB:.2f} GiB: the total less {HEADROOM_GIB:g} GiB for the system)"
+                )
+            else:
+                over.append(
+                    f"{host} ({display_name}'s share {utilization:g} of {total_gib:.2f} GiB is {share:.2f} GiB, "
+                    f"above {total_gib - HEADROOM_GIB:.2f} GiB: the total less {HEADROOM_GIB:g} GiB for the system)"
+                )
     if not over:
         return None
-    return ("Not starting: the model's memory does not fit on " + ", ".join(over) + ". Lower the profile's "
-            "--gpu-memory-utilization or its SparkCache capture slots (spark_cache_async_page_capture_slot_bytes).")
+    if supports_sparkcache:
+        return (
+            "Not starting: the model's memory does not fit on " + ", ".join(over) + f". Lower the profile's "
+            f"{flag_name} or its SparkCache capture slots (spark_cache_async_page_capture_slot_bytes)."
+        )
+    return (
+        "Not starting: the model's memory does not fit on " + ", ".join(over)
+        + f". Lower {flag_name} so the allocation leaves at least {HEADROOM_GIB:g} GiB for the system."
+    )
 
 
-def settle(hosts, utilization, *, run, pinned_bytes=0, sleep=time.sleep, now=time.monotonic, say=print):
+def settle(
+    hosts,
+    utilization,
+    *,
+    run,
+    pinned_bytes=0,
+    sleep=time.sleep,
+    now=time.monotonic,
+    say=print,
+    engine=None,
+    contract=None,
+):
     """Drop caches on each of ``hosts`` (in rank order, each once), wait for settled memory and return one row
     per host: ``host``, ``total_gib``, ``available_gib``, ``asks_gib`` (None without ``utilization``) and
-    whether the readings ``settled``. ``run(host, argv)`` runs a command on that Spark and returns its standard
-    output; ``pinned_bytes`` is the SparkCache connector's pinned host memory (``pinned_bytes()``). Raises
-    MemoryShort, before waiting, when ``utilization`` of a Spark's total plus ``pinned_bytes`` exceeds that
-    total less HEADROOM_GIB (``budget_problem``), and after settling when a Spark has less available memory
-    than ``utilization`` of its total."""
+    whether the readings ``settled``.
+
+    Dispatches engine-specific memory rules through ``contract`` (or ``engine`` via
+    ``EngineAdapter.memory_settle_contract``): vLLM enforces ``--gpu-memory-utilization`` and SparkCache
+    pinned bytes; SGLang enforces ``--mem-fraction-static``; generic containers skip cache-drop and
+    utilization refusal by default so arbitrary Torch/NCCL/ExLlamaV3 containers start cleanly.
+    """
+    if contract is None and engine is not None:
+        contract = contract_for(engine=engine)
+    if contract is not None and not contract.drop_caches and not contract.enforce_utilization:
+        say(f"Memory settle skipped: {contract.skip_reason or contract.display_name}.")
+        return []
+    display_name, flag_name, _ = _contract_labels(contract, engine)
+    effective_utilization = None if (contract is not None and not contract.enforce_utilization) else utilization
     hosts = list(dict.fromkeys(hosts))
     for host in hosts:
         run(host, DROP_CACHES)
@@ -120,7 +155,13 @@ def settle(hosts, utilization, *, run, pinned_bytes=0, sleep=time.sleep, now=tim
         return values
 
     previous, deadline = reading(), now() + SETTLE_SECONDS
-    problem = budget_problem([(host, total) for host, (total, _) in zip(hosts, previous)], utilization, pinned_bytes)
+    problem = budget_problem(
+        [(host, total) for host, (total, _) in zip(hosts, previous)],
+        effective_utilization,
+        pinned_bytes,
+        contract=contract,
+        engine=engine,
+    )
     if problem:
         raise MemoryShort(problem)
     while True:
@@ -131,17 +172,17 @@ def settle(hosts, utilization, *, run, pinned_bytes=0, sleep=time.sleep, now=tim
         if settled or now() > deadline:
             break
     rows = [{"host": host, "total_gib": _gib(total), "available_gib": _gib(available),
-             "asks_gib": _gib(utilization * total) if utilization else None, "settled": settled}
+             "asks_gib": _gib(effective_utilization * total) if effective_utilization else None, "settled": settled}
             for host, (total, available) in zip(hosts, current)]
     say("Memory before the start (" + ("settled" if settled else f"not settled after {SETTLE_SECONDS} s")
-        + (f"; vLLM asks for {utilization:g} of the total" if utilization else "") + "): "
-        + ", ".join(f"{row['host']} {row['available_gib']:.2f} GiB available" for row in rows) + ".")
+        + (f"; {display_name} asks for {effective_utilization:g} of the total" if effective_utilization else "")
+        + "): " + ", ".join(f"{row['host']} {row['available_gib']:.2f} GiB available" for row in rows) + ".")
     short = [row for row in rows if row["asks_gib"] is not None and row["available_gib"] < row["asks_gib"]]
     if short:
         raise MemoryShort(
-            "Not starting: available memory after dropping caches is below what vLLM asks for at startup "
-            "(--gpu-memory-utilization of the total) on " + ", ".join(
-                f"{row['host']} ({row['available_gib']:.2f} of {row['total_gib']:.2f} GiB available, vLLM asks "
-                f"{row['asks_gib']:.2f} GiB)" for row in short)
+            f"Not starting: available memory after dropping caches is below what {display_name} asks for at startup "
+            f"({flag_name} of the total) on " + ", ".join(
+                f"{row['host']} ({row['available_gib']:.2f} of {row['total_gib']:.2f} GiB available, {display_name} "
+                f"asks {row['asks_gib']:.2f} GiB)" for row in short)
             + ". A process outside this deployment holds the memory; stop it and install again.")
     return rows
