@@ -28,13 +28,24 @@ from runtime.host.dashboard_collector import Collector
 from runtime.host.dashboard_sources import FABRIC_PATH, SITE_PATH, Source, _ip
 
 PAGE = Path(__file__).with_name("dashboard.html")
+ASSETS_DIR = Path(__file__).with_name("dashboard_assets")
+ASSET_PLACEHOLDERS = (
+    ("/* DASHBOARD_CSS */", ASSETS_DIR / "dashboard.css"),
+    ("// VIEWER_RATES", Path(__file__).with_name("dashboard_rates.js")),
+    ("// DASHBOARD_RING_JS", ASSETS_DIR / "ring.js"),
+    ("// DASHBOARD_CHARTS_JS", ASSETS_DIR / "charts.js"),
+    ("// DASHBOARD_CARDS_JS", ASSETS_DIR / "cards.js"),
+    ("// DASHBOARD_APP_JS", ASSETS_DIR / "app.js"),
+)
 DEFAULT_PORT = 8090
 
 
 def page_bytes(path: Path = PAGE) -> tuple[bytes, str]:
     """The page and its Content-Security-Policy: its inline script and style admitted by hash only."""
     text = Path(path).read_text(encoding="utf-8")
-    text = text.replace("// VIEWER_RATES", Path(__file__).with_name("dashboard_rates.js").read_text(encoding="utf-8"))
+    for marker, asset in ASSET_PLACEHOLDERS:
+        if marker in text:
+            text = text.replace(marker, asset.read_text(encoding="utf-8"), 1)
     policies = []
     for tag, directive in (("script", "script-src"), ("style", "style-src")):
         match = re.search(rf"<{tag}>(.*?)</{tag}>", text, flags=re.S)
