@@ -81,7 +81,9 @@ class HostAbiTests(unittest.TestCase):
         self.assertEqual(exported, {"sirclEpWorkspaceBytes", "sirclEpDispatch", "sirclEpCombine"})
         dynamic = run("readelf", "-d", str(ep_lib))
         self.assertRegex(dynamic, r"\(SONAME\).*\[libsircl_ep\.so\.0\]")
-        self.assertRegex(dynamic, r"\(NEEDED\).*\[libnccl\.so\.2\]")
+        # Resolve sirclP2pChannelExec dynamically so libsircl_ep.so never binds against a
+        # stock NVIDIA libnccl.so.2 mapped by import torch or container LD_PRELOAD.
+        self.assertNotRegex(dynamic, r"\(NEEDED\).*\[libnccl\.so\.2\]")
 
     def test_soname_and_runtime_dependencies(self):
         dynamic = run("readelf", "-d", str(LIBRARY))

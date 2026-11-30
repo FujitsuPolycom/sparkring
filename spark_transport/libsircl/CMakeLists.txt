@@ -123,8 +123,9 @@ target_link_options(sircl PRIVATE -Wl,-soname,libnccl.so.2 -Wl,-Bsymbolic-functi
                     ${LIBSIRCL_HARDENING_LINK})
 add_dependencies(sircl vendored_sources_guard)
 
-# Companion SIRCL-EP shared library: strictly isolated from libnccl.so.2, linked against libsircl via the
-# generic sirclP2pChannelExec bridge and exporting only sirclEp* symbols (exports_ep.map).
+# Companion SIRCL-EP shared library: strictly isolated from libnccl.so.2, resolving the generic
+# sirclP2pChannelExec bridge dynamically (no DT_NEEDED libnccl.so.2 edge that could collide with
+# stock NVIDIA libnccl.so.2) and exporting only sirclEp* symbols (exports_ep.map).
 add_library(sircl_ep SHARED src/ep.c src/ep_pack.c src/cuda_api.c $<TARGET_OBJECTS:sircl_ep_pack>)
 target_compile_features(sircl_ep PRIVATE c_std_11)
 target_compile_definitions(sircl_ep PUBLIC LIBSIRCL_CPU_ONLY NCCL_OS_LINUX
@@ -132,7 +133,8 @@ target_compile_definitions(sircl_ep PUBLIC LIBSIRCL_CPU_ONLY NCCL_OS_LINUX
                                    SCCL_PACK_ARCHITECTURES="${LIBSIRCL_PACK_ARCHITECTURES}")
 target_include_directories(sircl_ep PUBLIC include PRIVATE src)
 target_compile_options(sircl_ep PRIVATE -Wall -Wextra -Werror -Wno-format-truncation ${LIBSIRCL_HARDENING_COMPILE})
-target_link_libraries(sircl_ep PRIVATE sircl Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(sircl_ep PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+add_dependencies(sircl_ep sircl)
 set_target_properties(sircl_ep PROPERTIES NO_SONAME TRUE SUFFIX ".so.${PROJECT_VERSION}" BUILD_RPATH "$ORIGIN")
 target_link_options(sircl_ep PRIVATE -Wl,-soname,libsircl_ep.so.0 -Wl,-Bsymbolic-functions
                     -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports_ep.map ${LIBSIRCL_HARDENING_LINK})

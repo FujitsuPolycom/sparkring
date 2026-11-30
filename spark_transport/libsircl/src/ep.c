@@ -3,10 +3,13 @@
  * (sirclP2pChannelExec). */
 #define _GNU_SOURCE
 
+#include <dlfcn.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <link.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -43,6 +46,92 @@ typedef struct {
 static pthread_mutex_t ep_coop_lock = PTHREAD_MUTEX_INITIALIZER;
 static ep_coop_entry ep_coop_cache[EP_COOP_CACHE_SLOTS];
 static int ep_coop_count;
+
+typedef ncclResult_t (*ep_p2p_exec_fn)(ncclComm_t, cudaStream_t, const char *, ncclDataType_t, int, int, unsigned,
+                                       sircl_p2p_channel_fn, void *);
+
+static pthread_mutex_t ep_bridge_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uintptr_t ep_p2p_exec_cached;
+
+static int ep_find_bridge_phdr(struct dl_phdr_info *info, size_t size, void *data) {
+  (void)size;
+  void **out = (void **)data;
+  if (!info->dlpi_name || !info->dlpi_name[0]) return 0;
+  /* Skip our own shared object and virtual kernel objects. */
+  if (strstr(info->dlpi_name, "libsircl_ep") || info->dlpi_name[0] == '[') return 0;
+  void *h = dlopen(info->dlpi_name, RTLD_LAZY | RTLD_NOLOAD | RTLD_LOCAL);
+  if (!h) return 0;
+  void *sym = dlsym(h, "sirclP2pChannelExec");
+  if (sym) {
+    /* Keep handle reference alive so libsircl cannot be unloaded beneath libsircl_ep. */
+    *out = sym;
+    return 1;
+  }
+  dlclose(h);
+  return 0;
+}
+
+/* Resolve sirclP2pChannelExec without a DT_NEEDED edge to libnccl.so.2.
+ *
+ * libsircl.so intentionally carries SONAME=libnccl.so.2; linking libsircl_ep.so
+ * directly against it records DT_NEEDED libnccl.so.2, which collides with NVIDIA's
+ * stock libnccl.so.2 whenever a process (such as `import torch` or a serving
+ * container's default LD_PRELOAD) maps stock NCCL before ctypes loads libsircl.so.
+ * Resolving via RTLD_DEFAULT first, then scanning already-loaded shared objects
+ * via dl_iterate_phdr (matching RTLD_LOCAL loads of any filename), and finally
+ * opening sibling libsircl.so avoids that SONAME collision cleanly. */
+static ep_p2p_exec_fn ep_resolve_p2p_exec(void) {
+  uintptr_t cached = atomic_load_explicit(&ep_p2p_exec_cached, memory_order_acquire);
+  if (cached) {
+    ep_p2p_exec_fn fn;
+    memcpy(&fn, &cached, sizeof fn);
+    return fn;
+  }
+
+  pthread_mutex_lock(&ep_bridge_lock);
+  cached = atomic_load_explicit(&ep_p2p_exec_cached, memory_order_relaxed);
+  if (cached) {
+    pthread_mutex_unlock(&ep_bridge_lock);
+    ep_p2p_exec_fn fn;
+    memcpy(&fn, &cached, sizeof fn);
+    return fn;
+  }
+
+  void *sym = dlsym(RTLD_DEFAULT, "sirclP2pChannelExec");
+  if (!sym) dl_iterate_phdr(ep_find_bridge_phdr, &sym);
+  if (!sym) {
+    Dl_info dli;
+    if (dladdr((const void *)&sirclEpWorkspaceBytes, &dli) && dli.dli_fname && dli.dli_fname[0]) {
+      const char *slash = strrchr(dli.dli_fname, '/');
+      size_t dir_len = slash ? (size_t)(slash - dli.dli_fname) : 0;
+      const char *names[] = {
+          "libsircl.so",
+#ifdef LIBSIRCL_VERSION
+          "libsircl.so." LIBSIRCL_VERSION,
+#endif
+      };
+      for (size_t n = 0; n < sizeof(names) / sizeof(names[0]) && !sym; ++n) {
+        char path[PATH_MAX];
+        int written = dir_len > 0 ? snprintf(path, sizeof path, "%.*s/%s", (int)dir_len, dli.dli_fname, names[n])
+                                  : snprintf(path, sizeof path, "%s", names[n]);
+        if (written <= 0 || (size_t)written >= sizeof path) continue;
+        void *h = dlopen(path, RTLD_LAZY | RTLD_LOCAL);
+        if (!h) continue;
+        sym = dlsym(h, "sirclP2pChannelExec");
+        if (!sym) dlclose(h);
+      }
+    }
+  }
+
+  ep_p2p_exec_fn fn = NULL;
+  if (sym) {
+    uintptr_t raw = (uintptr_t)sym;
+    memcpy(&fn, &raw, sizeof fn);
+    atomic_store_explicit(&ep_p2p_exec_cached, raw, memory_order_release);
+  }
+  pthread_mutex_unlock(&ep_bridge_lock);
+  return fn;
+}
 
 /* Ensure the EP kernel pack is loaded for info->cuda_ctx and verify cooperative
  * launch co-residency for 2 * world CTAs once per (ctx, device, world). */
@@ -271,8 +360,9 @@ ncclResult_t sirclEpDispatch(const void *hidden_in, const int *topk_ids_in, cons
       recv_counts_out, workspace,     workspace_bytes, num_tokens,  max_tokens,   hidden_bytes,
       top_k,          num_experts,    (sccl_CUstream)stream,
   };
-  return sirclP2pChannelExec(comm, stream, "sirclEpDispatch", ncclUint8, 3, 1, SIRCL_P2P_EXT_OP_0, ep_dispatch_cb,
-                             &ctx);
+  ep_p2p_exec_fn exec = ep_resolve_p2p_exec();
+  if (!exec) return ncclSystemError;
+  return exec(comm, stream, "sirclEpDispatch", ncclUint8, 3, 1, SIRCL_P2P_EXT_OP_0, ep_dispatch_cb, &ctx);
 }
 
 typedef struct {
@@ -374,5 +464,7 @@ ncclResult_t sirclEpCombine(const void *expert_out_in, void *hidden_out, void *w
       expert_out_in, hidden_out, workspace, workspace_bytes, num_tokens,
       max_tokens,    hidden_dim, datatype,  (sccl_CUstream)stream,
   };
-  return sirclP2pChannelExec(comm, stream, "sirclEpCombine", datatype, 3, 1, SIRCL_P2P_EXT_OP_1, ep_combine_cb, &ctx);
+  ep_p2p_exec_fn exec = ep_resolve_p2p_exec();
+  if (!exec) return ncclSystemError;
+  return exec(comm, stream, "sirclEpCombine", datatype, 3, 1, SIRCL_P2P_EXT_OP_1, ep_combine_cb, &ctx);
 }

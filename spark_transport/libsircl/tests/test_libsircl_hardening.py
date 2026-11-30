@@ -17,6 +17,7 @@ tests/fake_cuda.c, then exercises:
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -486,7 +487,17 @@ class LibsirclHardeningTests(unittest.TestCase):
             [cc, "-shared", "-pthread", "-Wl,-soname,libsircl_ep.so.0",
              f"-Wl,--version-script={ROOT / 'exports_ep.map'}",
              "-Wl,-rpath,$ORIGIN",
-             "-o", str(cls.ep_lib), *ep_objs, str(cls.lib), "-ldl"],
+             "-o", str(cls.ep_lib), *ep_objs, "-ldl"],
+            check=True,
+        )
+
+        # Dummy competing libnccl.so.2 (without sirclP2pChannelExec) simulating NVIDIA stock NCCL.
+        cls.dummy_nccl = tmp / "libnccl_stock_stub.so"
+        dummy_nccl_c = tmp / "dummy_nccl.c"
+        dummy_nccl_c.write_text("int ncclGetVersion(int *v) { if (v) *v = 23203; return 0; }\n", encoding="utf-8")
+        subprocess.run(
+            [cc, "-std=c11", "-O2", "-fPIC", "-shared", "-Wl,-soname,libnccl.so.2",
+             "-o", str(cls.dummy_nccl), str(dummy_nccl_c)],
             check=True,
         )
 
@@ -500,12 +511,27 @@ class LibsirclHardeningTests(unittest.TestCase):
             uid_file = Path(d) / "uid.bin"
             fabric = f"/sircl-emu-hard-{os.getpid()}-{mode}"
             base_env = dict(os.environ)
+            # Keep only ASan runtime in LD_PRELOAD (matching test_abi.py / test_engine_cpu.py)
+            # so serving containers that preload stock NVIDIA libnccl.so.2 do not pollute workers.
+            preloads = [
+                entry for entry in re.split(r"[:\s]+", base_env.get("LD_PRELOAD", ""))
+                if entry and re.fullmatch(r"libasan\.so(?:\.\d+)*|libclang_rt\.asan.*\.so", Path(entry).name)
+            ]
+            if preloads:
+                base_env["LD_PRELOAD"] = ":".join(preloads)
+            else:
+                base_env.pop("LD_PRELOAD", None)
             base_env["LD_LIBRARY_PATH"] = f"{self.fake_cuda_dir}:{base_env.get('LD_LIBRARY_PATH', '')}"
             base_env["LIBSIRCL_TRANSPORT"] = "emulation"
             base_env["SIRCL_EMU_FABRIC"] = fabric
             base_env["SIRCL_BOOTSTRAP_ADDR"] = "127.0.0.1"
             if extra_env:
-                base_env.update(extra_env)
+                if "LD_PRELOAD" in extra_env and preloads:
+                    merged = ":".join([*preloads, extra_env["LD_PRELOAD"]])
+                    base_env.update(extra_env)
+                    base_env["LD_PRELOAD"] = merged
+                else:
+                    base_env.update(extra_env)
             procs = [
                 subprocess.Popen(
                     [sys.executable, str(self.worker), mode, str(world), str(rank),
@@ -539,6 +565,25 @@ class LibsirclHardeningTests(unittest.TestCase):
         ep_syms = subprocess.check_output(["nm", "-D", "--defined-only", str(self.ep_lib)], text=True)
         ep_exported = {line.split()[-1].split("@")[0] for line in ep_syms.splitlines() if line.split()}
         self.assertEqual(ep_exported, {"sirclEpWorkspaceBytes", "sirclEpDispatch", "sirclEpCombine"})
+        ep_dyn = subprocess.check_output(["readelf", "-dW", str(self.ep_lib)], text=True)
+        self.assertNotIn("[libnccl.so.2]", ep_dyn,
+                         "libsircl_ep.so must not carry DT_NEEDED libnccl.so.2 (collides with stock NCCL)")
+
+    def test_ep_library_survives_competing_stock_libnccl_preload(self):
+        """Regression: libsircl_ep.so resolves sibling libsircl.so even when stock libnccl.so.2 is preloaded."""
+        outputs = self._run_group(
+            "ep_coop_ok",
+            world=3,
+            extra_env={
+                "LD_PRELOAD": str(self.dummy_nccl),
+                "LIBSIRCL_P2P_CHANNELS": "on",
+                "FAKE_CUDA_COOPERATIVE_LAUNCH": "1",
+                "FAKE_CUDA_SM_COUNT": "48",
+                "FAKE_CUDA_MAX_ACTIVE_BLOCKS": "2",
+            },
+        )
+        for out in outputs:
+            self.assertIn("ep_coop_ok ok (coop_delta=2)", out)
 
     def test_captured_communicator_abort_quarantines_memory(self):
         outputs = self._run_group("capture_abort", world=2)
