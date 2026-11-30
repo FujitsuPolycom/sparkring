@@ -38,7 +38,7 @@ approves, and running it again updates or switches models. `--on 0-3` places
 a model on part of the Sparks. Node A restarts a model that stops serving;
 `--no-auto-recover` turns that off.
 
-More: [documentation](docs/README.md) · [commands](docs/operations/commands.md) ·
+More: [compatibility matrix](COMPATIBILITY.md) · [documentation](docs/README.md) · [commands](docs/operations/commands.md) ·
 [status dashboard](docs/operations/dashboard.md) ·
 [Docker Compose files](docs/operations/compose-files.md) ·
 [pinned install command](docs/operations/install-package.md#get-the-package)
@@ -110,6 +110,7 @@ Records:
 
 ## Documentation
 
+- [Compatibility matrix (What works on SparkRing)](COMPATIBILITY.md)
 - [Benchmarks and test results](performance/benchmarks.md)
 - [Architecture](docs/architecture/overview.md)
 - [Container images](runtime/images/README.md#container-images)
