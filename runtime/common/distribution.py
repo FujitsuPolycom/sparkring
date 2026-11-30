@@ -27,8 +27,12 @@ def installed(root, *, verify=True):
                     or target.is_symlink() or not target.resolve().is_relative_to(root)
                     or digest(target) != expected):
                 raise ValueError("Installed SparkRing file differs: " + name)
-        if digest(root / "source.bundle") != record["bundle_sha256"]:
-            raise ValueError("Installed source bundle differs")
+        expected_bundle = record.get("bundle_sha256")
+        if expected_bundle is not None:
+            if digest(root / "source.bundle") != expected_bundle:
+                raise ValueError("Installed source bundle differs")
+        elif (root / "source.bundle").exists():
+            raise ValueError("Installed source bundle is unrecorded")
     return record
 
 
@@ -49,7 +53,13 @@ def bundle(root, output):
     if output.exists():
         raise ValueError("Source bundle output already exists")
     if record:
-        shutil.copyfile(Path(root) / "source.bundle", output)
+        source_bundle = Path(root) / "source.bundle"
+        if not record.get("bundle_sha256") or not source_bundle.is_file():
+            raise ValueError(
+                "Installed SparkRing package was built without source.bundle; "
+                "rebuild with scripts/build_deb.py --include-source-bundle"
+            )
+        shutil.copyfile(source_bundle, output)
     else:
         subprocess.run(["git", "bundle", "create", str(output), "HEAD"], cwd=root, check=True, capture_output=True)
     output.chmod(0o600)

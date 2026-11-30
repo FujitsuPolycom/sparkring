@@ -284,7 +284,7 @@ def installed_cells(profile):
 
 def landing(value):
     meta = value["meta"]
-    license_notice = read("README.md").split("\n## Quick start", 1)[0].split("\n\n")[1]
+    license_notice = section(read("README.md"), "Attribution & Licenses").split("\n\n", 1)[0]
     # The site's own install.sh copy (hosted_installer) on the site; landing.js shows it there.
     cmd = (f"curl -fsSL https://raw.githubusercontent.com/{meta['repository']}/{meta['ref']}/install.sh "
            f"| bash -s -- --ref {meta['ref']} --profile PROFILE")
