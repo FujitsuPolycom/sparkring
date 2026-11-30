@@ -77,5 +77,5 @@ overlay generators remain operator-invoked qualification tools and are not
 enabled by the serving entrypoint.
 
 Continue with the
-[GLM quickstart](../../docs/GLM52_35BPW_QUICKSTART.md) and
+[GLM quickstart](../../profiles/glm52-exl3-r7-3.5bpw/README.md) and
 promotion checklist (archived in `sparkring-pre-diet-20261129.bundle`).

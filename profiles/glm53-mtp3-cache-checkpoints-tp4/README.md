@@ -12,7 +12,7 @@ Inspect the resolved configuration without contacting a host:
 python scripts/profiles.py resolve glm53-mtp3-cache-checkpoints-tp4
 ```
 
-Follow the [deployment instructions](../../docs/GLM53_MTP3_CACHE_CHECKPOINTS_QUICKSTART.md). Keep private site inputs outside Git. Follow the guide only with its named
+Follow the [deployment instructions](../../runtime/glm53-spark-mtp3-mesh/README.md). Keep private site inputs outside Git. Follow the guide only with its named
 image, model revisions and topology.
 
 The recipe records configuration and evidence boundaries. Its implementation status does not qualify a rebuilt image. Configured context, allocated KV capacity and completed request tests are separate facts.

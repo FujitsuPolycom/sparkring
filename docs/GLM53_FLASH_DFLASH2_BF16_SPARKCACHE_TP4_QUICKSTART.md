@@ -75,7 +75,7 @@ sparkcache_root="$PWD/sparkcache"
 ```
 
 This quickstart uses the published digest throughout. Source-build development
-starts with the [runtime build guide](../runtime/glm53-flash/BUILD.md) and the
+starts with the historical runtime build guide (`runtime/glm53-flash/BUILD.md`) and the
 pinned SparkCache checkout's `deploy/glm53_flash/build_public_image.py`.
 A rebuild has **Development** status and needs its own profile/site image
 identities, parent labels, attestation checks and deployment validation.
@@ -233,7 +233,7 @@ The qualification result is recorded in
 
 ## Provenance and support
 
-[`runtime/glm53-flash/pins.json`](../runtime/glm53-flash/pins.json) records the
+`runtime/glm53-flash/pins.json` records the
 model hashes, quantization attribution, vLLM fork commits and merged pull
 requests, B12X commit, original SparkRing NCCL patch, Git trees, image digests,
 SBOM hashes, and license scope. SparkCache problems belong at
@@ -251,4 +251,4 @@ run proceeded after vLLM selected `/opt/sparkring/nccl/libnccl.so.2` through
 error, OOM, container restart, or semantic failure as fatal; do not classify
 the documented import warning alone as a service failure.
 
-[Profile validation: performance, accuracy, and restart checks](PROFILE_VALIDATION.md).
+[Profile validation: performance, accuracy, and restart checks](operations/profile-validation.md).

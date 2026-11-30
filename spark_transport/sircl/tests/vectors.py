@@ -14,11 +14,19 @@ import json
 from pathlib import Path
 
 DATA = Path(__file__).resolve().parent / "data"
+CANONICAL_DATA = Path(__file__).resolve().parents[2] / "libsircl" / "tests" / "data"
 
 
 def vector_dir() -> Path:
     return DATA
 
 
+def vector_path(name: str) -> Path:
+    path = DATA / name
+    if path.is_file():
+        return path
+    return CANONICAL_DATA / name
+
+
 def load(name: str) -> dict:
-    return json.loads((DATA / name).read_text(encoding="utf-8"))
+    return json.loads(vector_path(name).read_text(encoding="utf-8"))

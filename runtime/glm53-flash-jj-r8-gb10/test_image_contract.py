@@ -490,51 +490,38 @@ def test_launcher_keeps_gather_workspace_below_native_context_limit() -> None:
 
 def test_operator_docs_distinguish_page_tails_from_published_rollback() -> None:
     runtime_readme = (HERE / "README.md").read_text(encoding="utf-8")
-    quickstart = (
-        ROOT / "docs/history/glm53-dflash-operator.md"
-    ).read_text(encoding="utf-8")
-    runtime_index = (ROOT / "docs/history/runtime-compositions.md").read_text(encoding="utf-8")
 
-    for document in (runtime_readme, quickstart):
-        for schema in ("snapshot-v1", "tail-cow-v1", "tail-cow-v2"):
-            assert schema in document
-        assert "sha256:0d4029b3b7023cf32c37ac20279469c9a2ee16a057f25aae3bcfee9ee5fb660f" in document
-        assert "sparkcache: capacity" in document
-        assert "sparkcache: publications" in document
-        assert "sparkcache: writes" in document
+    for schema in ("snapshot-v1", "tail-cow-v1", "tail-cow-v2"):
+        assert schema in runtime_readme
+    assert "sha256:0d4029b3b7023cf32c37ac20279469c9a2ee16a057f25aae3bcfee9ee5fb660f" in runtime_readme
+    assert "sparkcache: capacity" in runtime_readme
+    assert "sparkcache: publications" in runtime_readme
+    assert "sparkcache: writes" in runtime_readme
 
     rollback_digest = (
         "3c377f1e4136285ebf66c32c36c3d01f"
         "d929f8aba0836cd0a16ed63cfd7e1762"
     )
     assert rollback_digest in runtime_readme
-    assert rollback_digest in quickstart
-    assert rollback_digest in runtime_index
 
 
 def test_operator_docs_name_public_sources_and_explain_stable_locators() -> None:
     runtime_readme = (HERE / "README.md").read_text(encoding="utf-8")
-    quickstart = (
-        ROOT / "docs/history/glm53-dflash-operator.md"
-    ).read_text(encoding="utf-8")
     sircl_readme = (ROOT / "docs/architecture/sircl.md").read_text(encoding="utf-8")
-    runtime_index = (ROOT / "docs/history/runtime-compositions.md").read_text(encoding="utf-8")
     benchmarks = (ROOT / "performance/benchmarks.md").read_text(encoding="utf-8")
 
-    for document in (runtime_readme, quickstart):
-        assert "sparkring-glm53-flash-gb10-e02b1746" in document
-        assert "e02b174693e13859de61811b5e8cd13d5308e259" in document
-        assert "local-inference-lab/b12x" in document
-        assert "voipmonitor/b12x" in document
-        assert "`tail-cow-v2` to the cache-identity wire value `page-tail-cow-v2`" in " ".join(document.split())
+    assert "sparkring-glm53-flash-gb10-e02b1746" in runtime_readme
+    assert "e02b174693e13859de61811b5e8cd13d5308e259" in runtime_readme
+    assert "local-inference-lab/b12x" in runtime_readme
+    assert "voipmonitor/b12x" in runtime_readme
+    assert "`tail-cow-v2` to the cache-identity wire value `page-tail-cow-v2`" in " ".join(runtime_readme.split())
 
-    for document in (runtime_readme, runtime_index):
-        assert "stable compatibility locator" in document or (
-            "stable filesystem and interface locators" in " ".join(document.split())
-        )
-        assert "does not identify the embedded vLLM source" in " ".join(
-            document.split()
-        )
+    assert "stable compatibility locator" in runtime_readme or (
+        "stable filesystem and interface locators" in " ".join(runtime_readme.split())
+    )
+    assert "does not identify the embedded vLLM source" in " ".join(
+        runtime_readme.split()
+    )
 
     assert "four-rank TP4/DCP4 functional checks" in " ".join(sircl_readme.split())
     assert "**research-only**" in sircl_readme

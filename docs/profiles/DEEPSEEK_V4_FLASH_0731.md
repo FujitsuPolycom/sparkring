@@ -6,7 +6,7 @@ Status: **Development**. Measurements are scoped to the records below.
 DeepSeek-V4-Flash loads and serves as either two or four tensor-parallel ranks
 on directly cabled DGX Sparks. The TP2 benchmark used the DSpark package at
 `913f0657…`; TP4 used the plain 0731 package at `7872f01…`. Use the
-[DeepSeek quickstart](../DEEPSEEK_V4_FLASH_QUICKSTART.md) to deploy it.
+[DeepSeek quickstart](../operations/deepseek-0731.md) to deploy it.
 
 ## Serving contract
 
@@ -56,7 +56,7 @@ throughput records exercise contexts through 128K; they do not establish a
 successful 1M request. The contract's published runtime digest also awaits an
 exact-digest TP2 and TP4 replay, as described below.
 
-The [runtime](../../runtime/deepseek0731-gb10/README.md) includes malformed-DSML
+The runtime (`runtime/deepseek0731-gb10`) includes malformed-DSML
 recovery and Python/Triton plus native sparse-row repairs. A diagnostic TP4/K5 build passed
 100 strict max-reasoning streams and cold tool calls near 98K and 262K prompt
 tokens on 2026-08-24. That run did not attest the published digest. The

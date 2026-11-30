@@ -123,4 +123,4 @@ and single-GPU emulation runs.
 Run [cable qualification](CABLE_QUALIFICATION.md) in a stopped-model test
 window. Probes generate GPU/RDMA traffic. Contract tests and cable checks do
 not establish model correctness or serving performance; those require the
-profile's [validation procedure](../docs/PROFILE_VALIDATION.md).
+profile's [validation procedure](../docs/operations/profile-validation.md).

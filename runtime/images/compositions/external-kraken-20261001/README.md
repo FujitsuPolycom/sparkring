@@ -32,7 +32,7 @@ token-row ownership, Qwen decode plans, host-to-device staging, MiMo vision
 attention sinks, the tool-result contract and the shared-memory reader window.
 B12X's preparation session reads its selection cache only after the ranks
 reconcile it, which the
-[selection-cache integration](../../../../integrations/b12x/selection_cache/README.md)
+selection-cache integration
 adds to the other chain.
 
 The integration assets (transports, features, SparkCache files, licenses and

@@ -96,8 +96,6 @@ def validate_build_contracts(root=ROOT):
     required = {'spark_transport/fabric/cx7_hairpin_diagonal/fabric.py', 'integrations/vllm/rocenante/build_bundle.py'}
     if not required <= set(allowlist):
         raise ValueError('Managed service snapshot omits maintained fabric/bundle dependencies')
-    for relative in read_json(root/'runtime/public-overlay-files.json')['files']:
-        local_path(relative, root)
     return len(names)
 
 

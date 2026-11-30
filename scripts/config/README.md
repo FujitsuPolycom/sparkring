@@ -85,7 +85,7 @@ developer override.
 `SPARKCACHE_ENABLED=1` enables persistent SparkCache plus vLLM prefix caching.
 `SPARKCACHE_ENABLED=0` omits the persistent connector and retains vLLM prefix
 caching. Both modes use the same image and
-[retained configuration reference](../../docs/GLM53_JJ_R8_GB10_SPARKCACHE_TP4_QUICKSTART.md).
+[retained configuration reference](../../runtime/glm53-flash-jj-r8-gb10/README.md).
 
 `glm53-flash-tp4-site.example.yaml` is the companion topology and preflight
 input. Its image identity and DCP4 memory settings match the operator image.
@@ -194,7 +194,7 @@ two-Spark Qwen research profile. It names one direct-link interface, one RoCE
 device and one site-specific RoCEv2 GID. The pair leaves NCCL algorithm and
 channel selection at library defaults and sets the long-context override used
 by the 1M static-YaRN launch. Follow
-[`docs/QWEN38_27B_EXL3_K5K6_PAIR_QUICKSTART.md`](../../docs/QWEN38_27B_EXL3_K5K6_PAIR_QUICKSTART.md).
+[`profiles/qwen38-27b-exl3-k5k6-pair/README.md`](../../profiles/qwen38-27b-exl3-k5k6-pair/README.md).
 
 The pair env also records host model/cache/log paths, API and master ports,
 speculative depth, context, sequence count, and scheduler budget.
@@ -219,7 +219,7 @@ Qwen image built by `runtime/qwen38/build-image.sh` supplies the immutable
 runtime under `/ws`. Host paths in the env select separately mounted model,
 cache, and log directories; they do not attest model bytes or provide live
 evidence. Follow
-[`docs/QWEN38_27B_EXL3_K5K6_QUICKSTART.md`](../../docs/QWEN38_27B_EXL3_K5K6_QUICKSTART.md).
+[`profiles/qwen38-27b-exl3-k5k6/README.md`](../../profiles/qwen38-27b-exl3-k5k6/README.md).
 
 The cycle env uses the same host/cache/serving contract as the pair, with
 four-rank defaults from `recipes/qwen38-27b-exl3-k5k6.json`.

@@ -31,18 +31,16 @@ the image, checkpoint and profile they name.
 ### GLM-5.3 Flash operator image
 
 A four-Spark GLM-5.3 Flash image for retired catalog profiles
-([retained operator details](../docs/history/runtime-compositions.md#glm-53-flash-operator-image)).
+([operator runtime](glm53-flash-jj-r8-gb10/README.md)).
 
 ### GLM-5.2 EXL3 R7 builder
 
-The [builder](exl3-r7/README.md) of the retired GLM-5.2 EXL3 3.5-bpw profile
-([retained details](../docs/history/runtime-compositions.md#glm-52-exl3-r7-builder)).
+The [builder](exl3-r7/README.md) of the retired GLM-5.2 EXL3 3.5-bpw profile.
 
 ### Faststart lock
 
 [faststart-lock.json](faststart-lock.json) pins the base image and GLM-5.2
-model identity of that builder
-([retained details](../docs/history/runtime-compositions.md#faststart-lock)).
+model identity of that builder.
 
 ### Qwen3.8-27B builder
 
@@ -51,9 +49,8 @@ four-Spark catalog profiles.
 
 ### Public overlay
 
-[build-public-overlay.py](build-public-overlay.py) assembles the Python overlay
-that the GLM-5.2 EXL3 builder copies into its image
-([retained details](../docs/history/runtime-compositions.md#public-overlay)).
+Historically assembled a standalone Python overlay for retired builders;
+superseded by the maintained `integrations/vllm/` tree.
 
 ### DeepSeek-V4-Flash-0731
 

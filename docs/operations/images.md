@@ -116,7 +116,7 @@ SIRCL layer, so its deployments run on the prepared RoCE transport. Its
 | CUDA 13.4.2 and NCCL 2.32.3 | CUDA runtime and the NCCL library the installer selects |
 | Prepared RoCE transport (`tp2-rocenante-adaptive-prepared`) | Collectives over RoCE through B12X's RoCE communication package, RoCEnante, on two- and four-Spark profiles ([prepared transport](../../integrations/vllm/rocenante_prepared/README.md)). All Sparks of a deployment must run the same image |
 | runtime-status 0.3.4 | The [model status page](dashboard.md) at `/v1/sparkring/status/view` on the model API port |
-| SparkRing vLLM and B12X changes | B12X [selection-cache reconciliation](../../integrations/b12x/selection_cache/README.md), the [tool-result contract](../../integrations/vllm/tool_choice_contract/README.md), the shared-memory reader window that `--save-cpu` sets ([serving settings](install-models.md#serving-settings)), MiMo-V2.6 vision attention sinks ([derive_mimo_vision.py](../../runtime/images/derive_mimo_vision.py)), and Qwen decode and host-to-device staging fixes |
+| SparkRing vLLM and B12X changes | B12X selection-cache reconciliation, the [tool-result contract](../../integrations/vllm/tool_choice_contract/README.md), the shared-memory reader window that `--save-cpu` sets ([serving settings](install-models.md#serving-settings)), MiMo-V2.6 vision attention sinks ([derive_mimo_vision.py](../../runtime/images/derive_mimo_vision.py)), and Qwen decode and host-to-device staging fixes |
 
 The [publication record](../../runtime/releases/dev-20261004-kraken-cuda1342-nccl2323-status034/publication.json)
 names the base image and the layers.

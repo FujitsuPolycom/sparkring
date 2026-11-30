@@ -188,18 +188,6 @@
       "reason": "ExLlamaV3 engine and model format require their own pinned image."
     },
     {
-      "id": "glm53-dflash",
-      "path": "runtime/glm53-flash/build-image.sh",
-      "kind": "bash",
-      "reason": "DFlash image is retained for historical reproduction, including its separate drafter license."
-    },
-    {
-      "id": "deepseek-0731",
-      "path": "runtime/deepseek0731-gb10/build-image.sh",
-      "kind": "bash",
-      "reason": "DeepSeek sparse attention and loader dependencies differ from GLM."
-    },
-    {
       "id": "deepseek-v41",
       "path": "runtime/deepseek-v41-gb10/build-image.sh",
       "kind": "bash",

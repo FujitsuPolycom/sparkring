@@ -9,7 +9,7 @@
     "path": "profiles/glm53-flash-nvfp4-dflash2-bf16-tp4/recipe.json"
   },
   "release": "runtime/releases/glm53-flash-nvfp4-dflash2-bf16-tp4/release.json",
-  "guide": "docs/history/glm53-dflash-operator.md",
+  "guide": "profiles/glm53-flash-nvfp4-dflash2-bf16-tp4/README.md",
   "evidence_scope": "The recipe records configuration and evidence boundaries. Its implementation status does not qualify a rebuilt image.",
   "overrides": [
     "max_model_len",

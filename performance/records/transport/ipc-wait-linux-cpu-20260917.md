@@ -7,12 +7,12 @@ evidence that changing a profile's default improves model performance.
 
 ## Conditions
 
-The [probe](../../../integrations/vllm/ipc_wait/probe.py) extracted the complete
+The probe (`integrations/vllm/ipc_wait/probe.py`) extracted the complete
 `SpinCondition` class from Local Inference Lab vLLM
 `e2666d9a65f41fc376607531453cbd57c4c71016`, full module SHA-256
 `7ff67c2ef6b8a33a13b11aa3cb202da7887d1d44eed27c6a02d817ea24807d61`.
 The independently extracted ARM64 R37 module has an identical class AST;
-surrounding queue code is different. [Source identities](../../../integrations/vllm/ipc_wait/sources.json).
+surrounding queue code is different. Source identities (`integrations/vllm/ipc_wait/sources.json`).
 
 Measurements used Python 3.12, pyzmq 27.2.0 and x86-64 Linux under WSL. One
 writer process published synchronized shared state and called the real
@@ -63,7 +63,7 @@ sub-second arrival gaps can keep the one-second policy spinning continuously.
 Moving to socket waits trades CPU time for notification latency. Burst timing
 does not establish an improvement; both policies remained in their spin window.
 
-The optional [image source patch](../../../integrations/vllm/ipc_wait/README.md)
+The optional image source patch (`integrations/vllm/ipc_wait/README.md`)
 therefore retains a one-second default and exposes an explicit experiment
 setting. Its constructor, source identity and real notification tests passed;
 none establishes a GB10 power, prefill or decode result.

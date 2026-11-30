@@ -82,4 +82,4 @@ was derived from a retained input with SHA-256
 `0b5ef2215eeb3dac942fea715b3c9336fbce1fac6d3e3581ac6d77eab46fca92`.
 The retained input is not published because it contains private site
 identifiers. Runtime and model identities are independently recorded in
-[`runtime/glm53-flash/pins.json`](../../../runtime/glm53-flash/pins.json).
+`runtime/glm53-flash/pins.json`.

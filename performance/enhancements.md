@@ -251,7 +251,7 @@ Measured without a gain, not adopted:
 - Availability: from 2026.10.0, 2026.10.1.
 - Profiles that turn it on: none.
 - Measured (TP4/DCP1, image dev-20260927-b12xcache-cuda1342-nccl2323-status032): restart healthy after 200-225 s with it, 652-741 s without. Evidence: [docs/operations/images.md](../docs/operations/images.md).
-- Evidence: [docs/operations/images.md](../docs/operations/images.md); [integrations/b12x/selection_cache/README.md](../integrations/b12x/selection_cache/README.md); [performance/records/images/dev-20260927-h2dstaging-deepseek-v41-tp4-20260927.md](records/images/dev-20260927-h2dstaging-deepseek-v41-tp4-20260927.md).
+- Evidence: [docs/operations/images.md](../docs/operations/images.md); [performance/records/images/dev-20260927-h2dstaging-deepseek-v41-tp4-20260927.md](records/images/dev-20260927-h2dstaging-deepseek-v41-tp4-20260927.md).
 
 ### `sircl-transport`
 
@@ -964,8 +964,8 @@ Measured without a gain, not adopted:
 - Availability: from 2026.10.0, 2026.10.1.
 - Refused at TP 8 by image feature qwen4-prefill (rank-agreement votes in its HC fusion and MTP GEMM hooks): "the hooks accept tensor-parallel groups of two or four ranks only".
 - Profiles that turn it on: `qwen38-flash-next-csf-sparkcache-tp2`, `qwen38-flash-next-qad-tp4`, `qwen38-flash-next-qad-tp4-sparkcache`, `qwen38-flash-next-qad-tp8`, `qwen38-flash-next-step5500-sparkcache-tp4`, `qwen38-flash-next-tp2`, `swift15-qwen38-flash-next-tp2`, `swift15-qwen38-flash-next-tp4`.
-- Measured (TP4/DCP1, 1 streams, context 16K, 32K, local-inference-lab/Qwen3.8-Flash-Next-NVFP4@629bc321, image SparkRing R37 ARM64 runtime): cold prefill 4.812 -> 4.282 s at 16K, 10.000 -> 8.953 s at 32K; warm decode about unchanged. Evidence: [integrations/vllm/qwen38_prefill/README.md](../integrations/vllm/qwen38_prefill/README.md).
-- Evidence: [integrations/vllm/qwen4_prefill/README.md](../integrations/vllm/qwen4_prefill/README.md); [integrations/vllm/qwen38_prefill/README.md](../integrations/vllm/qwen38_prefill/README.md); [runtime/images/feature_bootstrap.py](../runtime/images/feature_bootstrap.py); private record 2026-10-08: TP8 guard reading of image 54af97d9.
+- Measured (TP4/DCP1, 1 streams, context 16K, 32K, local-inference-lab/Qwen3.8-Flash-Next-NVFP4@629bc321, image SparkRing R37 ARM64 runtime): cold prefill 4.812 -> 4.282 s at 16K, 10.000 -> 8.953 s at 32K; warm decode about unchanged. Evidence: [runtime/images/feature_bootstrap.py](../runtime/images/feature_bootstrap.py).
+- Evidence: [integrations/vllm/qwen4_prefill/README.md](../integrations/vllm/qwen4_prefill/README.md); [runtime/images/feature_bootstrap.py](../runtime/images/feature_bootstrap.py); private record 2026-10-08: TP8 guard reading of image 54af97d9.
 
 ### `qwen38-collectives-feature`
 
@@ -975,7 +975,7 @@ Measured without a gain, not adopted:
 - Models: Qwen3.8-Flash-Next, Swift-1.5-Qwen3.8-Flash-Next. Sizes: 2/4 (DCP 1).
 - Availability: from 2026.10.0, 2026.10.1.
 - Profiles that turn it on: `qwen38-flash-next-qad-tp4`, `qwen38-flash-next-qad-tp4-sparkcache`, `qwen38-flash-next-tp2`, `swift15-qwen38-flash-next-tp2`, `swift15-qwen38-flash-next-tp4`.
-- Evidence: [integrations/vllm/qwen38_collectives/README.md](../integrations/vllm/qwen38_collectives/README.md); [runtime/images/feature_bootstrap.py](../runtime/images/feature_bootstrap.py).
+- Evidence: [runtime/images/feature_bootstrap.py](../runtime/images/feature_bootstrap.py).
 
 ### `qwen38-mxfp8-hc-projections`
 

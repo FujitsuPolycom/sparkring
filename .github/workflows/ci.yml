@@ -102,7 +102,6 @@ jobs:
           python -m pytest -n auto --dist loadfile runtime/images -q -rs
       - name: Test isolated-import Python suites
         run: |
-          python -m pytest runtime/glm53-flash-e10536a -q -rs
           # Vendored SparkCache deploy/contract tests expect integrations/sparkcache/4a17f1f5198e on PYTHONPATH.
           # The two omitted files require unvendored upstream sparkcache repository files
           # (RELEASING.md/.github/workflows/ci.yml and sparkcache.test_qwen38_installer_topology).
@@ -116,7 +115,7 @@ jobs:
           # are never silently skipped (enforced by scripts/test_ci_checks.py).
           #
           # Excluded here because another step or dedicated CI job owns them (zero duplicate runs):
-          #   - runtime/images, runtime/glm53-flash-e10536a, integrations/sparkcache/4a17f1f5198e (steps above)
+          #   - runtime/images, integrations/sparkcache/4a17f1f5198e (steps above)
           #   - spark_transport/sircl (sircl job: isolated /sys/class/infiniband mount namespace)
           #   - scripts/compose_builder (compose-builder job: Node 22 + SPARKRING_REQUIRE_NODE=1)
           #   - runtime/common/test_compose*.py, runtime/common/test_toolchain_profiles.py,
@@ -133,7 +132,6 @@ jobs:
           fi
           python -m pytest . -n auto --dist loadfile \
             --ignore=runtime/images \
-            --ignore=runtime/glm53-flash-e10536a \
             --ignore=integrations/sparkcache/4a17f1f5198e \
             --ignore=spark_transport/sircl \
             --ignore=scripts/compose_builder \

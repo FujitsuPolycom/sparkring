@@ -13,8 +13,7 @@ run this workflow. Jobs use read-only repository permissions.
   using `pytest-xdist` (`-n auto --dist loadfile`):
   - Image composition contracts (`runtime/images/composition.py` and
     `pytest runtime/images`).
-  - Isolated-import suites (`runtime/glm53-flash-e10536a` and the vendored
-    SparkCache deploy/contract tests under
+  - Isolated-import suites (the vendored SparkCache deploy/contract tests under
     `integrations/sparkcache/4a17f1f5198e/deploy` with `PYTHONPATH` set).
   - Auto-discovered Python tests from the repository root (`python -m pytest .`),
     including SGLang tests (`runtime/deepseek-v41-sglang/`), with explicit

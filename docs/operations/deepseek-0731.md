@@ -84,7 +84,7 @@ docker pull ghcr.io/fujitsupolycom/gb10-vllm-serving@sha256:827a8e8c5749b78529cc
 ```
 
 The published image above does not contain the
-[Responses and required-tool API overlay](../../runtime/deepseek0731-gb10/README.md#api-reasoning-and-required-tool-policies).
+historical Responses and required-tool API overlay (`runtime/deepseek0731-gb10`).
 Setting `SPARKRING_REJECT_EMPTY_REQUIRED_TOOL_CALLS=1` on it has no effect;
 that source fix requires a separately built and validated image.
 

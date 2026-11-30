@@ -95,7 +95,7 @@ The smallest useful addition is:
    image are required.
 
 For the full repeatability targets in the
-[runbook](../../../docs/PROFILE_VALIDATION.md), add matching decode repetitions
+[runbook](../../../docs/operations/profile-validation.md), add matching decode repetitions
 and broader needle/cache fixtures. The existing complete matrix used
 20-second measurement windows; preserve that convention for its repeat series
 instead of pooling it with unmatched 30-second sweeps. The four passed needle

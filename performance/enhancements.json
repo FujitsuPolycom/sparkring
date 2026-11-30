@@ -220,7 +220,7 @@
       "measurements": [
         {"image": "dev-20260927-b12xcache-cuda1342-nccl2323-status032", "tp": 4, "dcp": 1, "streams": null, "context": null, "result": "restart healthy after 200-225 s with it, 652-741 s without", "evidence": "docs/operations/images.md"}
       ],
-      "evidence": ["docs/operations/images.md", "integrations/b12x/selection_cache/README.md", "performance/records/images/dev-20260927-h2dstaging-deepseek-v41-tp4-20260927.md"],
+      "evidence": ["docs/operations/images.md", "performance/records/images/dev-20260927-h2dstaging-deepseek-v41-tp4-20260927.md"],
       "profiles": []
     },
     {
@@ -1658,9 +1658,9 @@
       "status": "implemented",
       "gain": {"percent": 12, "summary": "TP4 cold prefill 16K 4.812 -> 4.282 s (+12.4 %), 32K +11.7 %; decode unchanged"},
       "measurements": [
-        {"image": "SparkRing R37 ARM64 runtime", "tp": 4, "dcp": 1, "streams": "1", "context": "16K, 32K", "checkpoint": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4@629bc321", "result": "cold prefill 4.812 -> 4.282 s at 16K, 10.000 -> 8.953 s at 32K; warm decode about unchanged", "evidence": "integrations/vllm/qwen38_prefill/README.md"}
+        {"image": "SparkRing R37 ARM64 runtime", "tp": 4, "dcp": 1, "streams": "1", "context": "16K, 32K", "checkpoint": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4@629bc321", "result": "cold prefill 4.812 -> 4.282 s at 16K, 10.000 -> 8.953 s at 32K; warm decode about unchanged", "evidence": "runtime/images/feature_bootstrap.py"}
       ],
-      "evidence": ["integrations/vllm/qwen4_prefill/README.md", "integrations/vllm/qwen38_prefill/README.md", "runtime/images/feature_bootstrap.py", "private record 2026-10-08: TP8 guard reading of image 54af97d9"],
+      "evidence": ["integrations/vllm/qwen4_prefill/README.md", "runtime/images/feature_bootstrap.py", "private record 2026-10-08: TP8 guard reading of image 54af97d9"],
       "profiles": ["qwen38-flash-next-csf-sparkcache-tp2", "qwen38-flash-next-qad-tp4", "qwen38-flash-next-qad-tp4-sparkcache", "qwen38-flash-next-qad-tp8", "qwen38-flash-next-step5500-sparkcache-tp4", "qwen38-flash-next-tp2", "swift15-qwen38-flash-next-tp2", "swift15-qwen38-flash-next-tp4"]
     },
     {
@@ -1684,7 +1684,7 @@
       "status": "implemented",
       "gain": {"percent": null, "summary": "not recorded in the repository"},
       "measurements": [],
-      "evidence": ["integrations/vllm/qwen38_collectives/README.md", "runtime/images/feature_bootstrap.py"],
+      "evidence": ["runtime/images/feature_bootstrap.py"],
       "profiles": ["qwen38-flash-next-qad-tp4", "qwen38-flash-next-qad-tp4-sparkcache", "qwen38-flash-next-tp2", "swift15-qwen38-flash-next-tp2", "swift15-qwen38-flash-next-tp4"]
     },
     {

@@ -52,7 +52,7 @@ DFlash/SIRCL functional qualification described below.
 ## Use the runtime
 
 Follow the
-[`GLM-5.3 GB10 quickstart`](../../docs/GLM53_JJ_R8_GB10_SPARKCACHE_TP4_QUICKSTART.md)
+[`GLM-5.3 GB10 profile`](../../profiles/glm53-flash-nvfp4-dflash2-bf16-tp4/README.md)
 to obtain or build the image, distribute it once through the direct fabric,
 and start four ranks. [`runtime.env.example`](runtime.env.example) exposes the
 model paths, image identity, DCP degree, context limit, scheduler budget, KV

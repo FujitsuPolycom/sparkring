@@ -115,4 +115,4 @@ configured default is not evidence of a completed 1M-token request.
 The image's own entrypoint is `vllm serve`. The profile launcher
 [`scripts/deepseek_v41_cycle_serve.sh`](../../scripts/deepseek_v41_cycle_serve.sh) bind-mounts
 the patches and SparkRing's patched NCCL, and passes the cycle transport environment. See
-[the quickstart](../../docs/DEEPSEEK_V41_FLASH_QUICKSTART.md).
+[the quickstart](../../profiles/deepseek-v41-flash-cycle/README.md).

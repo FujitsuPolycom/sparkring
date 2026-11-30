@@ -56,7 +56,7 @@ native_sha256="$(docker run --rm --entrypoint sha256sum "${sparkcache_image}" \
 test "${#native_sha256}" -eq 64
 ```
 
-The [runtime source lock](../runtime/glm53-flash-b12x-kda-adaptive-mtp/pins.json)
+The historical runtime source lock (`runtime/glm53-flash-b12x-kda-adaptive-mtp/pins.json`)
 identifies the vLLM commits and trees checked by the runtime builder. The
 SparkCache build checks its pinned patch inputs and resulting source files;
 retain both build receipts with the image IDs.
@@ -150,4 +150,4 @@ Stored entries therefore
 recompute instead of crossing the KDA source boundary without byte-equivalence
 evidence.
 
-[Profile validation: performance, accuracy, and restart checks](PROFILE_VALIDATION.md).
+[Profile validation: performance, accuracy, and restart checks](operations/profile-validation.md).
