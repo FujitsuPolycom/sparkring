@@ -128,6 +128,8 @@ def __getattr__(name):
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     mounts = override.get("mounts") or ()
     aliases = {
+        "ROW_OWNED_PREFILL_PROFILE": override["profile"],
+        "ROW_OWNED_PREFILL_CHECKPOINT": override["checkpoint"],
         "ROW_OWNED_PREFILL_IMAGE": override["image_name"],
         "ROW_OWNED_PREFILL_IMAGE_ID": override["image_id"],
         "ROW_OWNED_PREFILL_CONTEXT": override["max_context_length"],

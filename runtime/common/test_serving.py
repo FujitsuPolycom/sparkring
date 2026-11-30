@@ -358,6 +358,8 @@ def test_experimental_overrides_are_loaded_declaratively_with_backward_compatibl
     assert serving.ROW_OWNED_PREFILL in overrides
     entry = serving.experimental_override(serving.ROW_OWNED_PREFILL)
     assert entry["profile"] == "deepseek-v41-flash-tp4" and entry["checkpoint"] == "1017"
+    assert serving.ROW_OWNED_PREFILL_PROFILE == entry["profile"]
+    assert serving.ROW_OWNED_PREFILL_CHECKPOINT == entry["checkpoint"]
     assert serving.ROW_OWNED_PREFILL_IMAGE == entry["image_name"]
     assert serving.ROW_OWNED_PREFILL_IMAGE_ID == entry["image_id"]
     assert serving.ROW_OWNED_PREFILL_CONTEXT == entry["max_context_length"]
