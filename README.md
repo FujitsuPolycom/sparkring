@@ -5,12 +5,15 @@ a drop-in `libnccl.so.2` library) and ConnectX-7 host fabric + launcher layer
 for accelerating **vLLM, SGLang, and custom PyTorch/NCCL workloads** across two
 to eight directly cabled NVIDIA DGX Sparks with no switch.
 
-> **Using [Hyperflare](https://github.com/NVIDIA/hyperflare-inference) (Flare)?**
-> SparkRing owns the switchless ring/chain RDMA transport (`libsircl`) and
-> multi-Spark host/launcher support for vLLM, SGLang, and custom NCCL
-> containers. Hyperflare owns the custom native inference engine — if you do
-> not need vLLM, SGLang, or custom NCCL ring support, start with
-> [Hyperflare](https://github.com/NVIDIA/hyperflare-inference).
+> **Looking for a native inference engine instead of vLLM, SGLang, or custom
+> NCCL containers?** Check out
+> [Hyperflare](https://github.com/NVIDIA/hyperflare-inference). SparkRing
+> focuses on the switchless ring & chain RDMA fabric
+> ([`sparkring_fabric`](sparkring_fabric/README.md)), drop-in `libnccl.so.2`
+> ([`libsircl`](spark_transport/libsircl/README.md)), and multi-Spark cluster
+> stack for vLLM, SGLang, and PyTorch/NCCL workloads
+> ([compatibility matrix](COMPATIBILITY.md)). For a standalone stock-NCCL
+> network plugin, see [`net-sircl`](https://github.com/FujitsuPolycom/net-sircl).
 
 One command cables, enrolls, and configures a pair, line, or ring of two to
 eight DGX Sparks over ConnectX-7, then deploys one model across all of them or
@@ -38,7 +41,7 @@ approves, and running it again updates or switches models. `--on 0-3` places
 a model on part of the Sparks. Node A restarts a model that stops serving;
 `--no-auto-recover` turns that off.
 
-More: [documentation](docs/README.md) · [commands](docs/operations/commands.md) ·
+More: [compatibility matrix](COMPATIBILITY.md) · [documentation](docs/README.md) · [commands](docs/operations/commands.md) ·
 [status dashboard](docs/operations/dashboard.md) ·
 [Docker Compose files](docs/operations/compose-files.md) ·
 [pinned install command](docs/operations/install-package.md#get-the-package)
@@ -110,6 +113,7 @@ Records:
 
 ## Documentation
 
+- [Compatibility matrix (What works on SparkRing)](COMPATIBILITY.md)
 - [Benchmarks and test results](performance/benchmarks.md)
 - [Architecture](docs/architecture/overview.md)
 - [Container images](runtime/images/README.md#container-images)
