@@ -43,7 +43,7 @@ More: [documentation](docs/README.md) · [commands](docs/operations/commands.md)
 [Docker Compose files](docs/operations/compose-files.md) ·
 [pinned install command](docs/operations/install-reference.md#get-the-package)
 
-## SIRCL and `libsircl`
+## SIRCL
 
 SIRCL (the Switchless Inference RDMA Collective Layer) carries collectives and
 point-to-point exchanges between directly cabled Sparks, including peers
