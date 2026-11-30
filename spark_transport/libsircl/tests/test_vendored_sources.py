@@ -51,6 +51,12 @@ class VendoredSourceTests(unittest.TestCase):
             with self.subTest(copy=name):
                 self.assertIn(f"{symbol}(void)".encode(), (TRANSPORT / name).read_bytes())
 
+    def test_transport_dir_is_documented_as_canonical_home(self):
+        readme = (TRANSPORT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("canonical home", readme)
+        self.assertIn("sircl_roce_proxy.c", readme)
+        self.assertIn("sircl_p2p_proxy.c", readme)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

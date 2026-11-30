@@ -30,14 +30,21 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGE = os.environ.get("SIRCL_PACKAGE", "")
+REPO_ROOT = ROOT.parents[1]
+FABRIC_PACKAGE = str(REPO_ROOT / "sparkring_fabric")
 SHARE = 393216  # 75 % of SIRCL's 512 KiB hairpin queue (routes.RELAY_QUEUE_SHARE x DEFAULT_HAIRPIN_QUEUE)
 
 
+def _clean_env() -> dict[str, str]:
+    """Environment with no spark_transport/sircl on PYTHONPATH or SIRCL_PACKAGE."""
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "SIRCL_PACKAGE")}
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
 def plan(*arguments: str) -> dict:
-    environment = dict(os.environ, PYTHONPATH=PACKAGE, PYTHONIOENCODING="utf-8")
     process = subprocess.run([sys.executable, str(ROOT / "tools" / "site_routes.py"), *arguments, "--json"],
-                             env=environment, capture_output=True, text=True, timeout=120)
+                             env=_clean_env(), capture_output=True, text=True, timeout=120)
     if process.returncode:
         raise AssertionError(f"site_routes.py {' '.join(arguments)}: {process.stderr}")
     return json.loads(process.stdout)
@@ -52,13 +59,17 @@ def windows(text: str) -> dict[int, list[int]]:
     return found
 
 
-@unittest.skipUnless(PACKAGE and (Path(PACKAGE) / "sparkring_sircl").is_dir(),
-                     "SIRCL_PACKAGE does not name a directory holding sparkring_sircl")
+@unittest.skipUnless((Path(FABRIC_PACKAGE) / "sparkring_fabric").is_dir(),
+                     "sparkring_fabric package directory is not present")
 class SiteRoutesP2PTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, PACKAGE)
-        from sparkring_sircl import routes
+        if FABRIC_PACKAGE not in sys.path:
+            sys.path.insert(0, FABRIC_PACKAGE)
+        existing = sys.modules.get("sparkring_fabric")
+        if existing is not None and getattr(existing, "__file__", None) is None:
+            del sys.modules["sparkring_fabric"]
+        from sparkring_fabric import routes
 
         cls.routes = routes
 
@@ -157,7 +168,7 @@ class SiteRoutesP2PTests(unittest.TestCase):
             with self.subTest(value=value):
                 process = subprocess.run([sys.executable, str(ROOT / "tools" / "site_routes.py"), "--layout", "ring:8",
                                           "--session-share", value],
-                                         env=dict(os.environ, PYTHONPATH=PACKAGE), capture_output=True, text=True,
+                                         env=_clean_env(), capture_output=True, text=True,
                                          timeout=120)
                 self.assertEqual(process.returncode, 2)
                 self.assertIn("--session-share", process.stderr)
@@ -197,7 +208,7 @@ class SiteRoutesP2PTests(unittest.TestCase):
         one relay queue then hold more than its share, and the tool refuses the plan, naming the queue."""
         process = subprocess.run([sys.executable, str(ROOT / "tools" / "site_routes.py"), "--layout", "path:0-7",
                                   "--lanes", "2", "--chunk", "65536"],
-                                 env=dict(os.environ, PYTHONPATH=PACKAGE), capture_output=True, text=True,
+                                 env=_clean_env(), capture_output=True, text=True,
                                  timeout=120)
         self.assertEqual(process.returncode, 1, process.stdout)
         self.assertIn("above its share of 393216", process.stderr)
@@ -210,6 +221,63 @@ class SiteRoutesP2PTests(unittest.TestCase):
             with self.subTest(file=name):
                 recorded = json.loads((ROOT / "tests" / "data" / name).read_text())
                 self.assertEqual(recorded, plan(*arguments, "--lanes", "2"))
+
+    def test_ring_only_emits_neighbor_routes_without_relays(self):
+        for lanes in (1, 2):
+            with self.subTest(lanes=lanes):
+                result = plan("--layout", "ring:8", "--lanes", str(lanes), "--ring-only")
+                self.assertTrue(result["ring_only"])
+                self.assertEqual(result["ring_problems"], [])
+                order = result["chain_order"]
+                self.assertEqual(len(order), 8)
+                for row in result["ranks"]:
+                    rank, env = row["rank"], row["env"]
+                    idx = order.index(rank)
+                    expected_neighbors = {order[(idx - 1) % 8], order[(idx + 1) % 8]}
+                    entries = dict(item.split("=", 1) for item in env["SIRCL_PEER_ROUTES"].split(","))
+                    self.assertEqual({int(k) for k in entries}, expected_neighbors)
+                    for devices in entries.values():
+                        self.assertEqual(len(devices.split("/")), lanes)
+                    self.assertEqual(env["LIBSIRCL_RING_ONLY"], "1")
+                    self.assertEqual(env["LIBSIRCL_RING_WINDOW"], "0")
+                    for forbidden in ("LIBSIRCL_RELAYED_LANES", "LIBSIRCL_FORWARD_WINDOWS",
+                                      "SIRCL_FORWARD_CHUNK_BYTES", "LIBSIRCL_P2P_WINDOWS", "SIRCL_P2P_CHUNK_BYTES"):
+                        self.assertNotIn(forbidden, env)
+
+    def test_ring_only_refuses_relayed_closing_edge(self):
+        process = subprocess.run([sys.executable, str(ROOT / "tools" / "site_routes.py"), "--layout", "path:0-3",
+                                  "--lanes", "2", "--ring-only"],
+                                 env=_clean_env(), capture_output=True, text=True,
+                                 timeout=120)
+        self.assertEqual(process.returncode, 1, process.stdout)
+        self.assertIn("--ring-only", process.stderr)
+        self.assertEqual(process.stdout, "")
+
+    def test_runs_without_sparkring_sircl_on_sys_path(self):
+        """site_routes.py depends only on sparkring_fabric and never imports sparkring_sircl."""
+        script = (
+            "import importlib.util, json, sys\n"
+            "class BlockSircl:\n"
+            "    def find_spec(self, fullname, path, target=None):\n"
+            "        if fullname == 'sparkring_sircl' or fullname.startswith('sparkring_sircl.'):\n"
+            "            raise AssertionError(f'unexpected import of {fullname}')\n"
+            "        return None\n"
+            "sys.meta_path.insert(0, BlockSircl())\n"
+            "assert not any('spark_transport/sircl' in p.replace('\\\\', '/') for p in sys.path)\n"
+            f"spec = importlib.util.spec_from_file_location('site_routes', {str(ROOT / 'tools' / 'site_routes.py')!r})\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "rc = mod.main(['--layout', 'ring:8', '--lanes', '2', '--json'])\n"
+            "assert rc == 0, rc\n"
+            "assert 'sparkring_sircl' not in sys.modules\n"
+            "assert 'sparkring_fabric.routes' in sys.modules\n"
+        )
+        process = subprocess.run([sys.executable, "-I", "-c", script], env=_clean_env(),
+                                 capture_output=True, text=True, timeout=120)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        payload = json.loads(process.stdout)
+        self.assertEqual(payload["layout"], "ring:8")
+        self.assertEqual(len(payload["ranks"]), 8)
 
 
 if __name__ == "__main__":

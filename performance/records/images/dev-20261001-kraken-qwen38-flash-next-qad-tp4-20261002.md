@@ -7,7 +7,7 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 ## Conditions
 
 - **Profile and image:** `qwen38-flash-next-qad-tp4` on installer image `dev-20261001-kraken-cuda1342-nccl2323-status034`, selected by [`release.json`](../../../runtime/releases/dev-20261001-kraken-cuda1342-nccl2323-status034/release.json); API port 8015.
-- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 197.5 s ([installer phases](dev-20261001-kraken-qwen38-flash-next-qad-tp4-20261002/install-phases.txt)).
+- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 197.5 s (`installer phases` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Paired run:** the control for the MXFP8-attention checkpoint measured just
   before it on the same ring, image and source commit ([record](dev-20261001-kraken-qwen38-flash-next-qad-tp4-qad-step5500-mxfp8-attention-20261002.md)).
 - **Cluster:** one four-Spark ring (`direct-cycle-4`).
@@ -22,9 +22,9 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 
 ## Result
 
-**Correctness.** 7 of 7 functional checks passed ([output](dev-20261001-kraken-qwen38-flash-next-qad-tp4-20261002/functional.txt)). The screen returned 256 responses in 85.7 s: 0 degenerate, 0 failed and 3 wrong, to questions `a7` ([summary](dev-20261001-kraken-qwen38-flash-next-qad-tp4-20261002/stress.json)).
+**Correctness.** 7 of 7 functional checks passed (`output` (archived in `sparkring-pre-diet-20261129.bundle`)). The screen returned 256 responses in 85.7 s: 0 degenerate, 0 failed and 3 wrong, to questions `a7` (`summary` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
-**Throughput** (matrices: [run 1](dev-20261001-kraken-qwen38-flash-next-qad-tp4-20261002/tp4-matrix-run1.json), [run 2](dev-20261001-kraken-qwen38-flash-next-qad-tp4-20261002/tp4-matrix-run2.json)):
+**Throughput** (matrices: `run 1` (archived in `sparkring-pre-diet-20261129.bundle`), `run 2` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Decode 1 / 8 / 16 streams (tok/s) | Steps/s | Tokens/step | Prefill 8K / 64K / 128K (tok/s) |
 |---|---|---|---|

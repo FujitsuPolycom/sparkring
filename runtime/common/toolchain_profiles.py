@@ -15,6 +15,7 @@ Creation refuses existing names; source verification runs inside the image.
 from __future__ import annotations
 import argparse
 import copy
+import functools
 import hashlib
 import ipaddress
 import json
@@ -68,20 +69,71 @@ def publication():
     return read(ROOT / "runtime/images/compositions/lil-r37-glm-spark/publication.json")
 
 
+@functools.lru_cache(maxsize=256)
+def _read_cached(path_str: str, mtime_ns: int, size: int) -> str:
+    """Read and canonically serialize a profile JSON file, cached by ``(path, mtime_ns, size)``."""
+    return json.dumps(read(path_str), sort_keys=True, separators=(",", ":"))
+
+
+@functools.lru_cache(maxsize=64)
+def _canonical_fingerprints(path_stats: tuple[tuple[str, int, int], ...]) -> frozenset[str]:
+    return frozenset(_read_cached(path_str, mtime_ns, size) for path_str, mtime_ns, size in path_stats)
+
+
+@functools.lru_cache(maxsize=32)
+def _fabric_configs_cached(root_str: str, research_catalog: str, mtime_ns: int | None, size: int | None):
+    from runtime.common import profiles
+    return tuple(profiles.relayed_research(Path(root_str)).values())
+
+
+def _path_stats(paths):
+    seen, stats = set(), []
+    for raw in paths:
+        path = Path(raw)
+        key = str(path)
+        if key in seen or not path.is_file():
+            continue
+        seen.add(key)
+        st = path.stat()
+        stats.append((key, st.st_mtime_ns, st.st_size))
+    return tuple(stats)
+
+
+def clear_canonical_cache():
+    """Clear mtime-keyed caches used by ``canonical()`` and ``fabric_configs()``."""
+    _read_cached.cache_clear()
+    _canonical_fingerprints.cache_clear()
+    _fabric_configs_cached.cache_clear()
+
+
 def fabric_configs():
     """Serving configurations of the research profiles that only SIRCL ring sessions run, on the shared
     toolchain image (profiles.relayed_research; installer_image.SIRCL_ONLY); they keep the envelope above.
     A source tree without profiles.RESEARCH_CATALOG renders the other profiles."""
     from runtime.common import profiles
-    return tuple(profiles.relayed_research().values())
+    catalog_path = Path(profiles.ROOT) / profiles.RESEARCH_CATALOG
+    if catalog_path.is_file():
+        st = catalog_path.stat()
+        return _fabric_configs_cached(str(profiles.ROOT), str(profiles.RESEARCH_CATALOG), st.st_mtime_ns, st.st_size)
+    return _fabric_configs_cached(str(profiles.ROOT), str(profiles.RESEARCH_CATALOG), None, None)
 
 
 def canonical(profile):
-    fabric = profile in [read(path) for path in fabric_configs()]
-    if (profile not in [read(CONFIG_ROOT / name) for name in CONFIG_NAMES]
-            and profile not in [read(TP4_CONFIG), read(TP4_CACHE_CONFIG)]
-            and profile not in [read(path) for path in TOOLCHAIN_CONFIGS] and not fabric):
-        raise ValueError("Select an unchanged canonical serving configuration")
+    try:
+        needle = json.dumps(profile, sort_keys=True, separators=(",", ":"))
+    except TypeError:
+        raise ValueError("Select an unchanged canonical serving configuration") from None
+    fabric_set = _canonical_fingerprints(_path_stats(fabric_configs()))
+    fabric = needle in fabric_set
+    if not fabric:
+        standard_paths = (
+            *(CONFIG_ROOT / name for name in CONFIG_NAMES),
+            TP4_CONFIG,
+            TP4_CACHE_CONFIG,
+            *TOOLCHAIN_CONFIGS,
+        )
+        if needle not in _canonical_fingerprints(_path_stats(standard_paths)):
+            raise ValueError("Select an unchanged canonical serving configuration")
     topologies = ("direct-path-6", "direct-cycle-8") if fabric else ("direct-pair-2", "direct-cycle-4")
     if profile.get("schema") != "sparkring-serving-profile/v1" or profile.get("topology") not in topologies:
         raise ValueError("Invalid serving profile schema/topology")

@@ -22,9 +22,9 @@ steps per second than step 5500 on one ring,
 [record](../../performance/records/images/dev-20261001-kraken-qwen38-flash-next-qad-tp4-qad-step5500-mxfp8-attention-20261002.md)),
 and `--checkpoint jmni-qad5500-hybrid`, a third-party build of the same idea
 (research-only)
-([checkpoints](../../docs/operations/install-reference.md#another-checkpoint-of-a-profile)).
+([checkpoints](../../docs/operations/install-checkpoints.md#another-checkpoint-of-a-profile)).
 
-The installer applies the [ConnectX driver setting](../../docs/operations/install-reference.md#four-spark-rings)
+The installer applies the [ConnectX driver setting](../../docs/operations/install-fabrics.md#four-spark-rings)
 that four-Spark rings need and repeats it at every boot. [Install SparkRing](../../docs/operations/install.md)
 covers requirements, logs and recovery. Per-rank Compose files:
 [Compose](compose/README.md).

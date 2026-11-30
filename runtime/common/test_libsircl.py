@@ -14,7 +14,7 @@ import sys
 
 import pytest
 
-from runtime.common import fabric_document, image_lock, installer, libsircl, transport
+from runtime.common import fabric_document, image_lock, installer, installer_image, libsircl, serving, transport
 from runtime.common.test_image_lock import libsircl_lock, sircl_lock
 from runtime.common.test_transport import TP2, TP4, document, install_site
 from spark_transport.sircl.sparkring_sircl.vllm.serve import plan as serve_plan
@@ -252,6 +252,77 @@ def test_two_pipeline_stages_and_expert_parallelism_on_grouped_all_gathers_pass(
                                          "allgather_reducescatter"]) == []
 
 
+def pinned_image():
+    """The v3 lock of the image the DeepSeek expert-parallel deployment is measured on."""
+    return json.loads(installer_image.lock_path(serving.ROW_OWNED_PREFILL_IMAGE).read_text(encoding="utf-8"))
+
+
+def test_the_expert_parallel_switch_reaches_the_container_beside_libsircls_own_settings():
+    """R1: the pinned TP4+EP4 deployment keeps both plugins, vLLM's loader and every libsircl setting.
+
+    ``libsircl.adapt`` drops a profile's ``SIRCL_*`` variables, since they
+    configure SIRCL's own adapter, which this transport does not run. The
+    expert-parallel switch is the libsircl plugin's (``SIRCL_B12X_EP_MOE``) and
+    the link geometry is libsircl's own, so the serving settings apply after the
+    transport and both survive beside the transport's route variables.
+    """
+    value = pinned_image()
+    section = libsircl.section(value, document("path", 4), [0, 1, 2, 3], dcp=1)
+    model = (serving.ROW_OWNED_PREFILL_PROFILE, serving.ROW_OWNED_PREFILL_CHECKPOINT)
+    common = dict(image_runtime=image_lock.v2_view(value), transport=section)
+    plain = installer.make_lock(model[0], install_site(4), "1" * 40, "2" * 64, model[1], **common)
+    expert = installer.make_lock(model[0], install_site(4), "1" * 40, "2" * 64, model[1],
+                                 settings={"expert_parallel": True}, **common)
+    r1 = installer.make_lock(model[0], install_site(4), "1" * 40, "2" * 64, model[1],
+                             settings={"expert_parallel": True, "row_owned_prefill": True}, **common)
+    assert len({plain["id"], expert["id"], r1["id"]}) == 3 and installer.validate(r1) == r1
+    assert r1["serving"] == {"expert_parallel": True, "row_owned_prefill": True}
+    assert r1["selection"]["profile"] == model[0] and r1["selection"]["target_variant"] == model[1]
+    for rank, (base, only, both) in enumerate(zip(installer.specifications(plain),
+                                                  installer.specifications(expert),
+                                                  installer.specifications(r1), strict=True)):
+        assert "SIRCL_B12X_EP_MOE" not in base.environment and only.environment["SIRCL_B12X_EP_MOE"] == "1"
+        assert both.environment["SIRCL_B12X_EP_MOE"] == "1"
+        plugins = base.environment["VLLM_PLUGINS"].split(",")
+        assert plugins[0] == "b12x_loader" and plugins[-1] == libsircl.PLUGIN_NAME
+        assert only.environment["VLLM_PLUGINS"].split(",") == [name for name in plugins if name != "b12x_loader"]
+        assert both.environment["VLLM_PLUGINS"].split(",") == [
+            *[name for name in plugins if name != "b12x_loader"], "ds41_row_shard"]
+        assert (only.command[only.command.index("--load-format") + 1],
+                base.command[base.command.index("--load-format") + 1]) == ("auto", "b12x")
+        for spec in (only, both):
+            assert spec.command.count("--enable-expert-parallel") == 1
+            assert libsircl.argument(spec.command, "--all2all-backend") == serving.EXPERT_ALL2ALL
+            # The transport turns vLLM's custom all-reduce off, as the row-owned experiment does.
+            assert spec.command.count(libsircl.CUSTOM_ALL_REDUCE_OFF) == 1
+            # libsircl's own checks pass on the command the experiment serves.
+            assert libsircl.refusals(spec.environment, spec.command) == []
+        assert both.environment["PYTHONPATH"].split(":")[0] == serving.ROW_OWNED_PREFILL_TARGET
+        assert [(mount.target, mount.read_only) for mount in both.mounts][-2:] == [
+            (serving.ROW_OWNED_PREFILL_TARGET, True), (serving.ROW_OWNED_SIRCL_TARGET, True)]
+        # libsircl's own settings are the transport's, and only the two serving
+        # settings differ from `common_settings`' containers.
+        block = section["libsircl"]
+        assert (both.environment["SPARKRING_LIBSIRCL_LIBRARY"], both.environment["SPARKRING_LIBSIRCL_SHA256"]) == (
+            block["library"]["path"], block["library"]["sha256"])
+        assert (both.environment["LIBSIRCL_TRANSPORT"], both.environment["LIBSIRCL_FAIL_STOP"],
+                both.environment["LIBSIRCL_NCCL_API_VERSION"]) == ("verbs", "1", "22705")
+        assert both.environment["SIRCL_BOOTSTRAP_ADDR"] == both.environment["VLLM_HOST_IP"]
+        assert {key for key in both.environment if key.startswith("SIRCL_") and key not in ROUTES} == {
+            "SIRCL_GID_INDEX", "SIRCL_BOOTSTRAP_ADDR", "SIRCL_ENABLED", "SIRCL_B12X_EP_MOE",
+            *(key for key in serving.EXPERT_PARALLEL_LINK if key.startswith("SIRCL_") and key not in ROUTES)}
+        # The link geometry and Leg-2 decode tuning of the measured deployment belong to
+        # the row-owned pairing; expert parallelism alone keeps base/libsircl defaults.
+        assert {name: both.environment[name] for name in serving.EXPERT_PARALLEL_LINK} == serving.EXPERT_PARALLEL_LINK
+        for name in serving.EXPERT_PARALLEL_LINK:
+            assert only.environment.get(name) == base.environment.get(name)
+            assert base.environment.get(name) != serving.EXPERT_PARALLEL_LINK[name]
+        assert (both.command[both.command.index("--max-model-len") + 1],
+                base.command[base.command.index("--max-model-len") + 1]) == (str(serving.ROW_OWNED_PREFILL_CONTEXT),
+                                                                             "1048576")
+        assert ("--headless" in both.command) == bool(rank)
+
+
 def test_the_lane_runs_in_the_startup_wait_regime_at_the_librarys_limit():
     """The lane sets no wait variable, so every communicator runs in the startup regime at libsircl's default
     limit; the architecture document's fail-stop section states that regime and limit, so the document, the
@@ -261,7 +332,7 @@ def test_the_lane_runs_in_the_startup_wait_regime_at_the_librarys_limit():
     assert not {"LIBSIRCL_WAIT_REGIME", "SIRCL_STARTUP_WAIT_S", "SIRCL_SERVING_WAIT_S",
                 "LIBSIRCL_SETUP_TIMEOUT_MS"} & set(environment)
     root = Path(__file__).resolve().parents[2]
-    engine = (root / "spark_transport/libsircl/src/engine.c").read_text(encoding="utf-8")
+    engine = (root / "spark_transport/libsircl/src/engine_internal.h").read_text(encoding="utf-8")
     limit = re.search(r"#define DEFAULT_STARTUP_WAIT_S (\d+)\.0", engine).group(1)
     text = (root / "docs/architecture/libsircl.md").read_text(encoding="utf-8")
     fail_stop = text[text.index("### Fail-stop"):text.index("### Container settings")]
@@ -442,3 +513,48 @@ def test_the_receipt_check_reports_that_libsircl_receipts_are_not_judged(tmp_pat
     assert transport_receipts.text(verdict).startswith("Transport: libsircl (research-only); receipts not judged")
     assert not (Path(tmp_path) / transport_receipts.LATEST).exists()
     assert libsircl.summary(section)["expected"] == libsircl.EXPECTED
+
+
+def test_ring_only_plans_a_cycle_without_relays_and_refuses_paths():
+    no_relay = copy.deepcopy(document("cycle", 4))
+    no_relay["transports"] = [name for name in no_relay["transports"] if name != "sircl"]
+    assert libsircl.fabric_unavailable(no_relay) is not None
+    assert libsircl.fabric_unavailable(no_relay, ring_only=True) is None
+    assert transport.choose(image(TP4), no_relay, backend="libsircl", ring_only=True) == ("libsircl", None, None)
+    with pytest.raises(transport.TransportError, match="--ring-only applies only with --transport libsircl"):
+        transport.choose(image(TP4), no_relay, backend="sircl", ring_only=True)
+    section = libsircl.section(image(TP4), no_relay, [0, 1, 2, 3], dcp=1, ring_only=True)
+    assert section["group"]["ring_only"] is True and section["group"]["max_relays"] == 0
+    assert section["planner"]["ring_only"] is True
+    lock = installer.make_lock(TP4, install_site(4), "1" * 40, "2" * 64,
+                               image_runtime=image_lock.v2_view(image(TP4)), transport=section)
+    assert installer.validate(lock) == lock
+    specs = installer.specifications(lock)
+    for rank, spec in enumerate(specs):
+        env = spec.environment
+        assert env["LIBSIRCL_RING_ONLY"] == "1" and env["LIBSIRCL_RING_WINDOW"] == "0"
+        assert "LIBSIRCL_FORWARD_WINDOWS" not in env and "LIBSIRCL_RELAYED_LANES" not in env
+        assert sorted(libsircl.peer_routes(env["SIRCL_PEER_ROUTES"])) == sorted({(rank - 1) % 4, (rank + 1) % 4})
+    assert any("no relays (ring-only)" in line for line in transport.plan_lines(section))
+    assert libsircl.request_identity(section)["ring_only"] is True
+    with pytest.raises(libsircl.LibsirclError, match="ring-only"):
+        libsircl.section(image(TP4), document("path", 4), [0, 1, 2, 3], dcp=1, ring_only=True)
+
+
+def test_a_positions_list_traces_the_cable_ring_and_rows_are_numbered_by_index():
+    """The route tool numbers every row by its index, so a group's positions trace its ring.
+
+    ``tools/site_routes.py`` emits ``LIBSIRCL_POSITION`` as the row's index in
+    the layout, and the route maps of row ``i`` are the lanes of the Spark at
+    ``positions[i]``. A list that is not a cable trace (here 0-1-3-2 on a cycle
+    of four, where 1 and 3 share no cable) describes a ring that relays; it
+    does not renumber the ranks. A planner that needs a rank-to-Spark order
+    therefore orders the Sparks, not this list (runtime/common/parallel_groups.py).
+    """
+    value = document("cycle", 4)
+    _, _, traced, _ = libsircl.group(value, [0, 1, 2, 3])
+    _, _, relaid, _ = libsircl.group(value, [0, 1, 3, 2])
+    assert [row["LIBSIRCL_POSITION"] for row in traced] == ["0", "1", "2", "3"]
+    assert [row["LIBSIRCL_POSITION"] for row in relaid] == ["0", "1", "2", "3"]
+    # Rank 2's route map is the Spark now listed second, so the trace changed what each rank reaches.
+    assert traced[2]["SIRCL_PEER_ROUTES"] != relaid[2]["SIRCL_PEER_ROUTES"]

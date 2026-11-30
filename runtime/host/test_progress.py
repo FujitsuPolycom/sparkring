@@ -7,8 +7,16 @@ import threading
 
 import pytest
 
-from runtime.host import progress
+from runtime.host import colour, progress
 from runtime.host.terminal import Console
+
+
+@pytest.fixture(autouse=True)
+def reset_colour_mode(monkeypatch):
+    colour.set_mode(None)
+    monkeypatch.delenv("SPARKRING_COLOR", raising=False)
+    yield
+    colour.set_mode(None)
 
 
 class TerminalBuffer(io.StringIO):

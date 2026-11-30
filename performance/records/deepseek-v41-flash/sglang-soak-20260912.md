@@ -21,9 +21,9 @@ disabled, expandable segments disabled, packed Engram on local NVMe,
 96 I/O threads, zero GiB row cache. The launch fingerprint was unchanged
 before and after the soaks. No restart or cache flush separates them.
 
-The deployed [harness text](sglang-soak-20260912/soak.py.txt) has SHA256
+The deployed `harness text` (archived in `sparkring-pre-diet-20261129.bundle`) has SHA256
 `876133b6141d0ef2464a43310eff5f56237536694f30f9cd75754ab18e20b4ee`;
-the [prompt file](sglang-soak-20260912/prompts-v1.json) has SHA256
+the `prompt file` (archived in `sparkring-pre-diet-20261129.bundle`) has SHA256
 `f8106746dc729d287d3509376d683719862b13f3657847e86153856be6c80bb3`.
 Each wave submits eight streaming requests using the same eight short category
 prompts. The harness uses temperature 1.0, top-p 0.95, thinking disabled, and
@@ -49,10 +49,10 @@ Memory CSV columns are UTC time followed by rank 0–3 MemAvailable in GiB,
 sampled sequentially about once per minute. Per-rank guards additionally sample
 every five seconds and stop the model below 8 GiB twice or 4 GiB immediately.
 
-Raw [short observations](sglang-soak-20260912/short.json),
-[overnight observations](sglang-soak-20260912/overnight.json),
-[short memory](sglang-soak-20260912/short-memory.csv), and
-[overnight memory](sglang-soak-20260912/overnight-memory.csv) retain request
+Raw `short observations` (archived in `sparkring-pre-diet-20261129.bundle`),
+`overnight observations` (archived in `sparkring-pre-diet-20261129.bundle`),
+`short memory` (archived in `sparkring-pre-diet-20261129.bundle`), and
+`overnight memory` (archived in `sparkring-pre-diet-20261129.bundle`) retain request
 timings/counts and rank measurements without credentials, endpoints or outputs.
 Request counts, failures, hangs, truncations and median throughput were
 independently recomputed from these observations.

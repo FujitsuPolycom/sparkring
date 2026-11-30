@@ -1,12 +1,13 @@
-"""A stock ARM64 vLLM image with libsircl as its NCCL: the preflight and each rank's container.
+"""A stock ARM64 vLLM or SGLang image with libsircl as its NCCL: the preflight and each rank's container.
 
 ``sparkring install --image REF --transport libsircl --plan`` (the host flow
 is ``runtime/host/stock_install.py``) plans a deployment of an unmodified
-vLLM image, such as one of the community images built from
-``eugr/spark-vllm-docker``, with libsircl in place of NCCL for both vLLM's
-PyNccl and torch's ProcessGroupNCCL. The image is not an installer image:
-it carries no SparkRing receipts, and SparkRing does not pin or pull it.
-Status: research-only. docs/architecture/libsircl.md describes the option.
+vLLM or SGLang image, such as one of the community images built from
+``eugr/spark-vllm-docker`` or an ARM64 SGLang image, with libsircl in place
+of NCCL for both PyNccl and torch's ProcessGroupNCCL. The image is not an
+installer image: it carries no SparkRing receipts, and SparkRing does not
+pin or pull it. Status: research-only. docs/architecture/libsircl.md
+describes the option.
 
 libsircl comes from the host: a build of the committed source
 (``libsircl_layer.py host-library``) at ``libsircl.host_library_path``,
@@ -21,28 +22,33 @@ the library mounted) show:
   identifies itself as libsircl and has the fail-stop mode;
 - a CUDA driver API of 13000 or later, and GPUs whose compute capability the
   kernel packs carry (``sm_120``, ``sm_121``);
-- a vLLM that reads ``VLLM_NCCL_SO_PATH``, whose PyNccl binds only functions
-  the library exports and that libsircl implements (``tests/api_manifest.json``;
-  ``ncclCommSuspend`` and ``ncclCommResume`` are refused through
-  ``--enable-sleep-mode`` instead), and whose CLI takes the multi-node
-  options;
+- one serving runtime — either vLLM (reading ``VLLM_NCCL_SO_PATH``) or
+  SGLang (reading ``SGLANG_NCCL_SO_PATH``) — whose PyNccl binds only
+  functions the library exports and that libsircl implements
+  (``tests/api_manifest.json``; for vLLM, ``ncclCommSuspend`` and
+  ``ncclCommResume`` are refused through ``--enable-sleep-mode`` instead),
+  and whose CLI takes the multi-node options;
 - a torch whose ``libtorch_cuda.so`` needs ``libnccl.so.2``, so that
   ``LD_PRELOAD`` points its ProcessGroupNCCL at libsircl;
-- vLLM arguments that set none of the options the plan owns and pass the
-  installer transport's refusals (``libsircl.refusals``).
+- runtime arguments that set none of the options the plan owns and pass the
+  runtime's libsircl refusals.
 
 ``binding_problems`` then checks a second probe, run with the planned
-``VLLM_NCCL_SO_PATH`` and ``LD_PRELOAD``: PyNccl's load and the process's
-global scope must resolve ``ncclGetVersion`` in libsircl, torch must report
-NCCL 2.27.5 (libsircl's API level 22705), and libsircl must be the only
-mapped file with the SONAME ``libnccl.so.2``.
+``VLLM_NCCL_SO_PATH`` or ``SGLANG_NCCL_SO_PATH``, ``LD_PRELOAD`` and
+read-only shadow mounts of libsircl over the image's ``libnccl.so.2`` files:
+PyNccl's load, ``libtorch_cuda.so`` and the process's global scope must
+resolve ``ncclGetVersion`` in libsircl, ``libtorch_cuda.so``'s runtime
+``ncclGetVersion`` must report libsircl's API level 22705 (not compile-time
+``torch.cuda.nccl.version()``), and libsircl must be the only mapped file
+with the SONAME ``libnccl.so.2``.
 """
+from dataclasses import dataclass
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 
-from runtime.common import libsircl, stock_image_probe, transport
-from runtime.common.container_spec import Bind, ContainerSpec
+from runtime.common import libsircl, parallel_groups, stock_image_probe
 
 ROOT = Path(__file__).resolve().parents[2]
 TREE = ROOT / "spark_transport" / "libsircl"
@@ -50,22 +56,62 @@ API_MANIFEST = TREE / "tests" / "api_manifest.json"
 PROBE_SOURCE = Path(stock_image_probe.__file__).read_text(encoding="utf-8")
 SCHEMA = "sparkring-stock-plan/v1"
 REQUIRED_DRIVER_API = 13000
-# Functions every PyNccl communicator calls; libsircl must implement each of them.
+# Functions every vLLM PyNccl communicator calls; libsircl must implement each of them.
 CORE_FUNCTIONS = ("ncclGetErrorString", "ncclGetVersion", "ncclGetUniqueId", "ncclCommInitRank", "ncclAllReduce",
                   "ncclAllGather", "ncclReduceScatter", "ncclReduce", "ncclBroadcast", "ncclGroupStart",
                   "ncclGroupEnd", "ncclCommDestroy", "ncclCommAbort")
-# Functions PyNccl calls only in a mode the plan refuses by its own rule: sleep mode (capability_problems).
+# Functions SGLang's PyNccl communicator calls; libsircl must implement each of them.
+SGLANG_CORE_FUNCTIONS = ("ncclGetErrorString", "ncclGetVersion", "ncclGetUniqueId", "ncclCommInitRank",
+                         "ncclCommInitRankConfig", "ncclAllReduce", "ncclAllGather", "ncclReduceScatter",
+                         "ncclReduce", "ncclBroadcast", "ncclGroupStart", "ncclGroupEnd", "ncclCommDestroy")
+# Functions vLLM's PyNccl calls only in a mode the plan refuses by its own rule: sleep mode (capability_problems).
 CONDITIONAL_FUNCTIONS = ("ncclCommSuspend", "ncclCommResume")
-# Options the plan sets on every rank's command; VLLM_ARGUMENTS may not set them.
+# Options the plan sets on every rank's command; user arguments after -- may not set them.
 OWNED_ARGUMENTS = ("--model", "--tensor-parallel-size", "-tp", "--nnodes", "--node-rank", "--master-addr",
                    "--master-port", "--headless", "--host", "--port", "--distributed-executor-backend",
                    libsircl.CUSTOM_ALL_REDUCE_OFF)
+SGLANG_OWNED_ARGUMENTS = ("--model-path", "--tp-size", "--tensor-parallel-size", "--tp", "--nnodes", "--node-rank",
+                          "--dist-init-addr", "--host", "--port", libsircl.CUSTOM_ALL_REDUCE_OFF)
+SGLANG_REFUSED_FLAGS = ("--enable-dp-attention", "--enable-dp-lm-head", "--disaggregation-mode",
+                        "--enable-memory-saver", "--enable-symm-mem", "--enable-torch-symm-mem", "--enable-mscclpp",
+                        "--enable-flashinfer-allreduce-fusion", "--flashinfer-allreduce-fusion-backend")
+# Expert parallelism runs at the tensor width: SGLang makes the expert group the tensor-parallel group
+# itself when --ep-size equals --tp-size (parallel_state.py, "if moe_ep_size == tensor_model_parallel_size:
+# _MOE_EP = _TP"), so it adds no communicator, and the deployment's own ring carries it. A narrower width
+# forms groups of every moe_tp-th rank, which no ring order connects (parallel_groups.assignment finds none).
+SGLANG_EP_FLAGS = ("--ep-size", "--expert-parallel-size", "--ep")
+SGLANG_PP_FLAGS = ("--pp-size", "--pipeline-parallel-size")
+SGLANG_DP_FLAGS = ("--dp-size", "--data-parallel-size")
+# The MoE dispatch backend PyNccl alone carries: SGLang's own all-gatherv and reduce_scatterv, grouped
+# broadcasts and reductions. Every other backend dispatches through DeepEP's NVSHMEM, NIXL, Mooncake, MORI
+# or FlashInfer's symmetric memory, none of which an image without them can run.
+SGLANG_MOE_A2A_BACKENDS = ("none",)
+SGLANG_OFF_TEXT = "SGLang's custom all-reduce, so PyNccl carries the device collectives"
 # Load formats whose loader uses io_uring, which SparkRing's loader seccomp policy admits.
 IO_URING_FORMATS = ("fastsafetensors", "instanttensor")
 MODEL_TARGET = "/model"
 API_PORT = 8000
 MASTER_PORT = 29511
+# Fallback RoCE GID index used only when neither explicit argument, site rank config,
+# nor SIRCL_GID_INDEX environment override supplies a GID index.
+DEFAULT_GID_INDEX = 3
 RECEIPTS = "receipts"
+
+
+@dataclass(frozen=True)
+class SglangParallelPlan:
+    """Planned SGLang parallelism widths and ring/process-group verification from ``parallel_groups``."""
+    world_size: int
+    tp: int
+    pp: int = 1
+    dp: int = 1
+    ep: int = 1
+    moe_dp: int = 1
+    attn_cp: int = 1
+    enable_dp_attention: bool = False
+    groups: tuple[parallel_groups.Group, ...] = ()
+    ring_problems: tuple[str, ...] = ()
+    ring_assignment: dict[int, int] | None = None
 
 
 class StockImageError(libsircl.LibsirclError):
@@ -80,6 +126,27 @@ def _require(condition, text):
 def is_reference(text):
     """Whether ``--image`` names an image by registry reference or local image ID, not an installer release."""
     return isinstance(text, str) and ("/" in text or ":" in text)
+
+
+def framework(facts):
+    """The serving runtime detected by the probe: ``"vllm"``, ``"sglang"``, ``"both"`` or None."""
+    has_vllm = bool((facts or {}).get("vllm"))
+    has_sglang = bool((facts or {}).get("sglang"))
+    if has_vllm and has_sglang:
+        return "both"
+    if has_vllm:
+        return "vllm"
+    if has_sglang:
+        return "sglang"
+    return None
+
+
+def nccl_so_path_variable(facts=None, *, engine=None):
+    """The environment variable the detected runtime's PyNccl reads for its NCCL library path, or None for generic."""
+    if engine is not None:
+        from runtime.common import engine_adapter
+        return engine_adapter.get_engine_adapter(engine).nccl_so_path_var
+    return "SGLANG_NCCL_SO_PATH" if framework(facts) == "sglang" else "VLLM_NCCL_SO_PATH"
 
 
 def api_manifest(path=API_MANIFEST):
@@ -97,12 +164,34 @@ def library_target(version):
     return libsircl.library_path(version)
 
 
-def probe_command(reference, host_library, version, *, environment=None, binding=False):
+def nccl_shadow_paths(facts, version):
+    """Image ``libnccl.so.2`` real paths to shadow with read-only bind mounts of libsircl.
+
+    PyTorch wheels and some base images ``dlopen`` their bundled ``libnccl.so.2``
+    by absolute path (such as ``torch._preload_cuda_deps``), which bypasses
+    ``LD_PRELOAD`` SONAME matching. Binding the same host libsircl file over
+    each discovered path gives both paths the same inode, so glibc reuses the
+    preloaded libsircl and never maps the image's NCCL.
+    """
+    target = library_target(version)
+    torch = (facts or {}).get("torch") or {}
+    seen, result = set(), []
+    for path in torch.get("nccl_libraries") or ():
+        if not isinstance(path, str) or not path.startswith("/") or path == target or path in seen:
+            continue
+        seen.add(path)
+        result.append(path)
+    return tuple(result)
+
+
+def probe_command(reference, host_library, version, *, environment=None, binding=False, shadow_paths=()):
     """``docker run`` of the probe in a network-less, read-only container of ``reference``; the program is stdin."""
     target = library_target(version)
     command = ["sudo", "-n", "docker", "run", "--rm", "-i", "--pull", "never", "--network", "none", "--read-only",
                "--tmpfs", "/tmp", "--gpus", "all",
                "--mount", f"type=bind,src={host_library},dst={target},readonly"]
+    for path in shadow_paths:
+        command += ["--mount", f"type=bind,src={host_library},dst={path},readonly"]
     for key, value in sorted((environment or {}).items()):
         command += ["--env", f"{key}={value}"]
     command += ["--entrypoint", "python3", reference, "-I", "-", target]
@@ -131,15 +220,350 @@ def preloads(image, version):
     return ":".join([library_target(version), *(item for item in own if "libnccl.so" not in PurePosixPath(item).name)])
 
 
-def owned_arguments(arguments):
-    return sorted({flag for flag in OWNED_ARGUMENTS for item in arguments if item == flag or item.startswith(flag + "=")})
+def owned_arguments(arguments, runtime="vllm"):
+    flags = SGLANG_OWNED_ARGUMENTS if runtime == "sglang" else OWNED_ARGUMENTS
+    return sorted({flag for flag in flags for item in arguments if item == flag or item.startswith(flag + "=")})
 
 
-def preflight(image, facts, arguments, *, packs=None, manifest=None):
+def _has_flag(arguments, *flags):
+    return any(item == flag or item.startswith(flag + "=") for flag in flags for item in arguments)
+
+
+def resolve_gid_index(*, gid_index=None, gid=None, row=None, env=None):
+    """Resolve ``SIRCL_GID_INDEX`` from explicit args, site rank config, env override, or documented fallback.
+
+    Precedence:
+    1. Explicit ``gid_index`` argument.
+    2. Explicit ``gid`` argument (legacy alias; must agree if both are given).
+    3. Site rank row ``row["gid_index"]`` or ``row["gid"]``.
+    4. Process environment variable ``SIRCL_GID_INDEX``.
+    5. Documented fallback ``DEFAULT_GID_INDEX`` (3).
+    """
+    if gid_index is not None and gid is not None and str(gid_index) != str(gid):
+        raise StockImageError(f"conflicting GID index values: gid_index={gid_index!r}, gid={gid!r}")
+    value = gid_index if gid_index is not None else gid
+    if value is None and isinstance(row, dict):
+        value = row.get("gid_index") if row.get("gid_index") is not None else row.get("gid")
+    if value is None:
+        source_env = os.environ if env is None else env
+        raw_env = source_env.get("SIRCL_GID_INDEX")
+        if raw_env is not None and str(raw_env).strip() != "":
+            value = str(raw_env).strip()
+    if value is None:
+        value = DEFAULT_GID_INDEX
+    if isinstance(value, bool):
+        raise StockImageError(f"SIRCL_GID_INDEX must be an integer from 0 to 255, got {value!r}")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        raise StockImageError(f"SIRCL_GID_INDEX must be an integer from 0 to 255, got {value!r}") from None
+    _require(0 <= parsed <= 255, f"SIRCL_GID_INDEX must be an integer from 0 to 255, got {parsed}")
+    return parsed
+
+
+def _parse_sglang_widths(arguments):
+    """Parse SGLang parallelism widths from CLI arguments; returns ``(widths_dict, parse_problems)``."""
+    problems = []
+    values = {}
+    specs = (
+        ("pp", SGLANG_PP_FLAGS),
+        ("dp", SGLANG_DP_FLAGS),
+        ("ep", SGLANG_EP_FLAGS),
+        ("moe_dp", ("--moe-dp-size",)),
+        ("attn_cp", ("--attn-cp-size",)),
+    )
+    for key, flags in specs:
+        try:
+            count = libsircl._count(arguments, *flags)
+        except libsircl.LibsirclError as error:
+            problems.append(str(error))
+            values[key] = 1
+            continue
+        if count < 1:
+            problems.append(f"{flags[0]} must be a positive integer, got {count}")
+            values[key] = 1
+            continue
+        values[key] = count
+    values["enable_dp_attention"] = _has_flag(arguments, "--enable-dp-attention")
+    return values, problems
+
+
+def sglang_parallel_plan(arguments, size, *, positions=None, ring_only=False):
+    """Compute SGLang's process-group plan and ring closure checks via ``parallel_groups``.
+
+    Derives ``tp = size // (pp * (1 if enable_dp_attention else dp))``, builds
+    every communicator SGLang's ``initialize_model_parallel`` creates, and runs
+    ``parallel_groups.arc_problems`` and ``parallel_groups.assignment`` on them.
+    """
+    _require(isinstance(size, int) and not isinstance(size, bool) and size >= 1,
+             f"SGLang parallel planning requires a positive Spark count, got {size!r}")
+    widths, parse_problems = _parse_sglang_widths(arguments)
+    _require(not parse_problems, "; ".join(parse_problems))
+    pp = widths["pp"]
+    dp = widths["dp"]
+    ep = widths["ep"]
+    moe_dp = widths["moe_dp"]
+    attn_cp = widths["attn_cp"]
+    enable_dp_attention = widths["enable_dp_attention"]
+    divisor = pp if enable_dp_attention else dp * pp
+    _require(
+        size % divisor == 0,
+        f"a group of {size} Sparks is not divisible by pipeline parallelism {pp}"
+        + ("" if enable_dp_attention else f" x data parallelism {dp}"),
+    )
+    tp = size // divisor
+    world = parallel_groups.sglang_world_size(tp=tp, pp=pp, dp=dp, enable_dp_attention=enable_dp_attention)
+    _require(world == size, f"SGLang world size {world} differs from group size {size}")
+    try:
+        groups = tuple(parallel_groups.sglang_groups(
+            tp=tp, pp=pp, dp=dp, enable_dp_attention=enable_dp_attention,
+            attn_cp=attn_cp, moe_ep=ep, moe_dp=moe_dp,
+        ))
+    except ValueError as error:
+        raise StockImageError(str(error)) from None
+    pos = list(range(size)) if positions is None else list(positions)
+    try:
+        ring_problems = tuple(parallel_groups.arc_problems(groups, pos))
+        ring_assignment = parallel_groups.assignment(groups, size)
+    except ValueError as error:
+        raise StockImageError(str(error)) from None
+    return SglangParallelPlan(
+        world_size=size,
+        tp=tp,
+        pp=pp,
+        dp=dp,
+        ep=ep,
+        moe_dp=moe_dp,
+        attn_cp=attn_cp,
+        enable_dp_attention=enable_dp_attention,
+        groups=groups,
+        ring_problems=ring_problems,
+        ring_assignment=ring_assignment,
+    )
+
+
+def expert_parallel_problems(arguments, size, *, positions=None):
+    """Why this expert width cannot run on the deployment's ring; empty when it can.
+
+    Backed by ``parallel_groups.sglang_groups`` and ``parallel_groups.arc_problems``:
+    SGLang aliases ``_MOE_EP = _TP`` only when ``--ep-size`` equals the derived
+    tensor-parallel width ``tp = size // (pp * (1 if enable_dp_attention else dp))``.
+    Every narrower width forms strided or open-arc expert groups whose
+    communicators fail ring closure under ``LIBSIRCL_RING_ONLY=1``.
+    """
+    widths, parse_problems = _parse_sglang_widths(arguments)
+    ep = widths["ep"]
+    if parse_problems and any(flag in problem for problem in parse_problems for flag in SGLANG_EP_FLAGS):
+        return [problem for problem in parse_problems if any(flag in problem for flag in SGLANG_EP_FLAGS)]
+    if ep <= 1:
+        return []
+    if size is None:
+        return [f"expert parallelism {ep} runs at the deployment's tensor width, which the plan sets from the "
+                "group's Spark count; this check has no group to compare it with"]
+    pp = widths["pp"]
+    dp = widths["dp"]
+    divisor = pp if widths["enable_dp_attention"] else dp * pp
+    if size % divisor != 0:
+        return [f"expert parallelism {ep} against a group of {size} Sparks: group size is not divisible by "
+                f"pipeline parallelism {pp}" + ("" if widths["enable_dp_attention"] else f" x data parallelism {dp}")]
+    tp = size // divisor
+    if ep == tp:
+        try:
+            plan = sglang_parallel_plan(arguments, size, positions=positions)
+        except StockImageError as error:
+            return [f"expert parallelism {ep} against tensor width {tp}: {error}"]
+        tp_sets = {group.ranks for group in plan.groups if group.name == "tp"}
+        ep_sets = {group.ranks for group in plan.groups if group.name == "moe_ep"}
+        if ep_sets <= tp_sets:
+            return []
+        return [f"expert parallelism {ep} does not alias the tensor-parallel groups {sorted(tp_sets)}"]
+    if pp > 1:
+        return [f"expert parallelism {ep} against tensor width {tp} (group of {size} Sparks with pipeline "
+                f"parallelism {pp}): the expert group aliases the tensor-parallel group only at --ep-size {tp}"]
+    return [f"expert parallelism {ep} against a group of {size} Sparks: the plan sets the tensor width to the "
+            f"group's Spark count, so the expert group is the deployment's ring only at --ep-size {tp}"]
+
+
+def sglang_parallel_problems(arguments, size, *, positions=None, ring_only=False):
+    """Single authoritative parallelism refusal check for SGLang stock-image plans.
+
+    Refuses unsupported pipeline/data parallelism in one place without emitting
+    contradictory EP diagnostics, and validates all supported TP/EP/MoE/CP
+    process-group shapes through ``parallel_groups``.
+    """
+    widths, problems = _parse_sglang_widths(arguments)
+    pp, dp, ep = widths["pp"], widths["dp"], widths["ep"]
+    moe_dp, attn_cp = widths["moe_dp"], widths["attn_cp"]
+    if pp > 1:
+        problems.append(f"pipeline parallelism {pp} is not covered by libsircl stock-image SGLang plans")
+    if dp > 1:
+        problems.append(f"data parallelism {dp} is not covered by libsircl stock-image SGLang plans")
+    if pp > 1 or dp > 1:
+        # Unsupported PP/DP is already refused above; avoid contradictory EP checks against an unsupported shape.
+        return problems
+    if size is None:
+        if ep > 1:
+            problems += expert_parallel_problems(arguments, None)
+        if moe_dp > 1:
+            problems.append(f"MoE data parallelism {moe_dp} requires a group size to validate against the ring")
+        if attn_cp > 1:
+            problems.append(f"attention context parallelism {attn_cp} requires a group size to validate against the ring")
+        return problems
+    ep_issues = expert_parallel_problems(arguments, size, positions=positions)
+    if ep_issues:
+        problems += ep_issues
+        return problems
+    try:
+        plan = sglang_parallel_plan(arguments, size, positions=positions, ring_only=ring_only)
+    except StockImageError as error:
+        problems.append(str(error))
+        return problems
+    if (ring_only or moe_dp > 1 or attn_cp > 1) and plan.ring_problems:
+        problems.extend(plan.ring_problems)
+    return problems
+
+
+def moe_a2a_problems(arguments):
+    """Why this MoE dispatch backend is not PyNccl's; empty when it is (``none`` or unset)."""
+    problems = []
+    for flag in ("--moe-a2a-backend", "--speculative-moe-a2a-backend"):
+        backend = libsircl.argument(arguments, flag)
+        if backend is None or backend in SGLANG_MOE_A2A_BACKENDS:
+            continue
+        problems.append(
+            f"{flag} {backend} dispatches MoE tokens through a library the image does not carry "
+            "(DeepEP's NVSHMEM, NIXL, Mooncake, MORI or FlashInfer symmetric memory); the plan runs "
+            "--moe-a2a-backend none, whose dispatch is PyNccl all-gathers and reduce-scatters")
+    return problems
+
+
+def sglang_refusals(environment, arguments, *, size=None, positions=None, ring_only=False):
+    """Why an SGLang stock image or its arguments cannot run with libsircl; empty when it can."""
+    problems = []
+    owned = libsircl.owned_settings(environment)
+    if owned:
+        problems.append(f"the image sets {owned}, which the libsircl transport owns")
+    if environment.get("SGLANG_DISABLE_PYNCCL", "").lower() in ("1", "true", "yes"):
+        problems.append("the image sets SGLANG_DISABLE_PYNCCL, which bypasses PyNccl")
+    problems += sglang_parallel_problems(arguments, size, positions=positions, ring_only=ring_only)
+    problems += moe_a2a_problems(arguments)
+    for flag in SGLANG_REFUSED_FLAGS:
+        if any(item == flag or item.startswith(flag + "=") for item in arguments):
+            problems.append(f"{flag} is not covered by libsircl stock-image SGLang plans")
+    if libsircl.argument(arguments, "--load-format") == "instanttensor":
+        problems.append("--load-format instanttensor uses its own collectives outside libsircl")
+    return problems
+
+
+def _check_vllm(image, facts, arguments, library, manifest, *, size=None, positions=None, ring_only=False):
+    problems = []
+    vllm = facts["vllm"]
+    if not (vllm.get("nccl_so_path") and vllm.get("find_reads_nccl_so_path")):
+        problems.append(f"the image's vLLM {vllm.get('version')} does not select PyNccl's library with "
+                        "VLLM_NCCL_SO_PATH")
+    bound = vllm.get("pynccl_functions") or []
+    if not bound:
+        problems.append("the image's vLLM has no PyNccl function list (pynccl_wrapper.py)")
+    missing = library.get("missing") or []
+    if missing:
+        problems.append(f"vLLM's PyNccl binds {', '.join(missing)}, which the host libsircl does not export")
+    for name in CORE_FUNCTIONS:
+        if name in bound and manifest.get(name) is False:
+            problems.append(f"vLLM's PyNccl calls {name}, which libsircl exports only as a refusal")
+    for name in bound:
+        if manifest.get(name) is False and name not in CORE_FUNCTIONS and name not in CONDITIONAL_FUNCTIONS:
+            problems.append(f"vLLM's PyNccl binds {name}, which libsircl exports only as a refusal")
+    if not vllm.get("multinode"):
+        problems.append("the image's vLLM CLI lacks --nnodes, --node-rank, --master-addr or --headless")
+    if not vllm.get("command"):
+        problems.append("the image has no vllm command")
+    owned = owned_arguments(arguments, "vllm")
+    if owned:
+        problems.append(f"the vLLM arguments set {', '.join(owned)}, which the plan sets on every rank")
+    problems += libsircl.refusals(image_environment(image), arguments)
+    if size is not None and ring_only:
+        try:
+            pp = libsircl._count(arguments, "--pipeline-parallel-size", "-pp")
+            dp = libsircl._count(arguments, "--data-parallel-size", "-dp")
+            pcp = libsircl._count(arguments, "--prefill-context-parallel-size")
+            dcp = libsircl._count(arguments, "--decode-context-parallel-size", "-dcp")
+        except libsircl.LibsirclError:
+            pp = dp = pcp = dcp = 1
+        divisor = pp * dp * pcp
+        if divisor > 0 and size % divisor == 0:
+            tp = size // divisor
+            enable_ep = _has_flag(arguments, "--enable-expert-parallel", "-ep")
+            try:
+                groups = parallel_groups.vllm_groups(
+                    tp=tp, pp=pp, dp=dp, pcp=pcp, dcp=dcp, enable_expert_parallel=enable_ep,
+                )
+                pos = list(range(size)) if positions is None else list(positions)
+                problems += parallel_groups.arc_problems(groups, pos)
+            except ValueError as error:
+                problems.append(str(error))
+    return problems
+
+
+def _check_sglang(image, facts, arguments, library, manifest, *, size=None, positions=None, ring_only=False):
+    problems = []
+    sglang = facts["sglang"]
+    if not (sglang.get("nccl_so_path") and sglang.get("find_reads_nccl_so_path")):
+        problems.append(f"the image's SGLang {sglang.get('version')} does not select PyNccl's library with "
+                        "SGLANG_NCCL_SO_PATH")
+    bound = sglang.get("pynccl_functions") or []
+    if not bound:
+        problems.append("the image's SGLang has no PyNccl function list (pynccl_wrapper.py)")
+    missing = library.get("missing") or []
+    if missing:
+        problems.append(f"SGLang's PyNccl binds {', '.join(missing)}, which the host libsircl does not export")
+    for name in SGLANG_CORE_FUNCTIONS:
+        if name in bound and manifest.get(name) is False:
+            problems.append(f"SGLang's PyNccl calls {name}, which libsircl exports only as a refusal")
+    for name in bound:
+        if manifest.get(name) is False and name not in SGLANG_CORE_FUNCTIONS:
+            problems.append(f"SGLang's PyNccl binds {name}, which libsircl exports only as a refusal")
+    if not sglang.get("multinode"):
+        problems.append("the image's SGLang server args lack nnodes, node_rank, dist_init_addr, tp_size or "
+                        "disable_custom_all_reduce")
+    if not sglang.get("launch_server"):
+        problems.append("the image's SGLang package has no launch_server.py entry module")
+    owned = owned_arguments(arguments, "sglang")
+    if owned:
+        problems.append(f"the SGLang arguments set {', '.join(owned)}, which the plan sets on every rank")
+    problems += sglang_refusals(image_environment(image), arguments, size=size, positions=positions,
+                                ring_only=ring_only)
+    return problems
+
+
+def _check_generic(image, facts, arguments, *, size=None, positions=None, ring_only=False):
+    from runtime.common import engine_adapter
+    problems = []
+    owned = libsircl.owned_settings(image_environment(image))
+    if owned:
+        problems.append(f"the image sets {owned}, which the libsircl transport owns")
+    if size is not None:
+        validation = engine_adapter.get_engine_adapter("generic").validate_parallelism(
+            arguments, size=size, positions=positions, ring_only=ring_only,
+        )
+        problems.extend(validation.problems)
+    return problems
+
+
+def preflight(image, facts, arguments, *, packs=None, manifest=None, size=None, positions=None, ring_only=False,
+              engine=None):
     """What stops ``image`` with ``facts`` (``stock_image_probe.probe``) from running ``arguments`` on libsircl;
-    empty when nothing does."""
+    empty when nothing does.
+
+    When ``engine`` is omitted, ``framework(facts)`` selects ``vllm`` or ``sglang`` and refuses images with neither
+    or both. Passing ``engine="generic"`` validates arbitrary PyTorch/ExLlamaV3/NCCL containers (no vLLM/SGLang
+    package required); passing ``engine="vllm"`` or ``engine="sglang"`` selects that runtime explicitly.
+    """
     packs = architectures() if packs is None else packs
     manifest = api_manifest() if manifest is None else manifest
+    selected_engine = None
+    if engine is not None:
+        from runtime.common import engine_adapter
+        selected_engine = engine_adapter.get_engine_adapter(engine).name
     problems = []
     if image.get("Architecture") != "arm64" or facts.get("machine") != "aarch64":
         problems.append(f"the image is {image.get('Architecture')}/{facts.get('machine')}, not arm64/aarch64")
@@ -172,59 +596,75 @@ def preflight(image, facts, arguments, *, packs=None, manifest=None):
         if "sm_" + capability.replace(".", "") not in packs:
             problems.append(f"a GPU of compute capability {capability} runs none of the kernel packs' "
                             f"architectures ({', '.join(packs)})")
-    vllm = facts.get("vllm")
-    if not vllm:
-        problems.append("the image has no vllm package")
-    else:
-        if not (vllm.get("nccl_so_path") and vllm.get("find_reads_nccl_so_path")):
-            problems.append(f"the image's vLLM {vllm.get('version')} does not select PyNccl's library with "
-                            "VLLM_NCCL_SO_PATH")
-        bound = vllm.get("pynccl_functions") or []
-        if not bound:
-            problems.append("the image's vLLM has no PyNccl function list (pynccl_wrapper.py)")
-        missing = library.get("missing") or []
-        if missing:
-            problems.append(f"vLLM's PyNccl binds {', '.join(missing)}, which the host libsircl does not export")
-        for name in CORE_FUNCTIONS:
-            if name in bound and manifest.get(name) is False:
-                problems.append(f"vLLM's PyNccl calls {name}, which libsircl exports only as a refusal")
-        for name in bound:
-            if manifest.get(name) is False and name not in CORE_FUNCTIONS and name not in CONDITIONAL_FUNCTIONS:
-                problems.append(f"vLLM's PyNccl binds {name}, which libsircl exports only as a refusal")
-        if not vllm.get("multinode"):
-            problems.append("the image's vLLM CLI lacks --nnodes, --node-rank, --master-addr or --headless")
-        if not vllm.get("command"):
-            problems.append("the image has no vllm command")
     torch = facts.get("torch")
+    if selected_engine == "generic":
+        # Generic containers may link libnccl.so.2 directly (C++/ExLlamaV3) or via dynamic PyTorch.
+        if torch and torch.get("nccl") not in ("dynamic", "absent", None):
+            problems.append(f"the image's torch NCCL is {torch.get('nccl')}: only a torch whose "
+                            "libtorch_cuda.so needs libnccl.so.2 can be pointed at libsircl, and torch's own "
+                            "collectives would otherwise reach another NCCL")
+        problems += _check_generic(image, facts, arguments, size=size, positions=positions, ring_only=ring_only)
+        return problems
     if not torch or torch.get("nccl") != "dynamic":
         problems.append(f"the image's torch NCCL is {(torch or {}).get('nccl', 'missing')}: only a torch whose "
                         "libtorch_cuda.so needs libnccl.so.2 can be pointed at libsircl, and torch's own collectives "
                         "would otherwise reach another NCCL")
-    owned = owned_arguments(arguments)
-    if owned:
-        problems.append(f"the vLLM arguments set {', '.join(owned)}, which the plan sets on every rank")
-    problems += libsircl.refusals(image_environment(image), arguments)
+    runtime = selected_engine if selected_engine is not None else framework(facts)
+    if runtime is None:
+        problems.append("the image has no vllm or sglang package")
+    elif runtime == "both":
+        problems.append("the image has both vllm and sglang packages; stock-image plans require one serving runtime")
+    elif runtime == "sglang":
+        if not (facts or {}).get("sglang"):
+            problems.append("the image has no sglang package")
+        else:
+            problems += _check_sglang(image, facts, arguments, library, manifest, size=size, positions=positions,
+                                      ring_only=ring_only)
+    else:
+        if not (facts or {}).get("vllm"):
+            problems.append("the image has no vllm package")
+        else:
+            problems += _check_vllm(image, facts, arguments, library, manifest, size=size, positions=positions,
+                                    ring_only=ring_only)
     return problems
 
 
-def binding_environment(image, version):
-    return {"VLLM_NCCL_SO_PATH": library_target(version), "LD_PRELOAD": preloads(image, version),
-            "LIBSIRCL_NCCL_API_VERSION": str(libsircl.NCCL_API_VERSION)}
+def binding_environment(image, version, facts=None, *, engine=None):
+    env = {"LD_PRELOAD": preloads(image, version), "LIBSIRCL_NCCL_API_VERSION": str(libsircl.NCCL_API_VERSION)}
+    variable = nccl_so_path_variable(facts, engine=engine)
+    if variable:
+        env[variable] = library_target(version)
+    return env
 
 
-def binding_problems(found, version):
+def binding_problems(found, version, facts=None, *, engine=None):
     """What the binding probe (``stock_image_probe.binding``) found bound to another library than libsircl."""
     target = library_target(version)
+    if engine is not None:
+        from runtime.common import engine_adapter
+        selected = engine_adapter.get_engine_adapter(engine)
+        variable = selected.nccl_so_path_var
+    else:
+        variable = (nccl_so_path_variable(facts) if facts is not None
+                    else ("SGLANG_NCCL_SO_PATH" if found.get("sglang_nccl_so_path") else "VLLM_NCCL_SO_PATH"))
     problems = []
-    if found.get("pynccl_provider") != target:
-        problems.append(f"PyNccl's load of VLLM_NCCL_SO_PATH resolves ncclGetVersion in "
+    if variable and found.get("pynccl_provider") != target:
+        problems.append(f"PyNccl's load of {variable} resolves ncclGetVersion in "
                         f"{found.get('pynccl_provider') or found.get('pynccl_error')}, not {target}")
     if found.get("global_provider") != target:
         problems.append(f"the process's global scope resolves ncclGetVersion in {found.get('global_provider')}, "
                         f"not {target}")
-    if found.get("torch_nccl_version") != [2, 27, 5]:
-        problems.append(f"torch reports NCCL {found.get('torch_nccl_version') or found.get('torch_error')}, not "
-                        "libsircl's 2.27.5")
+    has_torch = (facts or {}).get("torch") is not None if (facts is not None and engine == "generic") else True
+    if has_torch:
+        if found.get("torch_error"):
+            problems.append(f"importing torch with libsircl failed: {found['torch_error']}")
+        else:
+            if found.get("torch_provider") != target:
+                problems.append(f"torch's libtorch_cuda.so resolves ncclGetVersion in {found.get('torch_provider')}, "
+                                f"not {target}")
+            if found.get("torch_runtime_nccl_version") != libsircl.NCCL_API_VERSION:
+                problems.append(f"torch's runtime ncclGetVersion reports {found.get('torch_runtime_nccl_version')}, "
+                                f"not libsircl's {libsircl.NCCL_API_VERSION}")
     if found.get("mapped") != [target]:
         problems.append(f"the files mapped with the SONAME libnccl.so.2 are {found.get('mapped')}, not libsircl alone")
     return problems
@@ -240,6 +680,16 @@ def serve_command(entrypoint, arguments):
     return ["vllm", "serve", *arguments]
 
 
+def sglang_command(entrypoint, arguments):
+    """The command after the image's own entrypoint that runs ``python3 -m sglang.launch_server``."""
+    words = [PurePosixPath(word).name for word in entrypoint or ()]
+    if words[-2:] == ["-m", "sglang.launch_server"]:
+        return list(arguments)
+    if words[-1:] in (["python3"], ["python"]):
+        return ["-m", "sglang.launch_server", *arguments]
+    return ["python3", "-m", "sglang.launch_server", *arguments]
+
+
 def compilation_arguments(arguments, facts):
     """``--compilation-config`` turning off the communication fusions the image's vLLM has, unless the arguments
     give their own (which ``libsircl.refusals`` checks)."""
@@ -252,13 +702,13 @@ def compilation_arguments(arguments, facts):
                                                separators=(",", ":"))]
 
 
-def rank_command(image, facts, arguments, *, rank, size, master):
-    distributed = ["--tensor-parallel-size", str(size), "--nnodes", str(size), "--node-rank", str(rank),
-                   "--master-addr", master, "--master-port", str(MASTER_PORT), libsircl.CUSTOM_ALL_REDUCE_OFF]
-    distributed += ["--headless"] if rank else ["--host", "0.0.0.0", "--port", str(API_PORT)]
-    entrypoint = (image.get("Config") or {}).get("Entrypoint") or []
-    return serve_command(entrypoint, [MODEL_TARGET, *arguments, *distributed,
-                                      *compilation_arguments(arguments, facts)])
+def rank_command(image, facts, arguments, *, rank, size, master, positions=None, ring_only=False, engine=None):
+    from runtime.common import engine_adapter
+    runtime = engine if engine is not None else (framework(facts) or "vllm")
+    return engine_adapter.get_engine_adapter(runtime).build_rank_command(
+        image, facts, arguments, rank=rank, size=size, master=master,
+        positions=positions, ring_only=ring_only,
+    )
 
 
 def loader_policy_needed(facts, arguments):
@@ -269,37 +719,25 @@ def loader_policy_needed(facts, arguments):
 
 
 def rank_spec(image, facts, arguments, *, name, reference, rank, row, master, size, routes, host_library, version,
-              model_path, directory, gid=3):
+              model_path, directory, gid=None, gid_index=None, positions=None, ring_only=False, engine=None,
+              extra_env=None):
     """Rank ``rank``'s container: the image's own entrypoint with libsircl as its NCCL.
 
-    ``row`` is the rank's site row (``host``, ``fabric_ip``, ``interface``);
-    ``directory`` the plan's directory on every Spark, which holds the
-    receipts and, when the loader needs it, the seccomp policy.
+    ``row`` is the rank's site row (``host``, ``fabric_ip``, ``interface``,
+    and optional ``gid`` / ``gid_index``); ``directory`` is the plan's
+    directory on every Spark, which holds the receipts and, when the loader
+    needs it, the seccomp policy. ``engine`` selects the ``EngineAdapter``
+    (``vllm``, ``sglang``, ``generic``); when omitted it is inferred from
+    ``facts``.
     """
-    switches = (facts.get("vllm") or {}).get("switches") or []
-    off = {key: value for key, value in libsircl.INDEPENDENT_TRANSPORTS_OFF.items() if key in switches}
-    if "VLLM_ENABLE_ROCE_ALLREDUCE" in switches:
-        off["VLLM_ENABLE_ROCE_ALLREDUCE"] = "0"
-    library = {libsircl.FAIL_STOP_VARIABLE: "1", "LIBSIRCL_NCCL_API_VERSION": str(libsircl.NCCL_API_VERSION),
-               "LIBSIRCL_TRANSPORT": "verbs", "LIBSIRCL_RECEIPT": libsircl.RECEIPT_PREFIX}
-    environment = {
-        **image_environment(image), **library, **off, **routes,
-        "VLLM_NCCL_SO_PATH": library_target(version), "LD_PRELOAD": preloads(image, version),
-        "SIRCL_BOOTSTRAP_ADDR": row["fabric_ip"], "SIRCL_GID_INDEX": str(gid),
-        "VLLM_HOST_IP": row["fabric_ip"], "GLOO_SOCKET_IFNAME": row["interface"], "NCCL_SOCKET_IFNAME": row["interface"],
-        "NCCL_DEBUG": "INFO", "NCCL_DEBUG_SUBSYS": "INIT",
-    }
-    mounts = (Bind(host_library, library_target(version), True), Bind(model_path, MODEL_TARGET, True),
-              Bind(str(PurePosixPath(directory) / RECEIPTS), transport.RECEIPT_TARGET, False))
-    security = ()
-    if loader_policy_needed(facts, arguments):
-        security = ("seccomp=" + str(PurePosixPath(directory) / "loader-seccomp.json"),)
-    return ContainerSpec(name=f"{name}-r{rank}", image_id=reference,
-                         entrypoint=tuple((image.get("Config") or {}).get("Entrypoint") or ()),
-                         command=tuple(rank_command(image, facts, arguments, rank=rank, size=size, master=master)),
-                         environment=environment, mounts=mounts, cap_add=("IPC_LOCK",), security_opt=security,
-                         labels={"io.sparkring.stock-plan": name, "io.sparkring.rank": str(rank),
-                                 "io.sparkring.status": libsircl.STATUS})
+    from runtime.common import engine_adapter
+    runtime = engine if engine is not None else (framework(facts) or "vllm")
+    return engine_adapter.get_engine_adapter(runtime).build_container_spec(
+        image, facts, arguments, name=name, reference=reference, rank=rank, row=row,
+        master=master, size=size, routes=routes, host_library=host_library, version=version,
+        model_path=model_path, directory=directory, gid=gid, gid_index=gid_index,
+        positions=positions, ring_only=ring_only, extra_env=extra_env,
+    )
 
 
 def compose_text(spec, reference):

@@ -7,7 +7,7 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 ## Conditions
 
 - **Profile and image:** `qwen38-flash-next-qad-tp4` on installer image `dev-20261004-kraken-cuda1342-nccl2323-status034`, selected by an explicit development image lock (`--image-lock`) with the image ID and receipts that the [installer image lock](../../../runtime/releases/dev-20261004-kraken-cuda1342-nccl2323-status034/installer-image.json) records; the image was loaded on every Spark before the installation; API port 8015.
-- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 401.7 s ([installer phases](dev-20261004-kraken-qwen38-flash-next-qad-tp4-20261004/install-phases.txt)).
+- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 401.7 s (`installer phases` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Cluster:** one four-Spark ring (`direct-cycle-4`).
 - **Client:** a separate machine on Node A's network sent every request.
 - **Harness:** [`accept_profile.py`](../../../performance/harnesses/acceptance/accept_profile.py) at commit `9bcc9ca18b19`.
@@ -20,9 +20,9 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 
 ## Result
 
-**Correctness.** 7 of 7 functional checks passed ([output](dev-20261004-kraken-qwen38-flash-next-qad-tp4-20261004/functional.txt)). The screen returned 256 responses in 85 s: 0 degenerate, 0 failed and 1 wrong, to questions `a7` ([summary](dev-20261004-kraken-qwen38-flash-next-qad-tp4-20261004/stress.json)).
+**Correctness.** 7 of 7 functional checks passed (`output` (archived in `sparkring-pre-diet-20261129.bundle`)). The screen returned 256 responses in 85 s: 0 degenerate, 0 failed and 1 wrong, to questions `a7` (`summary` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
-**Throughput** (matrices: [run 1](dev-20261004-kraken-qwen38-flash-next-qad-tp4-20261004/tp4-matrix-run1.json), [run 2](dev-20261004-kraken-qwen38-flash-next-qad-tp4-20261004/tp4-matrix-run2.json)):
+**Throughput** (matrices: `run 1` (archived in `sparkring-pre-diet-20261129.bundle`), `run 2` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Decode 1 / 8 / 16 streams (tok/s) | Steps/s | Tokens/step | Prefill 8K / 64K / 128K (tok/s) |
 |---|---|---|---|
@@ -30,7 +30,7 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 
 Benchmark request errors: 0.
 
-**Benchmark version.** One run of `llm_decode_bench.py` 0.6.2, the version of the acceptance records of images up to `dev-20261001-kraken-cuda1342-nccl2323-status034`, with the same settings ([matrix](dev-20261004-kraken-qwen38-flash-next-qad-tp4-20261004/tp4-matrix-bench062.json)) decoded 75.0 / 283.1 / 405.8 tok/s at 1 / 8 / 16 streams (-4.0% / -0.5% / -1.3% from the medians above) and prefilled 4,768 / 4,544 / 3,855 tok/s at 8K / 64K / 128K (+0.0% / +4.7% / -5.1%). The two 0.7.6 runs differed from each other by up to 5.6% in decode and 10.0% in prefill.
+**Benchmark version.** One run of `llm_decode_bench.py` 0.6.2, the version of the acceptance records of images up to `dev-20261001-kraken-cuda1342-nccl2323-status034`, with the same settings (`matrix` (archived in `sparkring-pre-diet-20261129.bundle`)) decoded 75.0 / 283.1 / 405.8 tok/s at 1 / 8 / 16 streams (-4.0% / -0.5% / -1.3% from the medians above) and prefilled 4,768 / 4,544 / 3,855 tok/s at 8K / 64K / 128K (+0.0% / +4.7% / -5.1%). The two 0.7.6 runs differed from each other by up to 5.6% in decode and 10.0% in prefill.
 
 **Wrong answer.** The wrong response is question `a7` ("What is the remainder when 1000 is divided by 7?"), answered `5`, which this profile also answered once on image `dev-20261001-kraken-cuda1342-nccl2323-status034` ([record](dev-20261001-kraken-qwen38-flash-next-qad-tp4-20261001.md)).
 

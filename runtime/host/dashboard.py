@@ -88,6 +88,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import gzip
 import hashlib
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
@@ -105,7 +106,7 @@ import urllib.parse
 import urllib.request
 
 from runtime.common.transport_names import collective_name
-from runtime.common import serving, thinking
+from runtime.common import engine_adapter, serving, thinking
 from runtime.host.dashboard_rates import number, plugin_fresh
 from runtime.host import startup
 
@@ -729,7 +730,9 @@ def deployments_from_site(site: dict, size: int) -> list:
     """The deployments of a sparkring-dashboard-site/v1 file, checked against the fabric's size.
 
     A row that names positions outside the fabric, an unusable API address or port, or a
-    container name with characters a shell would interpret is left out."""
+    container name with characters a shell would interpret is left out. Generic container
+    deployments (``engine: "generic"``) may omit ``api_host`` and ``api_port`` when they
+    run without an HTTP server."""
     if not isinstance(site, dict) or site.get("schema") != SITE_SCHEMA:
         raise ValueError(f"not a {SITE_SCHEMA} file")
     rows = []
@@ -738,22 +741,41 @@ def deployments_from_site(site: dict, size: int) -> list:
             continue
         positions = row.get("positions")
         port = row.get("api_port")
+        raw_engine = row.get("engine")
+        engine = (
+            raw_engine.strip().lower()
+            if isinstance(raw_engine, str) and raw_engine.strip().lower() in ("vllm", "sglang", "generic", "flare")
+            else None
+        )
         if not (isinstance(positions, list) and positions and all(type(p) is int and 0 <= p < size for p in positions)
                 and len(set(positions)) == len(positions)):
             continue
-        if not _ip(row.get("api_host")) or type(port) is not int or not 0 < port < 65536:
-            continue
+        api_host = row.get("api_host")
+        process_only_generic = engine == "generic" and api_host is None and port is None
+        if not process_only_generic:
+            if not _ip(api_host) or type(port) is not int or not 0 < port < 65536:
+                continue
         containers = [c for c in row.get("containers") or [] if isinstance(c, dict)
                       and type(c.get("position")) is int and isinstance(c.get("name"), str)
                       and CONTAINER_RE.fullmatch(c["name"])]
-        rows.append({"id": str(row.get("id") or run_name(positions)), "deployment_id": row.get("deployment_id"), "profile": row.get("profile"),
-                     "checkpoint": row.get("checkpoint"), "serving": row.get("serving"),
-                     "settings": row.get("settings"),
-                     "model": row.get("model"), "positions": positions, "api_host": row["api_host"],
-                     "api_port": port, "display_url": row.get("display_url"),
-                     "stopped": bool(row.get("stopped")), "containers": containers,
-                     **{key: row[key] for key in ("stopped_at", "serving_at")
-                        if number(row.get(key)) and row[key] > 0}})
+        entry = {"id": str(row.get("id") or run_name(positions)), "deployment_id": row.get("deployment_id"), "profile": row.get("profile"),
+                 "checkpoint": row.get("checkpoint"), "serving": row.get("serving"),
+                 "settings": row.get("settings"),
+                 "model": row.get("model"), "positions": positions, "api_host": api_host,
+                 "api_port": port, "display_url": row.get("display_url"),
+                 "stopped": bool(row.get("stopped")), "containers": containers,
+                 **{key: row[key] for key in ("stopped_at", "serving_at")
+                    if number(row.get(key)) and row[key] > 0}}
+        if engine is not None:
+            entry["engine"] = engine
+        if isinstance(row.get("health_url"), str) and row["health_url"].startswith(("http://", "https://")):
+            entry["health_url"] = row["health_url"][:512]
+        if isinstance(row.get("parallelism"), dict):
+            entry["parallelism"] = {
+                k: v for k, v in row["parallelism"].items()
+                if k in ("tp", "pp", "dp", "ep", "dcp") and type(v) is int and 1 <= v <= 65535
+            }
+        rows.append(entry)
     return rows
 
 
@@ -852,7 +874,7 @@ def rendezvous_head(fabric, container, observed):
 
 def parallelism(facts):
     """Display only parallel sizes present in the public launch facts."""
-    return " / ".join(f"{k.upper()}{facts[k]}" for k in ("tp", "dcp", "pp", "dp") if k in facts)
+    return " / ".join(f"{k.upper()}{facts[k]}" for k in ("tp", "ep", "dcp", "pp", "dp") if k in facts)
 
 
 def unmanaged_groups(fabric, documents, deployments, now):
@@ -881,7 +903,7 @@ def unmanaged_groups(fabric, documents, deployments, now):
             # Revalidate the small public fact schema, including numeric types.
             c = {k: container[k][:512] for k in ("image", "image_id", "engine", "served_model", "master_addr", "api_bind")
                  if isinstance(container.get(k), str)}
-            c.update({k: container[k] for k in ("tp", "pp", "dp", "dcp", "nnodes", "node_rank", "master_port", "api_port")
+            c.update({k: container[k] for k in ("tp", "ep", "pp", "dp", "dcp", "nnodes", "node_rank", "master_port", "api_port")
                       if type(container.get(k)) is int and (0 if k == "node_rank" else 1) <= container[k] <= 65535})
             c.update(name=name, position=position["position"], headless=container.get("headless") is True)
             kwargs = thinking_kwargs(container.get("default_chat_template_kwargs"))
@@ -1335,12 +1357,18 @@ class Collector:
         whose last recorded operation stopped it is stopped whatever its port does."""
         row = model.row
         host, port = row["api_host"], row["api_port"]
+        raw_engine = (row.get("launch") or {}).get("engine") or row.get("engine")
+        adapter = None if raw_engine == "flare" else engine_adapter.detect_engine(row)
         if row.get("unmanaged") and (host is None or port is None):
             self.set_state(model, "busy", now)
             return False
         if row["stopped"]:
             self.set_state(model, "stopped", now)
             model.metrics = model.metrics_at = None
+            return False
+        if host is None or port is None:
+            # Managed generic container with no HTTP API: track running state without HTTP probes.
+            self.set_state(model, "serving", now)
             return False
         if not viewed:
             return False
@@ -1351,13 +1379,12 @@ class Collector:
         cadence = METRICS_VIEWED_SECONDS
         if model.state == "serving" and model.metrics_at is not None:
             model.next_metrics = min(model.next_metrics, model.metrics_at + cadence)
-        engine = (row.get("launch") or {}).get("engine")
         if now >= model.next_metrics:
             sent = True
             fetched = self.client.get(host, port, "/metrics")
             if fetched.ok:
                 text = fetched.body.decode("utf-8", "replace")
-                metrics = parse_flare_as_metrics(text) if engine == "flare" else parse_metrics(text)
+                metrics = parse_flare_as_metrics(text) if raw_engine == "flare" else parse_metrics(text)
                 if not row.get("unmanaged") and row.get("model") and metrics.get("model_name") and metrics["model_name"] != row["model"]:
                     state = "idle"
                     with self.lock:
@@ -1373,9 +1400,12 @@ class Collector:
                     fetched.failure, "not_ready")
                 if row["stopped"]:
                     state = "stopped"  # the records say its last operation stopped it
-                if row.get("unmanaged"):
-                    state = ("serving" if fetched.failure == "http" and model.models_ok_at is not None
-                             and 0 <= now - model.models_ok_at < MODELS_SECONDS else "busy")
+                if row.get("unmanaged") or (adapter is not None and adapter.name == "sglang" and fetched.failure == "http"):
+                    if row.get("unmanaged"):
+                        state = ("serving" if fetched.failure == "http" and model.models_ok_at is not None
+                                 and 0 <= now - model.models_ok_at < MODELS_SECONDS else "busy")
+                    elif model.models_ok_at is not None and 0 <= now - model.models_ok_at < MODELS_SECONDS:
+                        state = "serving"
                     # SGLang can serve without --enable-metrics. Retain the same
                     # read paths and cadence even when its counters are absent.
                     if now >= model.next_models:
@@ -1405,7 +1435,8 @@ class Collector:
                     model.models_ok_at = now
                     model.model = listed.get("id") or model.model
                     model.max_model_len = listed.get("max_model_len") or model.max_model_len
-        if model.state == "serving" and model.runtime_due and engine != "flare":
+        if (model.state == "serving" and model.runtime_due and raw_engine != "flare"
+                and (adapter is None or adapter.supports_runtime_status)):
             sent = True
             model.runtime_due = False
             fetched = self.client.get(host, port, "/v1/sparkring/status")
@@ -1783,10 +1814,27 @@ class Collector:
         if capacity and runtime.get("settings"):
             capacity["max_num_seqs"] = runtime["settings"].get("max_num_seqs")
         launch = row.get("launch") or {}
-        flare = launch.get("engine") == "flare"
+        raw_engine = launch.get("engine") or row.get("engine")
+        flare = raw_engine == "flare"
+        if flare:
+            engine_info = {
+                "engine": "flare",
+                "label": "Flare",
+                "badge": "Flare",
+                "api_kind": "openai",
+                "supports_metrics": True,
+                "supports_runtime_status": False,
+                "parallelism": {"tp": len(positions), "pp": None, "dp": None, "ep": None, "dcp": None,
+                                "world_size": len(positions), "summary": f"TP{len(positions)}"},
+            }
+        else:
+            adapter = engine_adapter.detect_engine(row)
+            engine_info = adapter.dashboard_summary(row, runtime)
         container = None if flare else next(
             (c["name"] for c in row["containers"] if c["position"] == head_position), None)
         gpu_job = bool(row.get("unmanaged") and launch.get("engine") == "unknown")
+        process_only_generic = (not row.get("unmanaged") and engine_info["engine"] == "generic"
+                                and engine_info["api_kind"] == "process")
         sparks = []
         for position in positions:
             spark = hostnames.get(position, {})
@@ -1795,11 +1843,18 @@ class Collector:
                            "lan_address": spark.get("lan_address"), "up": up, "position": position,
                            "container": None if flare else next(
                                (c["name"] for c in row["containers"] if c["position"] == position), None)})
-        thought = None if gpu_job else thinking_state(row, runtime.get("settings"))
+        thought = None if (gpu_job or engine_info["engine"] == "generic") else thinking_state(row, runtime.get("settings"))
+        managed_layout_label = (
+            engine_info["parallelism"]["summary"]
+            if engine_info["engine"] != "vllm"
+            else layout_label(len(positions))
+        )
         return {
             "id": model.id, "name": ("Spark " if len(positions) == 1 else "Sparks ") + ", ".join(map(str, positions))
             if row.get("unmanaged") else run_name(positions),
             "profile": row.get("profile"),
+            "engine": engine_info["engine"],
+            "engine_summary": engine_info,
             "start_command": start_command(row),
             "unmanaged": bool(row.get("unmanaged")), "gpu_job": gpu_job, "flare": flare,
             "api_local": bool(row.get("api_local")), "launch": launch,
@@ -1808,15 +1863,22 @@ class Collector:
             "stopped_records": row.get("stopped_records", []),
             "startup": starting,
             "spark_startup": spark_starting,
-            "state": model.state, "state_label": "GPU in use" if gpu_job else LABELS.get(model.state, "Checking"), "state_since": since,
+            "state": model.state,
+            "state_label": ("GPU in use" if gpu_job else "Running" if process_only_generic and serving
+                            else LABELS.get(model.state, "Checking")),
+            "state_since": since,
             "model": model.model, "model_short": short_model(model.model), "max_model_len": model.max_model_len,
             "metrics_problem": metrics.get("metrics_problem") if serving else None,
             "endpoint": endpoint,
             # The runtime-status view asks the workers for a report every 5 s while it is open.
             "details_url": f"http://{row['api_host']}:{port}/v1/sparkring/status/view" if model.runtime else None,
             "layout": {"label": "Flare" if flare else parallelism(launch)
-                       if row.get("unmanaged") else layout_label(len(positions)) if serving else None, "count": len(positions),
-                       "tp": len(positions) if flare else launch.get("tp") if row.get("unmanaged") else runtime.get("tp"),
+                       if row.get("unmanaged") else managed_layout_label if serving else None, "count": len(positions),
+                       "tp": len(positions) if flare else launch.get("tp") if row.get("unmanaged") else (
+                           runtime.get("tp") if runtime.get("tp") is not None else engine_info["parallelism"]["tp"]
+                       ),
+                       "pp": launch.get("pp") if row.get("unmanaged") else engine_info["parallelism"]["pp"],
+                       "ep": launch.get("ep") if row.get("unmanaged") else engine_info["parallelism"]["ep"],
                        "dcp": launch.get("dcp") if row.get("unmanaged") else
                        (runtime.get("settings") or {}).get("decode_context_parallel_size")},
             "live": {key: metrics.get(key) for key in ("running", "waiting", "kv")} if model.metrics else None,
@@ -2014,7 +2076,8 @@ def make_handler(collector: Collector, page: bytes, csp: str, names=frozenset(),
                  manager=None):
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
                "X-Frame-Options": "DENY"}
-    expected = None if password is None else "Basic " + base64.b64encode(f"sparkring:{password}".encode()).decode()
+    expected = (None if password is None
+                else ("Basic " + base64.b64encode(f"sparkring:{password}".encode("utf-8")).decode("ascii")).encode("utf-8"))
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "sparkring-dashboard"
@@ -2023,7 +2086,10 @@ def make_handler(collector: Collector, page: bytes, csp: str, names=frozenset(),
             if not host_allowed(self.headers.get("Host"), names):
                 return self._send(421, b"This dashboard answers to its IP address or a name given with --name.\n",
                                   "text/plain; charset=utf-8")
-            if (expected is not None and self.headers.get("Authorization") != expected
+            auth_header = self.headers.get("Authorization")
+            auth_ok = (auth_header is not None
+                       and hmac.compare_digest(auth_header.encode("utf-8", "replace"), expected)) if expected is not None else True
+            if (expected is not None and not auth_ok
                     and not (manager and manager.authenticated(self.headers))):
                 self.send_response(401)
                 self.send_header("WWW-Authenticate", 'Basic realm="SparkRing dashboard", charset="UTF-8"')
@@ -2110,22 +2176,39 @@ def make_handler(collector: Collector, page: bytes, csp: str, names=frozenset(),
     return Handler
 
 
-def default_bind(source: Source) -> str:
-    """On Node A, its LAN address from the fabric document (where its model API serves; else its
-    management address); on any other host, loopback. ``listen_addresses`` adds loopback to it."""
+def is_loopback_bind(bind: str) -> bool:
+    """Whether ``bind`` names a loopback interface (``127.0.0.0/8``, ``::1``, or ``localhost``)."""
+    text = bind.strip()
+    if text.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(text).is_loopback
+    except ValueError:
+        return False
+
+
+def default_bind(source: Source, *, authenticated: bool = False,
+                 allow_unauthenticated_lan: bool = False) -> str:
+    """Default listen address: ``127.0.0.1`` unless authentication (``--password-file``) or
+    ``--allow-unauthenticated-lan`` is enabled, in which case Node A uses its LAN address
+    from the fabric document (else its management address)."""
+    if not authenticated and not allow_unauthenticated_lan:
+        return "127.0.0.1"
     rows = (source.fabric or {}).get("positions") or []
     if rows and socket.gethostname() == rows[0]["hostname"]:
         return rows[0].get("lan_address") or rows[0].get("address") or "127.0.0.1"
     return "127.0.0.1"
 
 
-def service_url(fabric_path: Path = FABRIC_PATH) -> str:
+def service_url(fabric_path: Path = FABRIC_PATH, *, authenticated: bool = False,
+                allow_unauthenticated_lan: bool = False) -> str:
     """The address of the dashboard service on this Spark, by the service's default bind rule
-    (``default_bind``): Node A's LAN address, else loopback. A ``--bind`` given to the service
-    is not visible here."""
+    (``default_bind``): loopback by default, or Node A's LAN address when authenticated or
+    explicitly opted in."""
     source = Source(fabric_path, SITE_PATH)
     source.refresh()
-    bind = default_bind(source)
+    bind = default_bind(source, authenticated=authenticated,
+                        allow_unauthenticated_lan=allow_unauthenticated_lan)
     literal = f"[{bind}]" if ":" in bind else bind
     return f"http://{literal}:{DEFAULT_PORT}"
 
@@ -2201,7 +2284,18 @@ def serve(args) -> int:
         password = Path(args.password_file).read_text(encoding="utf-8").strip()
         if not password:
             raise ValueError(f"{args.password_file} is empty")
-    bind = args.bind or default_bind(sources[0])
+    allow_unauthenticated_lan = bool(getattr(args, "allow_unauthenticated_lan", False))
+    requested_bind = getattr(args, "bind", None) or getattr(args, "host", None)
+    if requested_bind:
+        if not is_loopback_bind(requested_bind) and password is None and not allow_unauthenticated_lan:
+            raise ValueError(
+                f"Refusing to bind unauthenticated dashboard to non-loopback address {requested_bind!r}; "
+                "configure --password-file PATH or opt in explicitly with --allow-unauthenticated-lan"
+            )
+        bind = requested_bind
+    else:
+        bind = default_bind(sources[0], authenticated=password is not None,
+                            allow_unauthenticated_lan=allow_unauthenticated_lan)
     page, csp = page_bytes()
     names = frozenset(name.lower() for name in args.name or ())
     servers = open_servers(listen_addresses(bind), args.port, make_handler(collector, page, csp, names, password, manager))
@@ -2318,13 +2412,16 @@ def main(argv=None) -> int:
         "no SSH."))
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("serve", help="collect and serve the page")
-    run.add_argument("--bind", help="listen address (default: Node A's LAN address, else 127.0.0.1); 127.0.0.1 "
-                                    "is added unless the address is loopback or a wildcard")
+    run.add_argument("--bind", "--host", dest="bind",
+                     help="listen address (default: 127.0.0.1; with --password-file or --allow-unauthenticated-lan, "
+                          "Node A's LAN address); 127.0.0.1 is added unless the address is loopback or a wildcard")
     run.add_argument("--port", type=int, default=DEFAULT_PORT)
     run.add_argument("--fabric", action="append", type=Path, help="fabric document (repeat with --site per fabric)")
     run.add_argument("--site", action="append", type=Path, help="site file written by export")
     run.add_argument("--name", action="append", help="a host name browsers may use for this page")
     run.add_argument("--password-file", help="require HTTP Basic authentication (user sparkring) with this password")
+    run.add_argument("--allow-unauthenticated-lan", action="store_true",
+                     help="opt in to binding the dashboard on a non-loopback address without --password-file")
     run.add_argument("--manage", action="store_true", help="opt in to authenticated actions through the privileged helper")
     run.add_argument("--manage-token-file", help="file containing the management bearer token (at least 32 characters)")
     run.add_argument("--cpus", help="CPU list to run on, such as 0-4,10-14 (default: the efficiency cores)")

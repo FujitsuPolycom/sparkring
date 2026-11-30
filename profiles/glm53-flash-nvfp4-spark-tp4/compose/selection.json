@@ -3,5 +3,5 @@
   "profile": "glm53-flash-nvfp4-spark-tp4",
   "checkpoint": "csf",
   "image_lock": "runtime/releases/dev-20261016-sparkcache-4a17f1f5198e-status038/installer-image.json",
-  "deployment": "a222706213b62424526ffca519867ee2d1ee5274d749e3b1fc6fc11bcb6590e9"
+  "deployment": "91edf1eaf01b9b0d4babd2e93ee107c907480d58a3e0510f90533d046462d7cd"
 }

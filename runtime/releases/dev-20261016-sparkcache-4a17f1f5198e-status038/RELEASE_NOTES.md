@@ -100,4 +100,4 @@ sudo sparkring install --profile PROFILE --image 2026.10.4
 ```
 
 That is the parent image on the same transports
-([another image](https://github.com/FujitsuPolycom/sparkring/blob/2026.10.5/docs/operations/install-reference.md#another-image)).
+([another image](https://github.com/FujitsuPolycom/sparkring/blob/2026.10.5/docs/operations/install-models.md#another-image)).

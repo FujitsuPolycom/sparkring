@@ -34,7 +34,7 @@ measured through its API with GPU clocks not locked; not serving-qualified.**
   `VLLM_GLM53_MHC_PREFILL_SHARD=0`, `VLLM_B12X_KDA_PREFILL_COALESCING=0`,
   served name `GLM-5.3-Flash-CSF-DCP2-TP2` and compile caches under the
   namespace `glm53-flash-csf-dcp2`, which were empty. The program that
-  re-created them is [`dcp2_argv.py`](dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036-glm53-flash-nvfp4-spark-tp2-dcp2-pair-20261013/dcp2_argv.py).
+  re-created them is ``dcp2_argv.py`` (archived in `sparkring-pre-diet-20261129.bundle`).
   The installed package does not contain the profile, and SIRCL's serve
   launcher runs a profile's release image, not this one.
 - **Order.** DCP1 installed, measured and stopped with `sparkring down`; then
@@ -64,7 +64,7 @@ measured through its API with GPU clocks not locked; not serving-qualified.**
   repeat of the 256K and 512K cells only, for DCP2 over the whole run.
 - **Transport:** DCP2's SIRCL receipts of every rank and both containers'
   logs; DCP1's from the installer's transport check.
-- **Raw files:** [summary.json, startup lines and the refused start](dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036-glm53-flash-nvfp4-spark-tp2-dcp2-pair-20261013/).
+- **Raw files:** `summary.json, startup lines and the refused start` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Result
 
@@ -95,7 +95,7 @@ shows an NCCL communicator.
 A first DCP2 start with KDA prefill coalescing on stopped at model
 construction: the image's vLLM admits `VLLM_B12X_KDA_PREFILL_COALESCING=1`
 only at TP2 with decode-context parallelism 1 or TP4 with 1, 2 or 4
-([refusal](dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036-glm53-flash-nvfp4-spark-tp2-dcp2-pair-20261013/kda-coalescing-refusal.txt)).
+(`refusal` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
 ## Conclusion
 

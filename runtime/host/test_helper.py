@@ -188,3 +188,40 @@ def test_commands_outside_helper_allowlist_use_the_normal_cli(argv, monkeypatch)
     monkeypatch.setattr(sparkring, "_main", lambda args: calls.append(args) or 7)
     assert sparkring.main(argv) == 7
     assert calls == [argv]
+
+
+def test_helper_socket_limits_connections():
+    from pathlib import Path
+    unit = (Path(__file__).resolve().parents[2] / "packaging/debian/sparkring-helper.socket").read_text(encoding="utf-8")
+    assert "MaxConnections=16" in unit
+
+
+def test_run_bounded_caps_runaway_child_output_with_truncation_marker():
+    import sys
+    result = helper._run_bounded(
+        ["-c", "import sys; sys.stdout.write('A' * 50000); sys.stderr.write('B' * 50000)"],
+        argv0=sys.executable,
+        timeout=30,
+        max_bytes=1024,
+    )
+    assert result.returncode == 0
+    assert result.stdout.startswith("A" * 1024)
+    assert helper.TRUNCATION_MARKER in result.stdout
+    assert len(result.stdout) < 2048
+    assert result.stderr.startswith("B" * 1024)
+    assert helper.TRUNCATION_MARKER in result.stderr
+    assert len(result.stderr) < 2048
+
+
+def test_serve_bounds_oversized_output_and_preserves_truncation_marker():
+    connection_a, connection_b = socket.socketpair()
+    child = Child(code=0, out="X" * 4096, err="Y" * 4096)
+    connection_b.sendall(b'{"argv": ["up", "glm53-flash", "--execute"]}\n')
+    audit = io.StringIO()
+    helper.serve(connection_a, spawn=child, out=audit, max_bytes=256)
+    lines = [json.loads(line) for line in connection_b.recv(65536).decode().splitlines()]
+    out_text = "".join(line["text"] for line in lines if line.get("type") == "output" and line.get("stream") == "out")
+    err_text = "".join(line["text"] for line in lines if line.get("type") == "output" and line.get("stream") == "err")
+    assert out_text == ("X" * 256) + helper.TRUNCATION_MARKER
+    assert err_text == ("Y" * 256) + helper.TRUNCATION_MARKER
+    assert lines[-1] == {"type": "exit", "code": 0}

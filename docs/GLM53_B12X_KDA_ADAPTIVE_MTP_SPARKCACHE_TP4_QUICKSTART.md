@@ -144,7 +144,7 @@ geometry, or stored object schemas. Its embedded-MTP digest is SHA-256 over
 maximum depth five, and `adaptive:3:32`, separated by zero bytes.
 
 The digest domain and inclusion of the vLLM revision distinguish this cache
-identity from the [adaptive embedded-MTP composition at vLLM revision `e10536a`](GLM53_E10536A_SPARKCACHE_TP4_QUICKSTART.md#resolve-a-serving-profile),
+identity from the adaptive embedded-MTP composition at vLLM revision `e10536a` (archived in `sparkring-pre-diet-20261129.bundle`),
 which uses the domain `glm53-embedded-mtp-v1` without a runtime revision.
 Stored entries therefore
 recompute instead of crossing the KDA source boundary without byte-equivalence

@@ -7,7 +7,7 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 ## Conditions
 
 - **Profile and image:** `mimo-v26-flash-mopd-tp4` on installer image `dev-20261004-kraken-cuda1342-nccl2323-status034`, selected by an explicit development image lock (`--image-lock`) with the image ID and receipts that the [installer image lock](../../../runtime/releases/dev-20261004-kraken-cuda1342-nccl2323-status034/installer-image.json) records; the image was loaded on every Spark before the installation; API port 8020.
-- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 336.5 s ([installer phases](dev-20261004-kraken-mimo-v26-flash-mopd-tp4-20261004/install-phases.txt)).
+- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 336.5 s (`installer phases` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Cluster:** one four-Spark ring (`direct-cycle-4`).
 - **Client:** a separate machine on Node A's network sent every request.
 - **Harness:** [`accept_profile.py`](../../../performance/harnesses/acceptance/accept_profile.py) at commit `9bcc9ca18b19`.
@@ -20,9 +20,9 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 
 ## Result
 
-**Correctness.** 7 of 7 functional checks passed ([output](dev-20261004-kraken-mimo-v26-flash-mopd-tp4-20261004/functional.txt)). The screen returned 256 responses in 73.6 s: 0 degenerate, 0 failed and 8 wrong, to questions `a4` ([summary](dev-20261004-kraken-mimo-v26-flash-mopd-tp4-20261004/stress.json)).
+**Correctness.** 7 of 7 functional checks passed (`output` (archived in `sparkring-pre-diet-20261129.bundle`)). The screen returned 256 responses in 73.6 s: 0 degenerate, 0 failed and 8 wrong, to questions `a4` (`summary` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
-**Throughput** (matrices: [run 1](dev-20261004-kraken-mimo-v26-flash-mopd-tp4-20261004/tp4-matrix-run1.json), [run 2](dev-20261004-kraken-mimo-v26-flash-mopd-tp4-20261004/tp4-matrix-run2.json)):
+**Throughput** (matrices: `run 1` (archived in `sparkring-pre-diet-20261129.bundle`), `run 2` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Decode 1 / 8 / 16 streams (tok/s) | Steps/s | Tokens/step | Prefill 8K / 64K / 128K (tok/s) |
 |---|---|---|---|
@@ -30,7 +30,7 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 
 Benchmark request errors: 0.
 
-**Benchmark version.** One run of `llm_decode_bench.py` 0.6.2, the version of the acceptance records of images up to `dev-20261001-kraken-cuda1342-nccl2323-status034`, with the same settings ([matrix](dev-20261004-kraken-mimo-v26-flash-mopd-tp4-20261004/tp4-matrix-bench062.json)) decoded 56.4 / 199.7 / 330.5 tok/s at 1 / 8 / 16 streams (+6.0% / +6.4% / -5.5% from the medians above) and prefilled 4,992 / 4,072 / 3,354 tok/s at 8K / 64K / 128K (-0.5% / -0.2% / +0.0%). The two 0.7.6 runs differed from each other by up to 22.6% in decode and 0.9% in prefill.
+**Benchmark version.** One run of `llm_decode_bench.py` 0.6.2, the version of the acceptance records of images up to `dev-20261001-kraken-cuda1342-nccl2323-status034`, with the same settings (`matrix` (archived in `sparkring-pre-diet-20261129.bundle`)) decoded 56.4 / 199.7 / 330.5 tok/s at 1 / 8 / 16 streams (+6.0% / +6.4% / -5.5% from the medians above) and prefilled 4,992 / 4,072 / 3,354 tok/s at 8K / 64K / 128K (-0.5% / -0.2% / +0.0%). The two 0.7.6 runs differed from each other by up to 22.6% in decode and 0.9% in prefill.
 
 **Wrong answers.** All 8 wrong responses are question `a4` ("If x + 2x + 3x = 48, what is x?"), answered `16` every time, as on image `dev-20261001-kraken-cuda1342-nccl2323-status034` ([record](dev-20261001-kraken-mimo-v26-flash-mopd-tp4-20261001.md)).
 

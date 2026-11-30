@@ -226,7 +226,13 @@ say "Source revision: $revision"
 say "Building the SparkRing package"
 python3 "$WORK/source/scripts/build_deb.py" --output "$WORK/dist" "${BUILD_ARGS[@]}" >/dev/null \
   || stop failed build "Could not build the SparkRing package from $revision."
-package=$(echo "$WORK"/dist/sparkring_*_arm64.deb)
+shopt -s nullglob
+packages=("$WORK"/dist/sparkring_*_arm64.deb)
+shopt -u nullglob
+if ((${#packages[@]} != 1)); then
+  stop failed build "Expected one SparkRing Debian package in $WORK/dist, found ${#packages[@]}."
+fi
+package=${packages[0]}
 chmod 0644 "$package"
 version=$(dpkg-deb --field "$package" Version)
 
@@ -280,6 +286,8 @@ else
     fi
   fi
   say "Installing $(basename "$package")"
+  "${SUDO[@]}" apt-get update >&2 \
+    || stop failed package "apt-get update failed before installing $(basename "$package")."
   "${SUDO[@]}" apt-get install --yes --allow-downgrades "$package" >&2 \
     || stop failed package "apt could not install $(basename "$package")."
 fi

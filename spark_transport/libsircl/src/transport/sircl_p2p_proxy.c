@@ -50,7 +50,9 @@
  * test-only verbs stand-in in sparkring_sircl/testing/fake_verbs.
  */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <arpa/inet.h>
 #include <errno.h>
 #include <infiniband/verbs.h>
@@ -89,9 +91,13 @@
 #define P2P_CQ_DEPTH (P2P_SEND_DEPTH * P2P_MAX_PEERS)
 #define P2P_MIN_PIECE 4096u
 #ifndef P2P_IDLE_SPINS
-#define P2P_IDLE_SPINS 20000000ull
+#define P2P_IDLE_SPINS 4096ull
 #endif
+#define P2P_WARM_SPINS (P2P_IDLE_SPINS * 4ull)
+#define P2P_NAP_SHORT_NS 5000L
 #define P2P_NAP_NS 20000L
+#define P2P_NAP_LONG_NS 50000L
+#define P2P_POOL_MAX 64
 #define P2P_NO_DEVICE 0xFFu
 #define P2P_LAYOUT_WORDS 11
 #define P2P_LAST (1u << 31)
@@ -160,8 +166,8 @@ typedef struct {
     uint32_t lane_bytes[P2P_MAX_LANES];    /* bytes of that item's stripe the lane posted */
     int lane_header[P2P_MAX_LANES];        /* lane 0: the item's header is posted */
     uint32_t lane_done[P2P_MAX_LANES];     /* items whose flag write completed, per lane */
-    uint32_t done;                         /* items complete on every lane (the sent word) */
-    uint32_t credit_seen;                  /* the newest credit read from the peer */
+    _Atomic uint32_t done;                 /* items complete on every lane (the sent word) */
+    _Atomic uint32_t credit_seen;          /* the newest credit read from the peer */
     /* inbound */
     uint32_t released;                     /* items the kernel consumed, contiguous */
     uint32_t credited;                     /* credit last written to the peer */
@@ -192,6 +198,8 @@ typedef struct p2p_ctx {
     int started;
     int aborted;               /* the abort notices were posted */
     pthread_t thread;
+    int pooled;                /* 1 when serviced by the shared progress worker */
+    atomic_int pool_done;      /* 1 once this context terminated inside the shared worker */
     atomic_int running;
     atomic_int failed;
     atomic_int last_cpu;
@@ -838,9 +846,9 @@ static int service_out(p2p_ctx_t *c, int p) {
     uint32_t slots = (uint32_t)c->slots;
     uint32_t credit = __atomic_load_n(block_word(c, p, L_CREDIT, 0), __ATOMIC_ACQUIRE);
     int work = 0;
-    if (credit != ch->credit_seen) {
+    if (credit != atomic_load_explicit(&ch->credit_seen, memory_order_relaxed)) {
         prove(c, p, credit);
-        ch->credit_seen = credit;
+        atomic_store_explicit(&ch->credit_seen, credit, memory_order_release);
         work = 1;
     }
     uint64_t mine = block_off(c, c->rank);     /* this rank's block in the peer's arena */
@@ -916,8 +924,8 @@ static int service_out(p2p_ctx_t *c, int p) {
     for (int lane = 1; lane < c->lane_count; lane++) {
         if ((int32_t)(ch->lane_done[lane] - done) < 0) done = ch->lane_done[lane];
     }
-    if (done != ch->done) {
-        ch->done = done;
+    if (done != atomic_load_explicit(&ch->done, memory_order_relaxed)) {
+        atomic_store_explicit(&ch->done, done, memory_order_release);
         __atomic_store_n(block_word(c, p, L_SENT, 0), done, __ATOMIC_RELEASE);
         work = 1;
     }
@@ -998,58 +1006,163 @@ static void note_cpu(p2p_ctx_t *c) {
     }
 }
 
-static void *progress_main(void *arg) {
-    p2p_ctx_t *c = (p2p_ctx_t *)arg;
-    uint64_t idle = 0;
-    const struct timespec nap = {0, P2P_NAP_NS};
-    while (atomic_load_explicit(&c->running, memory_order_relaxed)) {
-        /* Every stop records the error text, then the failed flag, then the poison word: a host that sees
-         * the poison (`poisoned`) and asks for the error finds the text. */
-        uint32_t abort_word = __atomic_load_n(control(c, C_ABORT), __ATOMIC_ACQUIRE);
-        if (abort_word != 0) {
-            atomic_store(&c->abort_from, abort_word);
-            FAIL(c, "the point-to-point channels of this group stopped after a failure on rank %u (that rank's "
-                    "error names it)", abort_word - 1u);
-            atomic_store(&c->failed, 1);
-            __atomic_store_n(control(c, C_POISON), 1u, __ATOMIC_RELEASE);
-            post_aborts(c, (int)abort_word - 1);
-            return NULL;
-        }
-        if (__atomic_load_n(control(c, C_ERROR_TAG), __ATOMIC_ACQUIRE) != 0 ||
-            __atomic_load_n(control(c, C_POISON), __ATOMIC_ACQUIRE) != 0) {
-            FAIL(c, "a point-to-point kernel of rank %d recorded a failure (control line: kind %u, peer %u, lane %u, "
-                    "item tag %u)", c->rank, *control(c, C_ERROR_KIND), *control(c, C_ERROR_PEER),
-                 *control(c, C_ERROR_LANE), *control(c, C_ERROR_TAG));
-            atomic_store(&c->failed, 1);
-            __atomic_store_n(control(c, C_POISON), 1u, __ATOMIC_RELEASE);
-            post_aborts(c, c->rank);
-            return NULL;
-        }
-        int work = 0;
-        for (int p = 0; p < c->world; p++) {
-            if (!c->ch[p].enabled) continue;
-            int moved = service_out(c, p);
-            if (moved < 0) goto native_failed;
-            work |= moved;
-            moved = service_in(c, p);
-            if (moved < 0) goto native_failed;
-            work |= moved;
-        }
-        if (outstanding(c) && drain_all(c) != 0) goto native_failed;
-        if (work) {
-            idle = 0;
-            note_cpu(c);
-            continue;
-        }
-        idle++;
-        if (idle >= P2P_IDLE_SPINS) nanosleep(&nap, NULL);
+static void idle_backoff(uint64_t idle) {
+    if (idle < P2P_IDLE_SPINS) return;
+    if (idle < P2P_WARM_SPINS) {
+        if ((idle & 63ull) == 0) sched_yield();
+        return;
     }
-    return NULL;
+    const struct timespec nap = {0, idle < P2P_WARM_SPINS * 2ull ? P2P_NAP_SHORT_NS
+                                     : idle < P2P_WARM_SPINS * 4ull ? P2P_NAP_NS
+                                                                    : P2P_NAP_LONG_NS};
+    nanosleep(&nap, NULL);
+}
+
+/* One non-blocking poll step for a single P2P context:
+ * returns >0 if work was performed, 0 if idle, <0 if the context failed or aborted. */
+static int progress_step(p2p_ctx_t *c) {
+    /* Every stop records the error text, then the failed flag, then the poison word: a host that sees
+     * the poison (`poisoned`) and asks for the error finds the text. */
+    uint32_t abort_word = __atomic_load_n(control(c, C_ABORT), __ATOMIC_ACQUIRE);
+    if (abort_word != 0) {
+        atomic_store(&c->abort_from, abort_word);
+        FAIL(c, "the point-to-point channels of this group stopped after a failure on rank %u (that rank's "
+                "error names it)", abort_word - 1u);
+        atomic_store(&c->failed, 1);
+        __atomic_store_n(control(c, C_POISON), 1u, __ATOMIC_RELEASE);
+        post_aborts(c, (int)abort_word - 1);
+        return -1;
+    }
+    if (__atomic_load_n(control(c, C_ERROR_TAG), __ATOMIC_ACQUIRE) != 0 ||
+        __atomic_load_n(control(c, C_POISON), __ATOMIC_ACQUIRE) != 0) {
+        FAIL(c, "a point-to-point kernel of rank %d recorded a failure (control line: kind %u, peer %u, lane %u, "
+                "item tag %u)", c->rank, *control(c, C_ERROR_KIND), *control(c, C_ERROR_PEER),
+             *control(c, C_ERROR_LANE), *control(c, C_ERROR_TAG));
+        atomic_store(&c->failed, 1);
+        __atomic_store_n(control(c, C_POISON), 1u, __ATOMIC_RELEASE);
+        post_aborts(c, c->rank);
+        return -1;
+    }
+    int work = 0;
+    for (int p = 0; p < c->world; p++) {
+        if (!c->ch[p].enabled) continue;
+        int moved = service_out(c, p);
+        if (moved < 0) goto native_failed;
+        work |= moved;
+        moved = service_in(c, p);
+        if (moved < 0) goto native_failed;
+        work |= moved;
+    }
+    if (outstanding(c) && drain_all(c) != 0) goto native_failed;
+    if (work) note_cpu(c);
+    return work;
 native_failed:
     atomic_store(&c->failed, 1);
     __atomic_store_n(control(c, C_POISON), 1u, __ATOMIC_RELEASE);
     post_aborts(c, c->rank);
+    return -1;
+}
+
+static void *progress_main(void *arg) {
+    p2p_ctx_t *c = (p2p_ctx_t *)arg;
+    uint64_t idle = 0;
+    while (atomic_load_explicit(&c->running, memory_order_relaxed)) {
+        int step = progress_step(c);
+        if (step < 0) return NULL;
+        if (step > 0) {
+            idle = 0;
+            continue;
+        }
+        idle++;
+        idle_backoff(idle);
+    }
     return NULL;
+}
+
+/* Shared multiplexed P2P progress pool: multiple communicators in one process share a single
+ * P2P progress thread instead of pinning N spinning threads onto one CPU core. */
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    p2p_ctx_t *slots[P2P_POOL_MAX];
+    int count;
+    int thread_alive;
+    int stopping;
+    pthread_t thread;
+    _Atomic uint64_t version;
+    uint64_t req_epoch;
+    uint64_t ack_epoch;
+    atomic_int stop_worker;
+} p2p_pool_t;
+
+static p2p_pool_t p2p_pool = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .cv = PTHREAD_COND_INITIALIZER,
+};
+static _Atomic uint32_t p2p_dedicated_rr;
+
+static void *pool_progress_main(void *arg) {
+    (void)arg;
+    p2p_ctx_t *local[P2P_POOL_MAX];
+    int n_local = 0;
+    uint64_t seen_ver = 0;
+    uint64_t idle = 0;
+    for (;;) {
+        if (atomic_load_explicit(&p2p_pool.stop_worker, memory_order_acquire)) break;
+        uint64_t ver = atomic_load_explicit(&p2p_pool.version, memory_order_acquire);
+        if (ver != seen_ver) {
+            pthread_mutex_lock(&p2p_pool.mu);
+            n_local = 0;
+            for (int i = 0; i < P2P_POOL_MAX; i++) {
+                if (p2p_pool.slots[i] != NULL) local[n_local++] = p2p_pool.slots[i];
+            }
+            seen_ver = atomic_load_explicit(&p2p_pool.version, memory_order_relaxed);
+            p2p_pool.ack_epoch = p2p_pool.req_epoch;
+            pthread_cond_broadcast(&p2p_pool.cv);
+            pthread_mutex_unlock(&p2p_pool.mu);
+            idle = 0;
+        }
+        int work = 0;
+        for (int i = 0; i < n_local; i++) {
+            p2p_ctx_t *c = local[i];
+            if (!atomic_load_explicit(&c->running, memory_order_relaxed) ||
+                atomic_load_explicit(&c->pool_done, memory_order_relaxed))
+                continue;
+            int step = progress_step(c);
+            if (step < 0) {
+                atomic_store_explicit(&c->pool_done, 1, memory_order_release);
+            } else if (step > 0) {
+                work = 1;
+            }
+        }
+        if (work) {
+            idle = 0;
+            continue;
+        }
+        idle++;
+        idle_backoff(idle);
+    }
+    return NULL;
+}
+
+static void pick_spread_cpu(const cpu_set_t *in, cpu_set_t *out, uint32_t ticket) {
+    int n = CPU_COUNT(in);
+    if (n <= 1) {
+        *out = *in;
+        return;
+    }
+    int target = (int)(ticket % (uint32_t)n);
+    int seen = 0;
+    CPU_ZERO(out);
+    for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+        if (!CPU_ISSET(cpu, in)) continue;
+        if (seen == target) {
+            CPU_SET(cpu, out);
+            return;
+        }
+        seen++;
+    }
+    *out = *in;
 }
 
 /* -- lane check, windows and lifecycle ----------------------------------------------------- */
@@ -1179,17 +1292,96 @@ int p2p_start(p2p_ctx_t *c) {
         FAIL(c, "a failed point-to-point context does not restart");
         return -1;
     }
-    pthread_attr_t attr;
-    pthread_attr_t *use = NULL;
+#ifdef SCCL_ENV_LOOKUP
+    const char *cpus = sccl_env(SCCL_ENV_P2P_PROGRESS_CPU);
+    const char *mode = sccl_env(SCCL_ENV_P2P_PROGRESS_MODE);
+#else
     const char *cpus = getenv("SIRCL_P2P_PROGRESS_CPU");
+    const char *mode = getenv("SIRCL_P2P_PROGRESS_MODE");
+#endif
+    int dedicated = 0;
+    if (mode != NULL && *mode != '\0') {
+        if (strcmp(mode, "dedicated") == 0) {
+            dedicated = 1;
+        } else if (strcmp(mode, "shared") != 0) {
+            FAIL(c, "SIRCL_P2P_PROGRESS_MODE=%s must be shared or dedicated", mode);
+            return -1;
+        }
+    }
+    cpu_set_t set;
+    int has_cpus = 0;
     if (cpus != NULL && *cpus != '\0') {
-        cpu_set_t set;
         if (parse_cpu_list(cpus, &set) != 0) {
             FAIL(c, "SIRCL_P2P_PROGRESS_CPU=%s is not a CPU list such as 9 or 5-9,15-19", cpus);
             return -1;
         }
+        has_cpus = 1;
+    }
+    c->started = 1;
+    atomic_store(&c->pool_done, 0);
+    c->pooled = 0;
+
+    if (!dedicated) {
+        pthread_mutex_lock(&p2p_pool.mu);
+        while (p2p_pool.stopping) pthread_cond_wait(&p2p_pool.cv, &p2p_pool.mu);
+        int slot = -1;
+        for (int i = 0; i < P2P_POOL_MAX; i++) {
+            if (p2p_pool.slots[i] == NULL) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot >= 0) {
+            atomic_store(&c->running, 1);
+            c->pooled = 1;
+            p2p_pool.slots[slot] = c;
+            p2p_pool.count++;
+            atomic_fetch_add_explicit(&p2p_pool.version, 1, memory_order_release);
+            if (!p2p_pool.thread_alive) {
+                pthread_attr_t attr;
+                pthread_attr_t *use = NULL;
+                if (has_cpus) {
+                    pthread_attr_init(&attr);
+                    int arc = pthread_attr_setaffinity_np(&attr, sizeof(set), &set);
+                    if (arc != 0) {
+                        pthread_attr_destroy(&attr);
+                        p2p_pool.slots[slot] = NULL;
+                        p2p_pool.count--;
+                        c->pooled = 0;
+                        atomic_store(&c->running, 0);
+                        pthread_mutex_unlock(&p2p_pool.mu);
+                        FAIL(c, "pinning the progress thread to SIRCL_P2P_PROGRESS_CPU=%s: %s", cpus, strerror(arc));
+                        return -1;
+                    }
+                    use = &attr;
+                }
+                atomic_store_explicit(&p2p_pool.stop_worker, 0, memory_order_release);
+                int crc = pthread_create(&p2p_pool.thread, use, pool_progress_main, NULL);
+                if (use != NULL) pthread_attr_destroy(&attr);
+                if (crc != 0) {
+                    p2p_pool.slots[slot] = NULL;
+                    p2p_pool.count--;
+                    c->pooled = 0;
+                    atomic_store(&c->running, 0);
+                    pthread_mutex_unlock(&p2p_pool.mu);
+                    FAIL(c, "pthread_create(shared P2P progress thread): %s", strerror(crc));
+                    return -1;
+                }
+                p2p_pool.thread_alive = 1;
+            }
+            pthread_mutex_unlock(&p2p_pool.mu);
+            return 0;
+        }
+        pthread_mutex_unlock(&p2p_pool.mu);
+    }
+
+    pthread_attr_t attr;
+    pthread_attr_t *use = NULL;
+    if (has_cpus) {
+        cpu_set_t chosen;
+        pick_spread_cpu(&set, &chosen, atomic_fetch_add_explicit(&p2p_dedicated_rr, 1, memory_order_relaxed));
         pthread_attr_init(&attr);
-        int rc = pthread_attr_setaffinity_np(&attr, sizeof(set), &set);
+        int rc = pthread_attr_setaffinity_np(&attr, sizeof(chosen), &chosen);
         if (rc != 0) {
             pthread_attr_destroy(&attr);
             FAIL(c, "pinning the progress thread to SIRCL_P2P_PROGRESS_CPU=%s: %s", cpus, strerror(rc));
@@ -1197,7 +1389,6 @@ int p2p_start(p2p_ctx_t *c) {
         }
         use = &attr;
     }
-    c->started = 1;
     atomic_store(&c->running, 1);
     int rc = pthread_create(&c->thread, use, progress_main, c);
     if (use != NULL) pthread_attr_destroy(&attr);
@@ -1210,7 +1401,41 @@ int p2p_start(p2p_ctx_t *c) {
 }
 
 void p2p_stop(p2p_ctx_t *c) {
-    if (c != NULL && atomic_exchange(&c->running, 0)) pthread_join(c->thread, NULL);
+    if (c == NULL || !atomic_exchange(&c->running, 0)) return;
+    if (!c->pooled) {
+        pthread_join(c->thread, NULL);
+        return;
+    }
+    pthread_mutex_lock(&p2p_pool.mu);
+    for (int i = 0; i < P2P_POOL_MAX; i++) {
+        if (p2p_pool.slots[i] == c) {
+            p2p_pool.slots[i] = NULL;
+            p2p_pool.count--;
+            break;
+        }
+    }
+    atomic_fetch_add_explicit(&p2p_pool.version, 1, memory_order_release);
+    if (p2p_pool.count == 0 && p2p_pool.thread_alive && !p2p_pool.stopping) {
+        p2p_pool.stopping = 1;
+        atomic_store_explicit(&p2p_pool.stop_worker, 1, memory_order_release);
+        pthread_t th = p2p_pool.thread;
+        pthread_mutex_unlock(&p2p_pool.mu);
+        pthread_join(th, NULL);
+        pthread_mutex_lock(&p2p_pool.mu);
+        p2p_pool.thread_alive = 0;
+        p2p_pool.stopping = 0;
+        p2p_pool.ack_epoch = p2p_pool.req_epoch;
+        atomic_store_explicit(&p2p_pool.stop_worker, 0, memory_order_release);
+        pthread_cond_broadcast(&p2p_pool.cv);
+        pthread_mutex_unlock(&p2p_pool.mu);
+    } else {
+        uint64_t target = ++p2p_pool.req_epoch;
+        while (p2p_pool.ack_epoch < target && p2p_pool.thread_alive) {
+            pthread_cond_wait(&p2p_pool.cv, &p2p_pool.mu);
+        }
+        pthread_mutex_unlock(&p2p_pool.mu);
+    }
+    c->pooled = 0;
 }
 
 int p2p_failed(p2p_ctx_t *c) { return atomic_load(&c->failed); }
@@ -1258,8 +1483,8 @@ uint64_t p2p_peer_stat(p2p_ctx_t *c, int peer, int which) {
     case 1: return atomic_load_explicit(&ch->bytes_posted, memory_order_relaxed);
     case 2: return atomic_load_explicit(&ch->items_released, memory_order_relaxed);
     case 3: return atomic_load_explicit(&ch->credits_sent, memory_order_relaxed);
-    case 4: return ch->credit_seen;
-    case 5: return ch->done;
+    case 4: return atomic_load_explicit(&ch->credit_seen, memory_order_acquire);
+    case 5: return atomic_load_explicit(&ch->done, memory_order_acquire);
     default: return 0;
     }
 }
@@ -1280,7 +1505,9 @@ int p2p_test_set_base(p2p_ctx_t *c, uint32_t base) {
     if (atomic_load(&c->running)) return -1;
     for (int p = 0; p < c->world; p++) {
         p2p_channel_t *ch = &c->ch[p];
-        ch->next_post = ch->done = ch->released = ch->credited = ch->credit_seen = base;
+        ch->next_post = ch->released = ch->credited = base;
+        atomic_store_explicit(&ch->done, base, memory_order_relaxed);
+        atomic_store_explicit(&ch->credit_seen, base, memory_order_relaxed);
         for (int l = 0; l < P2P_MAX_LANES; l++) {
             ch->lane_item[l] = base;
             ch->lane_done[l] = base;

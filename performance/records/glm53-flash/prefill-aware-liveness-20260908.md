@@ -39,12 +39,12 @@ the `glm53-thinking-low/v1` warmup transform. All four ranks verified the
 installed startup file hashes. The image digest identifies a local image;
 that image has not been released to a registry.
 
-The [machine-readable record](prefill-aware-liveness-20260908.json) contains
+The `machine-readable record` (archived in `sparkring-pre-diet-20261129.bundle`) contains
 an exact repeat recipe for the synthetic prompt, its UTF-8 hash, the request
 parameters, checkpoint identity, source hashes, and per-rank verification
 outcomes. The harness files are identified by SHA-256 because the measurement
 harness was run from local source.
-The [SHA-256 manifest](prefill-aware-liveness-20260908.sha256) covers this record,
+The `SHA-256 manifest` (archived in `sparkring-pre-diet-20261129.bundle`) covers this record,
 its JSON projection, and the complete trace.
 
 ## Measurement
@@ -59,7 +59,7 @@ The outer observation includes request-receipt handling and generation;
 it is not a separate prefill TTFT measurement. The inner request helper also
 records its elapsed time so the two timing scopes remain explicit.
 
-The [complete liveness trace](prefill-aware-liveness-20260908.liveness.jsonl)
+The `complete liveness trace` (archived in `sparkring-pre-diet-20261129.bundle`)
 preserves all 206 original JSONL rows with line endings normalized to LF.
 No rows or values are omitted. Each row contains the
 poll time, HTTP status, and liveness body. There were 198 active rows, defined

@@ -112,7 +112,9 @@
  * the test-only verbs stand-in in sparkring_sircl/testing/fake_verbs.
  */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <errno.h>
@@ -134,7 +136,8 @@
  * a library built from an earlier source of the same wire ABI is refused when it lacks them. */
 #define ROCE_FEATURE_DESTROY_COUNT 1u /* roce_destroy returns the number of verbs calls that failed */
 #define ROCE_FEATURE_OWN_FLAGS 2u     /* link op word bit 24: the op's own items go out as their flags only */
-#define ROCE_LOCAL_FEATURES (ROCE_FEATURE_DESTROY_COUNT | ROCE_FEATURE_OWN_FLAGS)
+#define ROCE_FEATURE_SPARSE_PEERS 4u  /* unconnected non-neighbor peers (-1 on every lane) are allowed */
+#define ROCE_LOCAL_FEATURES (ROCE_FEATURE_DESTROY_COUNT | ROCE_FEATURE_OWN_FLAGS | ROCE_FEATURE_SPARSE_PEERS)
 /* First word of every connection record ("SRCL" in byte order). */
 #define ROCE_RECORD_MAGIC 0x4c435253u
 #define ROCE_MAX_PEERS 16
@@ -160,9 +163,13 @@
 #define ROCE_MAX_STREAMS (ROCE_MAX_PEERS * ROCE_MAX_LANES)
 #define ROCE_CQ_DEPTH (ROCE_SEND_DEPTH * ROCE_MAX_PEERS)
 #ifndef ROCE_IDLE_SPINS
-#define ROCE_IDLE_SPINS 20000000ull
+#define ROCE_IDLE_SPINS 4096ull
 #endif
+#define ROCE_WARM_SPINS (ROCE_IDLE_SPINS * 4ull)
+#define ROCE_NAP_SHORT_NS 5000L
 #define ROCE_NAP_NS 20000L
+#define ROCE_NAP_LONG_NS 50000L
+#define ROCE_POOL_MAX 64
 #define ROCE_NO_DEVICE 0xFFu
 #define ROCE_MAX_PHASES 8
 #define ROCE_OP_SHIFT 30
@@ -178,6 +185,7 @@ enum {
     ROCE_CTRL_PHASE = 9,
     ROCE_CTRL_WAIT_LIMIT_US = 7,
     ROCE_CTRL_DESC = 17,
+    ROCE_CTRL_ABORT = 30,
     ROCE_CTRL_LANE_CHECK = 31,
 };
 
@@ -186,7 +194,7 @@ enum { ROCE_OP_ONESHOT = 0, ROCE_OP_TWOSHOT = 1, ROCE_OP_DESCRIBED = 2, ROCE_OP_
 /* Work-request ids: peer in bits 0-7, lane in 8-15, kind in 16-23, chain stream in
  * 24-31, sequence (or global chain chunk) in 32-63. */
 enum { ROCE_WR_OP = 0, ROCE_WR_CHECK = 1, ROCE_WR_CHAIN = 2, ROCE_WR_CREDIT = 3, ROCE_WR_LINK = 4,
-       ROCE_WR_LINK_CREDIT = 5, ROCE_WR_LINK_DATA = 6 };
+       ROCE_WR_LINK_CREDIT = 5, ROCE_WR_LINK_DATA = 6, ROCE_WR_ABORT = 7 };
 
 #define ROCE_CHAIN_STREAMS 4
 #define ROCE_CHAIN_MAX_SLOTS 32
@@ -380,6 +388,8 @@ typedef struct roce_ctx {
     int connected;
     int started;
     pthread_t thread;
+    int pooled;                /* 1 when serviced by the shared progress worker */
+    atomic_int pool_done;      /* 1 once this context terminated inside the shared worker */
     atomic_int running;
     atomic_int failed;
     uint32_t last_seq;
@@ -449,6 +459,8 @@ typedef struct roce_ctx {
     uint64_t trace_taken;
     uint64_t test_link_delay_ns;  /* tests: a link op is taken this long after its doorbell is seen */
     uint64_t test_link_seen_ns;   /* tests: when the pending link doorbell was first seen */
+    int aborted;                  /* the peer abort notices were posted */
+    _Atomic uint64_t abort_from;  /* rank + 1 of a rank whose abort notice arrived (or local abort) */
     char err[512];
 } roce_ctx_t;
 
@@ -771,12 +783,15 @@ static int open_device(roce_ctx_t *c, int d, const char *name, int gid_index) {
     return 0;
 }
 
-/* Route table rules of one rank as far as the native layer sees them: every
- * other rank has lane_count lanes, the own rank none, and every lane names an
- * opened device. */
+/* Route table rules of one rank as far as the native layer sees them: the own
+ * rank has no lanes (-1), and every other rank either has lane_count distinct
+ * opened devices or no lanes at all (-1 on every lane, for neighbor-only ring
+ * sessions with no diagonal queue pairs). At least one peer must be connected. */
 static int check_route_table(int world, int rank, int n_dev, const int *lane_devices,
                              int lane_count, char *err, uint64_t err_len) {
+    int connected = 0;
     for (int p = 0; p < world; p++) {
+        int absent = 0;
         for (int l = 0; l < lane_count; l++) {
             int d = lane_devices[p * lane_count + l];
             if (p == rank) {
@@ -784,6 +799,10 @@ static int check_route_table(int world, int rank, int n_dev, const int *lane_dev
                     snprintf(err, (size_t)err_len, "rank %d names a device for its own lane %d", rank, l);
                     return -1;
                 }
+                continue;
+            }
+            if (d == -1) {
+                absent++;
                 continue;
             }
             if (d < 0 || d >= n_dev) {
@@ -800,6 +819,18 @@ static int check_route_table(int world, int rank, int n_dev, const int *lane_dev
                 }
             }
         }
+        if (p != rank) {
+            if (absent != 0 && absent != lane_count) {
+                snprintf(err, (size_t)err_len,
+                         "rank %d leaves some but not all lanes toward rank %d unconnected", rank, p);
+                return -1;
+            }
+            if (absent == 0) connected++;
+        }
+    }
+    if (connected == 0) {
+        snprintf(err, (size_t)err_len, "rank %d has no connected peer lanes", rank);
+        return -1;
     }
     return 0;
 }
@@ -937,6 +968,7 @@ static int validate_records(roce_ctx_t *c, const roce_record_t *all) {
             return -1;
         }
         for (int q = 0; q < c->world; q++) {
+            int absent = 0;
             for (int l = 0; l < c->lane_count; l++) {
                 uint8_t d = r->lane_device[q][l];
                 if (q == p) {
@@ -946,10 +978,29 @@ static int validate_records(roce_ctx_t *c, const roce_record_t *all) {
                     }
                     continue;
                 }
+                if (d == ROCE_NO_DEVICE) {
+                    absent++;
+                    continue;
+                }
                 if (d >= r->n_devices || r->qp_num[d][q] == 0) {
                     FAIL(c, "rank %d record has no queue pair for lane %d toward rank %d", p, l, q);
                     return -1;
                 }
+            }
+            if (q != p && absent != 0 && absent != c->lane_count) {
+                FAIL(c, "rank %d record leaves some but not all lanes toward rank %d unconnected", p, q);
+                return -1;
+            }
+        }
+    }
+    for (int p = 0; p < c->world; p++) {
+        for (int q = p + 1; q < c->world; q++) {
+            int p_has = all[p].lane_device[q][0] != ROCE_NO_DEVICE;
+            int q_has = all[q].lane_device[p][0] != ROCE_NO_DEVICE;
+            if (p_has != q_has) {
+                FAIL(c, "asymmetric peer routes: rank %d %s lanes toward rank %d, while rank %d %s",
+                     p, p_has ? "has" : "has no", q, q, q_has ? "has" : "has none");
+                return -1;
             }
         }
     }
@@ -1019,7 +1070,7 @@ int roce_connect(roce_ctx_t *c, const void *blobs, uint64_t blobs_len) {
     const roce_record_t *all = (const roce_record_t *)blobs;
     if (validate_records(c, all) != 0) return -1;
     for (int p = 0; p < c->world; p++) {
-        if (p == c->rank) continue;
+        if (p == c->rank || c->lane_device[p][0] < 0) continue;
         c->peer_addr[p] = all[p].region_addr;
         for (int l = 0; l < c->lane_count; l++) {
             if (connect_lane(c, p, l, &all[p]) != 0) return -1;
@@ -1096,6 +1147,7 @@ static int drain_device(roce_ctx_t *c, int d) {
         int kind = (int)((wc[i].wr_id >> 16) & 0xFFu);
         int stream = (int)((wc[i].wr_id >> 24) & 0xFFu);
         uint32_t seq = (uint32_t)(wc[i].wr_id >> 32);
+        if (kind == ROCE_WR_ABORT) continue;
         if (wc[i].status != IBV_WC_SUCCESS) {
             if (kind == ROCE_WR_CHAIN || kind == ROCE_WR_CREDIT) {
                 FAIL(c, "RDMA write of chain %s %u of stream %d to rank %d lane %d on %s failed: %s "
@@ -1177,6 +1229,11 @@ int roce_set_forward(roce_ctx_t *c, const uint32_t *lane_window_bytes, uint32_t 
             if (w == 0) continue;
             if (p == c->rank) {
                 FAIL(c, "rank %d sets a forward window on its own lane %d", c->rank, l);
+                memset(c->fwd_window, 0, sizeof(c->fwd_window));
+                return -1;
+            }
+            if (c->lane_device[p][l] < 0) {
+                FAIL(c, "rank %d sets a forward window on unconnected rank %d lane %d", c->rank, p, l);
                 memset(c->fwd_window, 0, sizeof(c->fwd_window));
                 return -1;
             }
@@ -1451,6 +1508,10 @@ int roce_set_chain(roce_ctx_t *c, int prev, int next, int slots, uint64_t slot_b
     if ((prev < -1 || prev >= c->world || prev == c->rank) || (next < -1 || next >= c->world || next == c->rank) ||
         (prev < 0 && next < 0) || (prev >= 0 && prev == next)) {
         FAIL(c, "chain neighbors %d and %d of rank %d in a session of %d", prev, next, c->rank, c->world);
+        return -1;
+    }
+    if ((prev >= 0 && c->lane_device[prev][0] < 0) || (next >= 0 && c->lane_device[next][0] < 0)) {
+        FAIL(c, "chain neighbors %d and %d of rank %d must have connected lanes", prev, next, c->rank);
         return -1;
     }
     if (roce_chain_layout(c->lane_count, slots, slot_bytes, c->chain_layout) != 0) {
@@ -1781,6 +1842,13 @@ int roce_set_links(roce_ctx_t *c, int prev, int next, int index, int ring_prev, 
         (ring_next >= 0 && ((next >= 0 && ring_next != next) || (prev >= 0 && ring_prev != prev)))) {
         FAIL(c, "ring neighbors %d and %d of rank %d (chain neighbors %d and %d)", ring_prev, ring_next, c->rank,
              prev, next);
+        return -1;
+    }
+    if ((prev >= 0 && c->lane_device[prev][0] < 0) || (next >= 0 && c->lane_device[next][0] < 0) ||
+        (ring_prev >= 0 && c->lane_device[ring_prev][0] < 0) ||
+        (ring_next >= 0 && c->lane_device[ring_next][0] < 0)) {
+        FAIL(c, "link neighbors %d/%d and ring neighbors %d/%d of rank %d must have connected lanes", prev, next,
+             ring_prev, ring_next, c->rank);
         return -1;
     }
     if (ring_window != 0 && (ring_next < 0 || ring_window < ROCE_LINK_WINDOW_CHUNK ||
@@ -2375,6 +2443,10 @@ static int link_service(roce_ctx_t *c) {
 static int post_lane_write(roce_ctx_t *c, uint32_t seq, int p, int lane, uint8_t *send,
                            uint64_t byte_offset, uint32_t bytes, int flag_line) {
     int d = c->lane_device[p][lane];
+    if (d < 0 || c->dev[d].qp[p] == NULL) {
+        FAIL(c, "cannot post arena write on lane %d to unconnected rank %d at sequence %u", lane, p, seq);
+        return -1;
+    }
     roce_dev_t *dev = &c->dev[d];
     uint32_t slot = seq & 1u;
     uint64_t remote = c->peer_addr[p];
@@ -2597,60 +2669,239 @@ static void note_cpu(roce_ctx_t *c) {
     }
 }
 
+/* Write an abort notice naming the rank where the failure happened (`origin`) into every connected
+ * peer's control abort word (best effort, once), so peers fail fast instead of waiting out their
+ * serving/startup timeout. Backwards-compatible: word ROCE_CTRL_ABORT (30) sits inside the
+ * zero-initialized 128-byte control line and is unused by earlier peers. */
+static void post_aborts(roce_ctx_t *c, int origin) {
+    if (c->aborted) return;
+    c->aborted = 1;
+    uint32_t value[ROCE_MAX_PEERS];
+    int posted = 0;
+    for (int p = 0; p < c->world; p++) {
+        if (p == c->rank || c->lane_device[p][0] < 0) continue;
+        int d = c->lane_device[p][0];
+        roce_dev_t *dev = &c->dev[d];
+        if (dev->qp[p] == NULL || dev->ack_count[p] >= ROCE_SEND_DEPTH - 1) continue;
+        value[p] = (uint32_t)origin + 1u;
+        struct ibv_sge sge = {.addr = (uint64_t)(uintptr_t)&value[p], .length = 4, .lkey = 0};
+        struct ibv_send_wr wr;
+        memset(&wr, 0, sizeof(wr));
+        wr.wr_id = make_wr_id(p, 0, ROCE_WR_ABORT, 0);
+        wr.sg_list = &sge;
+        wr.num_sge = 1;
+        wr.opcode = IBV_WR_RDMA_WRITE;
+        wr.send_flags = IBV_SEND_SIGNALED | IBV_SEND_INLINE;
+        wr.wr.rdma.remote_addr = c->peer_addr[p] + c->ctrl_off + 4u * (uint64_t)ROCE_CTRL_ABORT;
+        wr.wr.rdma.rkey = c->peer_rkey[0][p];
+        struct ibv_send_wr *bad = NULL;
+        if (ibv_post_send(dev->qp[p], &wr, &bad) == 0) posted = 1;
+    }
+    if (!posted) return;
+    /* Give the notices a moment to leave before the thread stops polling. */
+    uint64_t until = monotonic_ns() + 2000000ull;
+    while (monotonic_ns() < until) {
+        for (int d = 0; d < c->n_dev; d++) {
+            struct ibv_wc wc[32];
+            (void)ibv_poll_cq(c->dev[d].cq, 32, wc);
+        }
+    }
+}
+
+static void idle_backoff(uint64_t idle) {
+    if (idle < ROCE_IDLE_SPINS) return;
+    if (idle < ROCE_WARM_SPINS) {
+        if ((idle & 63ull) == 0) sched_yield();
+        return;
+    }
+    const struct timespec nap = {0, idle < ROCE_WARM_SPINS * 2ull ? ROCE_NAP_SHORT_NS
+                                     : idle < ROCE_WARM_SPINS * 4ull ? ROCE_NAP_NS
+                                                                     : ROCE_NAP_LONG_NS};
+    nanosleep(&nap, NULL);
+}
+
+/* One non-blocking poll step for a single RoCE context:
+ * returns >0 if work was performed, 0 if idle, <0 if the context failed or aborted. */
+static int progress_step(roce_ctx_t *c) {
+    volatile uint32_t *ctrl = ctrl_words(c);
+    uint32_t abort_word = __atomic_load_n(&ctrl[ROCE_CTRL_ABORT], __ATOMIC_ACQUIRE);
+    if (abort_word != 0) {
+        atomic_store(&c->abort_from, abort_word);
+        if (abort_word == (uint32_t)c->rank + 1u) {
+            FAIL(c, "session aborted on rank %d", c->rank);
+        } else {
+            FAIL(c, "session stopped after a failure on rank %u (that rank's error names it)",
+                 abort_word - 1u);
+        }
+        atomic_store(&c->failed, 1);
+        post_aborts(c, (int)(abort_word - 1u));
+        return -1;
+    }
+    if (__atomic_load_n(&ctrl[ROCE_CTRL_ERROR_SEQ], __ATOMIC_ACQUIRE) != 0) {
+        post_aborts(c, c->rank);
+        return -1;
+    }
+    int work = 0;
+    if (c->chain_slots) {
+        int moved = chain_service(c);
+        if (moved < 0) goto failed;
+        work |= moved;
+    }
+    if (c->link_slots) {
+        int moved = link_service(c);
+        if (moved < 0) goto failed;
+        work |= moved;
+    }
+    if (c->multi_phase) {
+        int later = service_phases(c);
+        if (later < 0) goto failed;
+        work |= later;
+    }
+    uint32_t seq = __atomic_load_n(&ctrl[ROCE_CTRL_DOORBELL], __ATOMIC_ACQUIRE);
+    if (seq != c->last_seq) {
+        uint32_t pending = seq - c->last_seq;
+        if (pending > ROCE_SLOTS) {
+            FAIL(c, "doorbell skipped %u ops (newest posted %u, doorbell %u)", pending,
+                 c->last_seq, seq);
+            goto failed;
+        }
+        for (uint32_t s = c->last_seq + 1; pending > 0; s++, pending--) {
+            uint32_t word = __atomic_load_n(&ctrl[ROCE_CTRL_OP_WORD + (s & 1u)], __ATOMIC_ACQUIRE);
+            HOOK(ROCE_HOOK_DOORBELL, s, -1);
+            c->posting_seq = s;
+            if (post_first_phase(c, s, word) != 0) goto failed;
+            c->last_seq = s;
+            atomic_store_explicit(&c->posted_seq, s, memory_order_release);
+            note_cpu(c);
+            if (c->multi_phase && service_phases(c) < 0) goto failed;
+        }
+        work = 1;
+    }
+    return work;
+failed:
+    atomic_store(&c->failed, 1);
+    post_aborts(c, c->rank);
+    return -1;
+}
+
 static void *progress_main(void *arg) {
     roce_ctx_t *c = (roce_ctx_t *)arg;
-    volatile uint32_t *ctrl = ctrl_words(c);
     uint64_t idle = 0;
-    const struct timespec nap = {0, ROCE_NAP_NS};
     while (atomic_load_explicit(&c->running, memory_order_relaxed)) {
+        int step = progress_step(c);
+        if (step < 0) return NULL;
+        if (step > 0) {
+            idle = 0;
+            continue;
+        }
+        idle++;
+        if (idle % 64 == 0 && drain_all(c) != 0) {
+            atomic_store(&c->failed, 1);
+            post_aborts(c, c->rank);
+            return NULL;
+        }
+        idle_backoff(idle);
+    }
+    return NULL;
+}
+
+/* Shared multiplexed progress pool: multiple communicators in one process share a single
+ * progress worker thread instead of pinning N spinning threads onto one CPU core. */
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    roce_ctx_t *slots[ROCE_POOL_MAX];
+    int count;
+    int thread_alive;
+    int stopping;
+    pthread_t thread;
+    _Atomic uint64_t version;
+    uint64_t req_epoch;
+    uint64_t ack_epoch;
+    atomic_int stop_worker;
+} roce_pool_t;
+
+static roce_pool_t roce_pool = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .cv = PTHREAD_COND_INITIALIZER,
+};
+static _Atomic uint32_t roce_dedicated_rr;
+
+static void *pool_progress_main(void *arg) {
+    (void)arg;
+    roce_ctx_t *local[ROCE_POOL_MAX];
+    int n_local = 0;
+    uint64_t seen_ver = 0;
+    uint64_t idle = 0;
+    for (;;) {
+        if (atomic_load_explicit(&roce_pool.stop_worker, memory_order_acquire)) break;
+        uint64_t ver = atomic_load_explicit(&roce_pool.version, memory_order_acquire);
+        if (ver != seen_ver) {
+            pthread_mutex_lock(&roce_pool.mu);
+            n_local = 0;
+            for (int i = 0; i < ROCE_POOL_MAX; i++) {
+                if (roce_pool.slots[i] != NULL) local[n_local++] = roce_pool.slots[i];
+            }
+            seen_ver = atomic_load_explicit(&roce_pool.version, memory_order_relaxed);
+            roce_pool.ack_epoch = roce_pool.req_epoch;
+            pthread_cond_broadcast(&roce_pool.cv);
+            pthread_mutex_unlock(&roce_pool.mu);
+            idle = 0;
+        }
         int work = 0;
-        if (c->chain_slots) {
-            int moved = chain_service(c);
-            if (moved < 0) goto failed;
-            work |= moved;
-        }
-        if (c->link_slots) {
-            int moved = link_service(c);
-            if (moved < 0) goto failed;
-            work |= moved;
-        }
-        if (c->multi_phase) {
-            int later = service_phases(c);
-            if (later < 0) goto failed;
-            work |= later;
-        }
-        uint32_t seq = __atomic_load_n(&ctrl[ROCE_CTRL_DOORBELL], __ATOMIC_ACQUIRE);
-        if (seq != c->last_seq) {
-            uint32_t pending = seq - c->last_seq;
-            if (pending > ROCE_SLOTS) {
-                FAIL(c, "doorbell skipped %u ops (newest posted %u, doorbell %u)", pending,
-                     c->last_seq, seq);
-                goto failed;
+        for (int i = 0; i < n_local; i++) {
+            roce_ctx_t *c = local[i];
+            if (!atomic_load_explicit(&c->running, memory_order_relaxed) ||
+                atomic_load_explicit(&c->pool_done, memory_order_relaxed))
+                continue;
+            int step = progress_step(c);
+            if (step < 0) {
+                atomic_store_explicit(&c->pool_done, 1, memory_order_release);
+            } else if (step > 0) {
+                work = 1;
             }
-            for (uint32_t s = c->last_seq + 1; pending > 0; s++, pending--) {
-                uint32_t word = __atomic_load_n(&ctrl[ROCE_CTRL_OP_WORD + (s & 1u)], __ATOMIC_ACQUIRE);
-                HOOK(ROCE_HOOK_DOORBELL, s, -1);
-                c->posting_seq = s;
-                if (post_first_phase(c, s, word) != 0) goto failed;
-                c->last_seq = s;
-                atomic_store_explicit(&c->posted_seq, s, memory_order_release);
-                note_cpu(c);
-                if (c->multi_phase && service_phases(c) < 0) goto failed;
-            }
-            work = 1;
         }
         if (work) {
             idle = 0;
             continue;
         }
         idle++;
-        if (idle % 64 == 0 && drain_all(c) != 0) goto failed;
-        if (idle >= ROCE_IDLE_SPINS) nanosleep(&nap, NULL);
+        if (idle % 64 == 0) {
+            for (int i = 0; i < n_local; i++) {
+                roce_ctx_t *c = local[i];
+                if (!atomic_load_explicit(&c->running, memory_order_relaxed) ||
+                    atomic_load_explicit(&c->pool_done, memory_order_relaxed))
+                    continue;
+                if (drain_all(c) != 0) {
+                    atomic_store(&c->failed, 1);
+                    post_aborts(c, c->rank);
+                    atomic_store_explicit(&c->pool_done, 1, memory_order_release);
+                }
+            }
+        }
+        idle_backoff(idle);
     }
     return NULL;
-failed:
-    atomic_store(&c->failed, 1);
-    return NULL;
+}
+
+static void pick_spread_cpu(const cpu_set_t *in, cpu_set_t *out, uint32_t ticket) {
+    int n = CPU_COUNT(in);
+    if (n <= 1) {
+        *out = *in;
+        return;
+    }
+    int target = (int)(ticket % (uint32_t)n);
+    int seen = 0;
+    CPU_ZERO(out);
+    for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+        if (!CPU_ISSET(cpu, in)) continue;
+        if (seen == target) {
+            CPU_SET(cpu, out);
+            return;
+        }
+        seen++;
+    }
+    *out = *in;
 }
 
 /* -- lane check: one small write per lane before the session is ready ------------- */
@@ -2674,7 +2925,7 @@ int roce_lane_check(roce_ctx_t *c, int timeout_ms) {
     }
     memset(pending, 0, sizeof(pending));
     for (int p = 0; p < c->world; p++) {
-        if (p == c->rank) continue;
+        if (p == c->rank || c->lane_device[p][0] < 0) continue;
         for (int l = 0; l < c->lane_count; l++) {
             int d = c->lane_device[p][l];
             roce_dev_t *dev = &c->dev[d];
@@ -2758,23 +3009,30 @@ int roce_start(roce_ctx_t *c) {
     }
     if (atomic_load(&c->running)) return 0;
     link_set_windowed(c);
-    pthread_attr_t attr;
-    pthread_attr_t *use = NULL;
+#ifdef SCCL_ENV_LOOKUP
+    const char *cpus = sccl_env(SCCL_ENV_PROGRESS_CPU);
+    const char *mode = sccl_env(SCCL_ENV_PROGRESS_MODE);
+#else
     const char *cpus = getenv("SIRCL_PROGRESS_CPU");
+    const char *mode = getenv("SIRCL_PROGRESS_MODE");
+#endif
+    int dedicated = 0;
+    if (mode != NULL && *mode != '\0') {
+        if (strcmp(mode, "dedicated") == 0) {
+            dedicated = 1;
+        } else if (strcmp(mode, "shared") != 0) {
+            FAIL(c, "SIRCL_PROGRESS_MODE=%s must be shared or dedicated", mode);
+            return -1;
+        }
+    }
+    cpu_set_t set;
+    int has_cpus = 0;
     if (cpus != NULL && *cpus != '\0') {
-        cpu_set_t set;
         if (parse_cpu_list(cpus, &set) != 0) {
             FAIL(c, "SIRCL_PROGRESS_CPU=%s is not a CPU list such as 9 or 5-9,15-19", cpus);
             return -1;
         }
-        pthread_attr_init(&attr);
-        int rc = pthread_attr_setaffinity_np(&attr, sizeof(set), &set);
-        if (rc != 0) {
-            pthread_attr_destroy(&attr);
-            FAIL(c, "pinning the progress thread to SIRCL_PROGRESS_CPU=%s: %s", cpus, strerror(rc));
-            return -1;
-        }
-        use = &attr;
+        has_cpus = 1;
     }
     if (!c->started) {
         /* A restart keeps the newest posted sequences, so ops that rang while
@@ -2787,6 +3045,77 @@ int roce_start(roce_ctx_t *c) {
         c->started = 1;
     }
     atomic_store(&c->failed, 0);
+    atomic_store(&c->pool_done, 0);
+    c->pooled = 0;
+
+    if (!dedicated) {
+        pthread_mutex_lock(&roce_pool.mu);
+        while (roce_pool.stopping) pthread_cond_wait(&roce_pool.cv, &roce_pool.mu);
+        int slot = -1;
+        for (int i = 0; i < ROCE_POOL_MAX; i++) {
+            if (roce_pool.slots[i] == NULL) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot >= 0) {
+            atomic_store(&c->running, 1);
+            c->pooled = 1;
+            roce_pool.slots[slot] = c;
+            roce_pool.count++;
+            atomic_fetch_add_explicit(&roce_pool.version, 1, memory_order_release);
+            if (!roce_pool.thread_alive) {
+                pthread_attr_t attr;
+                pthread_attr_t *use = NULL;
+                if (has_cpus) {
+                    pthread_attr_init(&attr);
+                    int arc = pthread_attr_setaffinity_np(&attr, sizeof(set), &set);
+                    if (arc != 0) {
+                        pthread_attr_destroy(&attr);
+                        roce_pool.slots[slot] = NULL;
+                        roce_pool.count--;
+                        c->pooled = 0;
+                        atomic_store(&c->running, 0);
+                        pthread_mutex_unlock(&roce_pool.mu);
+                        FAIL(c, "pinning the progress thread to SIRCL_PROGRESS_CPU=%s: %s", cpus, strerror(arc));
+                        return -1;
+                    }
+                    use = &attr;
+                }
+                atomic_store_explicit(&roce_pool.stop_worker, 0, memory_order_release);
+                int crc = pthread_create(&roce_pool.thread, use, pool_progress_main, NULL);
+                if (use != NULL) pthread_attr_destroy(&attr);
+                if (crc != 0) {
+                    roce_pool.slots[slot] = NULL;
+                    roce_pool.count--;
+                    c->pooled = 0;
+                    atomic_store(&c->running, 0);
+                    pthread_mutex_unlock(&roce_pool.mu);
+                    FAIL(c, "pthread_create(shared progress thread): %s", strerror(crc));
+                    return -1;
+                }
+                roce_pool.thread_alive = 1;
+            }
+            pthread_mutex_unlock(&roce_pool.mu);
+            return 0;
+        }
+        pthread_mutex_unlock(&roce_pool.mu);
+    }
+
+    pthread_attr_t attr;
+    pthread_attr_t *use = NULL;
+    if (has_cpus) {
+        cpu_set_t chosen;
+        pick_spread_cpu(&set, &chosen, atomic_fetch_add_explicit(&roce_dedicated_rr, 1, memory_order_relaxed));
+        pthread_attr_init(&attr);
+        int rc = pthread_attr_setaffinity_np(&attr, sizeof(chosen), &chosen);
+        if (rc != 0) {
+            pthread_attr_destroy(&attr);
+            FAIL(c, "pinning the progress thread to SIRCL_PROGRESS_CPU=%s: %s", cpus, strerror(rc));
+            return -1;
+        }
+        use = &attr;
+    }
     atomic_store(&c->running, 1);
     int rc = pthread_create(&c->thread, use, progress_main, c);
     if (use != NULL) pthread_attr_destroy(&attr);
@@ -2799,7 +3128,41 @@ int roce_start(roce_ctx_t *c) {
 }
 
 void roce_stop(roce_ctx_t *c) {
-    if (c != NULL && atomic_exchange(&c->running, 0)) pthread_join(c->thread, NULL);
+    if (c == NULL || !atomic_exchange(&c->running, 0)) return;
+    if (!c->pooled) {
+        pthread_join(c->thread, NULL);
+        return;
+    }
+    pthread_mutex_lock(&roce_pool.mu);
+    for (int i = 0; i < ROCE_POOL_MAX; i++) {
+        if (roce_pool.slots[i] == c) {
+            roce_pool.slots[i] = NULL;
+            roce_pool.count--;
+            break;
+        }
+    }
+    atomic_fetch_add_explicit(&roce_pool.version, 1, memory_order_release);
+    if (roce_pool.count == 0 && roce_pool.thread_alive && !roce_pool.stopping) {
+        roce_pool.stopping = 1;
+        atomic_store_explicit(&roce_pool.stop_worker, 1, memory_order_release);
+        pthread_t th = roce_pool.thread;
+        pthread_mutex_unlock(&roce_pool.mu);
+        pthread_join(th, NULL);
+        pthread_mutex_lock(&roce_pool.mu);
+        roce_pool.thread_alive = 0;
+        roce_pool.stopping = 0;
+        roce_pool.ack_epoch = roce_pool.req_epoch;
+        atomic_store_explicit(&roce_pool.stop_worker, 0, memory_order_release);
+        pthread_cond_broadcast(&roce_pool.cv);
+        pthread_mutex_unlock(&roce_pool.mu);
+    } else {
+        uint64_t target = ++roce_pool.req_epoch;
+        while (roce_pool.ack_epoch < target && roce_pool.thread_alive) {
+            pthread_cond_wait(&roce_pool.cv, &roce_pool.mu);
+        }
+        pthread_mutex_unlock(&roce_pool.mu);
+    }
+    c->pooled = 0;
 }
 
 int roce_failed(roce_ctx_t *c) { return atomic_load(&c->failed); }
@@ -2905,6 +3268,7 @@ uint64_t roce_stat(roce_ctx_t *c, int which) {
     case 27: return atomic_load_explicit(&c->fwd_wait_max_ns, memory_order_relaxed);
     case 28: return atomic_load_explicit(&c->fwd_proven_bytes, memory_order_relaxed);
     case 29: return (uint64_t)c->fwd_proof;
+    case 30: return atomic_load_explicit(&c->abort_from, memory_order_relaxed);
     default: return 0;
     }
 }

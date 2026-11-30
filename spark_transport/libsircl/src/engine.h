@@ -15,6 +15,7 @@
 #include "bootstrap.h"
 #include "cuda_api.h"
 #include "nccl.h"
+#include "sircl_p2p_bridge.h"
 
 typedef struct sccl_engine sccl_engine;
 
@@ -78,6 +79,10 @@ typedef struct {
  * itself in order and are local copies. */
 ncclResult_t sccl_engine_p2p(sccl_engine *engine, const sccl_p2p_op *ops, unsigned count, char *err,
                              size_t err_len);
+/* Generic, MoE-agnostic P2P channel execution bridge for companion libraries (e.g. libsircl_ep.so). */
+ncclResult_t sccl_engine_p2p_channel_exec(sccl_engine *engine, cudaStream_t stream, const char *op_name,
+                                          int min_world, int require_all_peers, unsigned counter_slot,
+                                          sircl_p2p_channel_fn fn, void *user_ctx, char *err, size_t err_len);
 /* Bytes per element of an NCCL datatype; 0 for an invalid one. */
 size_t sccl_engine_type_size(ncclDataType_t datatype);
 /* ncclMemAlloc and ncclMemFree: device memory of the calling thread's current CUDA context (cuMemAlloc),

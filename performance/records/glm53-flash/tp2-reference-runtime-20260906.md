@@ -21,7 +21,7 @@ consecutive one-second readings below 4 GiB available RAM.
 
 ## Measurement
 
-[Raw observations](tp2-reference-runtime-20260906.json) preserve three single-
+`Raw observations` (archived in `sparkring-pre-diet-20261129.bundle`) preserve three single-
 request runs, one cohort of eight requests, and one long-prompt run. The
 single-request fixture has 28 input and 256 output tokens; temperature 0,
 seed 42, streaming output and ignored EOS. The eight-request fixture uses

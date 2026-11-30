@@ -28,10 +28,10 @@ Both profiles serve `local-inference-lab/GLM-5.3-Flash-NVFP4-Spark` revision
 - **Settings search:** serving containers derived from the installer
   deployment on image `dev-20260925-qwendecode-cuda1342-nccl2323-status031`,
   one group of settings added per variant.
-  [`prefill_probe.py`](dev-20260925-qwendecode-glm-prefill-20260926/programs/prefill_probe.py)
+  ``prefill_probe.py`` (archived in `sparkring-pre-diet-20261129.bundle`)
   measures one cold prompt of about 8K, 32K and 128K tokens (one output token,
   time to first token) and repeats 8K and 32K;
-  [`decode_probe.py`](dev-20260925-qwendecode-glm-prefill-20260926/programs/decode_probe.py)
+  ``decode_probe.py`` (archived in `sparkring-pre-diet-20261129.bundle`)
   measures 512-token greedy decode by prompt type, two runs.
 - **Matrices:** [llm-inference-bench](https://github.com/local-inference-lab/llm-inference-bench)
   `llm_decode_bench.py` 0.6.2 at temperature 1.0 with exact token targeting,
@@ -118,7 +118,7 @@ steps/s × 2.60), 199.5 at 8 streams (73.8 × 2.70) and 278.4 at 16 streams
 
 ## Files
 
-The [measurement directory](dev-20260925-qwendecode-glm-prefill-20260926/)
+The `measurement directory` (archived in `sparkring-pre-diet-20261129.bundle`)
 holds each matrix (`tp4-matrix-shared-pages.json`,
 `tp4-matrix-profile-settings.json`,
 `tp4-matrix-profile-settings-long-context.json`, `tp4-matrix-installed-profile.json`,

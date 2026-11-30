@@ -24,24 +24,24 @@ degenerate or failed response.
   off. The routed experts ran on the B12X NVFP4 MoE backend, the BF16 MTP
   draft experts on FlashInfer CUTLASS, and the BF16 PLE n-gram table was read
   from the checkpoint files each step
-  ([startup log excerpt](dev-20260927-h2dstaging-swift15-qwen38-tp2-20260927/startup-log-excerpt.txt)).
+  (`startup log excerpt` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Installation:** neither Spark held the checkpoint. Node A downloaded its
   95 required files (173.7 GiB) from Hugging Face in 1,910 s; Node B received
   them over the fabric in 167 s. The previous deployment stopped in 16 s; the
   API was ready 545 s after the model started, including the first start's
   kernel compilation
-  ([installer phases](dev-20260927-h2dstaging-swift15-qwen38-tp2-20260927/install-phases.txt)).
+  (`installer phases` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Clients:** the correctness programs ran on Node A against its local API;
   the throughput matrix ran on a separate machine on Node A's network.
 
 ## Measurement
 
-- **Functional checks:** [`functional_qwen.py`](dev-20260927-h2dstaging-swift15-qwen38-tp2-20260927/programs/functional_qwen.py)
+- **Functional checks:** ``functional_qwen.py`` (archived in `sparkring-pre-diet-20261129.bundle`)
   asks for counting, arithmetic and code with thinking off, an automatic and a
   forced tool call, and a description of a generated two-color image, then
   asks the arithmetic question with thinking on and requires reasoning text.
   Each check passes or fails on the reply's content.
-- **Correctness screen:** [`stress.py`](dev-20260927-h2dstaging-deepseek-v41-tp4-20260927/programs/stress.py),
+- **Correctness screen:** ``stress.py`` (archived in `sparkring-pre-diet-20261129.bundle`),
   8 rounds of 32 requests (24 short questions with known answers and 8
   questions about a code hidden in about 6K tokens) through 16 threads with
   thinking off. A response is degenerate when one word repeats 8 or more times
@@ -57,22 +57,22 @@ degenerate or failed response.
   64K decode cell's scout request, plus scout-only prompts of 8K and 128K.
   Tokens per step and steps per second come from vLLM's speculative-decoding
   counters. Each cell ran once
-  ([raw matrix](dev-20260927-h2dstaging-swift15-qwen38-tp2-20260927/tp2-matrix.json)).
+  (`raw matrix` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Comparison:** the `qwen38-flash-next-tp2` matrix on the same pair in the
   [Qwen step-5500 record](dev-20260925-qwendecode-qwen-step5500-20260926.md)
-  ([raw](dev-20260925-qwendecode-qwen-step5500-20260926/tp2-matrix-installer.json)),
+  (`raw` (archived in `sparkring-pre-diet-20261129.bundle`)),
   measured with the same benchmark settings except 17 s cells, on image
   `dev-20260925-qwendecode-cuda1342-nccl2323-status031`.
 
 ## Result
 
 **Correctness.** All 7 functional checks passed
-([output](dev-20260927-h2dstaging-swift15-qwen38-tp2-20260927/functional.txt)).
+(`output` (archived in `sparkring-pre-diet-20261129.bundle`)).
 The screen returned 256 responses: 0 degenerate, 0 failed and 2 wrong, both to
 question `a7` (the remainder of 1000 divided by 7, answered 5 instead of 6)
-([summary](dev-20260927-h2dstaging-swift15-qwen38-tp2-20260927/stress.json)).
+(`summary` (archived in `sparkring-pre-diet-20261129.bundle`)).
 The second prefix-cache request reused 17,088 of its 20,075 prompt tokens
-([output](dev-20260927-h2dstaging-swift15-qwen38-tp2-20260927/prefix-check.txt)).
+(`output` (archived in `sparkring-pre-diet-20261129.bundle`)).
 Prefill steps of 2,848 to 6,034 rows logged hyper-connection token-row
 ownership (`QWEN_HC_PREFILL mode=shard`).
 

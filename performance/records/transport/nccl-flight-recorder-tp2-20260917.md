@@ -23,7 +23,7 @@ Calling `ncclGetVersion` through Torch's actual relocation returned `23007`.
 Mapping another library does not establish which implementation Torch calls;
 handle-scoped `dlsym` lookup is also insufficient for that distinction.
 
-The [JSON record](nccl-flight-recorder-tp2-20260917.json) contains exact runtime,
+The `JSON record` (archived in `sparkring-pre-diet-20261129.bundle`) contains exact runtime,
 environment, dump and private harness/report hashes. The companion CPU loader
 check independently matched all 46 bindings with `LD_DEBUG=bindings` and
 `LD_BIND_NOW=1`, with CUDA uninitialized.

@@ -328,15 +328,17 @@ def test_hostname_mismatch_unreachable_spark_and_missing_marker_block(ring, site
     ring.sparks[6].reachable = True
     del ring.sparks[4].files[MARKER.path]
     assert _cli(ring, site_file, "up", "--layout", "2xTP4", "--group", "1", "--apply") == 3
-    assert "marker executable /var/tmp/ring8-mesh-marker is missing" in capsys.readouterr().out
+    assert "marker executable /usr/local/libexec/sparkring/ring8-mesh-marker is missing" in capsys.readouterr().out
     assert _cli(ring, site_file, "marker", "--sparks", "4-7") == 0
     out = capsys.readouterr().out
-    assert "spark4: /var/tmp/ring8-mesh-marker missing" in out
-    assert "dry run: --apply compiles mesh_marker.c and installs /var/tmp/ring8-mesh-marker on spark4" in out
+    assert "spark4: /usr/local/libexec/sparkring/ring8-mesh-marker missing" in out
+    assert ("dry run: --apply compiles mesh_marker.c and installs "
+            "/usr/local/libexec/sparkring/ring8-mesh-marker on spark4") in out
     assert MARKER.path not in ring.sparks[4].files
     assert _cli(ring, site_file, "marker", "--sparks", "4-7", "--apply") == 0
     assert ring.sparks[4].files[MARKER.path].startswith("\x7fELF built ")
-    assert not any(line.startswith("install ") for p in (5, 6, 7) for line in ring.sparks[p].mutations)
+    assert ring.sparks[4].file_meta[MARKER.path] == (0, 0, 0o755)
+    assert not any("install " in line for p in (5, 6, 7) for line in ring.sparks[p].mutations)
     assert _cli(ring, site_file, "up", "--layout", "2xTP4", "--group", "1", "--apply") == 0
 
 
@@ -512,3 +514,52 @@ def test_spark_diff_counts_and_script_order(ring):
     order = [k for i, k in enumerate(kinds) if i == 0 or kinds[i - 1] != k]
     assert order[:4] == [["tc", "qdisc"], ["tc", "filter"], ["ip", "neigh"], ["ip", "route"]]
     assert lines[-1] == commands.SETTLE
+
+
+def test_marker_path_ownership_mode_and_sha256_verification(ring, site_file, capsys):
+    assert commands.DEFAULT_MARKER == "/usr/local/libexec/sparkring/ring8-mesh-marker"
+    build_script = commands.marker_build_script("spark0", MARKER, cli.MARKER_SOURCE.read_text(encoding="utf-8"))
+    assert "sudo -n install -d -o root -g root -m 0755 /usr/local/libexec/sparkring" in build_script
+    assert 'sudo -n install -o root -g root -m 0755 "$work/marker" /usr/local/libexec/sparkring/ring8-mesh-marker' in build_script
+    assert 'rm -f "$work/marker"' in build_script
+
+    # Non-root owner blocks execution as root and `marker --apply` repairs it.
+    ring.sparks[4].file_meta[MARKER.path] = (1000, 1000, 0o755)
+    assert _cli(ring, site_file, "up", "--layout", "2xTP4", "--group", "1", "--apply") == 3
+    assert "owned by uid 1000, expected root (uid 0)" in capsys.readouterr().out
+    assert all(not m for m in ring.mutations().values())
+    assert _cli(ring, site_file, "marker", "--sparks", "4", "--apply") == 0
+    assert ring.sparks[4].file_meta[MARKER.path] == (0, 0, 0o755)
+
+    # Group-writable and world-writable modes both block execution as root.
+    for bad_mode in (0o775, 0o757):
+        ring.clear_mutations()
+        ring.sparks[4].file_meta[MARKER.path] = (0, 0, bad_mode)
+        assert _cli(ring, site_file, "up", "--layout", "2xTP4", "--group", "1", "--apply") == 3
+        assert "group/world-writable mode" in capsys.readouterr().out
+        assert all(not m for m in ring.mutations().values())
+    ring.sparks[4].file_meta[MARKER.path] = (0, 0, 0o755)
+
+    # SHA-256 mismatch against recorded digest blocks execution and `marker --apply` repairs it.
+    ring.sparks[4].files[MARKER.path] = "\x7fELF tampered-binary"
+    assert _cli(ring, site_file, "up", "--layout", "2xTP4", "--group", "1", "--apply") == 3
+    assert "does not match recorded digest" in capsys.readouterr().out
+    assert _cli(ring, site_file, "marker", "--sparks", "4", "--apply") == 0
+    assert _cli(ring, site_file, "up", "--layout", "2xTP4", "--group", "1", "--apply") == 0
+
+    # Installed record records marker_sha256; tampering with both binary and sidecar still mismatches record.
+    record = json.loads(ring.sparks[4].files[commands.RECORD_PATH])
+    assert "marker_sha256" in record and len(record["marker_sha256"]) == 64
+    ring.sparks[4].files[MARKER.path] = "\x7fELF tampered-again"
+    del ring.sparks[4].files[MARKER.digest_path]
+    assert _cli(ring, site_file, "up", "--layout", "2xTP4", "--group", "1", "--apply") == 3
+    assert "does not match state record" in capsys.readouterr().out
+
+    # Explicit expected_sha256 on MarkerConfig also catches mismatch in diff.compare_up.
+    site = ring.site()
+    layout = layouts.resolve(ring_size=8, layout="2xTP4")
+    pinned = commands.MarkerConfig(expected_sha256="0" * 64)
+    states = ops.gather(site, range(4), ring.executor, pinned)
+    outcome = ops.evaluate(site, layout, layout.groups[:1], states, mode="up", marker=pinned, adopt=False)
+    assert outcome.blocked
+    assert any("does not match configured" in blocker for d in outcome.diffs for blocker in d.blockers)

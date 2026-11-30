@@ -90,3 +90,126 @@ def test_the_site_value_allowlist_names_only_frozen_inputs():
     frozen = (Path(__file__).resolve().parents[1] / "runtime/releases/preserved-inputs.json").read_text(encoding="utf-8")
     for path, lines in SITE_VALUE_ALLOWED.items():
         assert f'"{path}"' in frozen and all(isinstance(line, int) and reason for line, reason in lines.items())
+
+
+def test_bare_private_10_addresses_are_findings():
+    # Assembled from pieces so that this test file holds no 10.x.x.x literal.
+    ten = "10"
+    for text in (
+        f"host = {ten}.0.0.5",
+        f"server {ten}.42.1.19:8000",
+        f'"{ten}.253.255.20"',
+    ):
+        assert (1, "private-lan-address") in findings(text), text
+    # SparkRing's built-in default admin CIDR (10.253.255.0/28) and non-IPv4 tokens are not findings.
+    for text in (
+        f"default {ten}.253.255.0/29",
+        f"admin {ten}.253.255.2",
+        f"version 2{ten}.1.2.3",
+        f"invalid {ten}.999.1.1",
+        f"dotted {ten}.1.2.3.4",
+    ):
+        assert (1, "private-lan-address") not in findings(text), text
+    # Per-file allowlist permits only its exact literals; another 10.x.x.x on the same line still fires.
+    allowed = frozenset({f"{ten}.0.0.1"})
+    assert list(findings(f"ok {ten}.0.0.1", allowed_private_10=allowed)) == []
+    assert (1, "private-lan-address") in findings(f"ok {ten}.0.0.1 bad {ten}.50.0.2", allowed_private_10=allowed)
+
+
+def test_provider_secret_tokens_are_findings():
+    # Assembled from pieces so that this test file holds no token literal.
+    hf_tok = "hf" + "_" + "A1b2C3d4E5f6G7h8I9j0K1"
+    sk_tok = "sk" + "-" + "proj_0123456789abcdef012345"
+    aws_tok = "AK" + "IA" + "IOSFODNN7EXAMPLE"
+    for text in (f"export HF_TOKEN={hf_tok}", f'"{sk_tok}"', f"key={aws_tok}"):
+        assert (1, "provider-token") in findings(text), text
+    # Word prefixes, lowercase AWS prefixes, and short strings are not findings.
+    for text in (
+        "disk" + "-0123456789abcdef0123456789",
+        "ak" + "ia" + "0123456789abcdef",
+        "hf" + "_short",
+        "sk" + "-short",
+    ):
+        assert (1, "provider-token") not in findings(text), text
+
+
+def test_gz_and_tar_gz_archives_are_scanned_with_bomb_bounds(tmp_path, monkeypatch, capsys):
+    import gzip
+    import io
+    import subprocess
+    import tarfile
+    import check_release_safety as safety
+
+    hf_tok = "hf" + "_" + "Z9y8X7w6V5u4T3s2R1q0P9"
+    ten_ip = "10" + ".88.77.66"
+
+    # Plain .gz text member with a secret token is caught without disclosing the token.
+    gz_path = tmp_path / "fixture.txt.gz"
+    gz_path.write_bytes(gzip.compress(f"line1\ntoken={hf_tok}\n".encode("utf-8")))
+
+    # .tar.gz with a clean text member, a binary member, and a member leaking a 10.x.x.x IP.
+    tgz_path = tmp_path / "bundle.tar.gz"
+    with tarfile.open(tgz_path, "w:gz") as tf:
+        for name, raw in (
+            ("clean.txt", b"nothing sensitive here\n"),
+            ("blob.bin", b"\x00\x01\x02" + ten_ip.encode("utf-8")),
+            ("nested/conf.txt", f"endpoint={ten_ip}\n".encode("utf-8")),
+        ):
+            info = tarfile.TarInfo(name=name)
+            info.size = len(raw)
+            tf.addfile(info, io.BytesIO(raw))
+
+    tracked = b"fixture.txt.gz\0bundle.tar.gz\0"
+    monkeypatch.setattr(
+        safety.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, tracked, b""),
+    )
+    assert safety.main(tmp_path) == 1
+    out = capsys.readouterr().out
+    assert hf_tok not in out and ten_ip not in out
+    records = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+    assert {"path": "fixture.txt.gz", "line": 2, "rule": "provider-token"} in records
+    assert {"path": "bundle.tar.gz!nested/conf.txt", "line": 1, "rule": "private-lan-address"} in records
+    assert all("blob.bin" not in r["path"] for r in records)
+
+    # Bounded decompression refuses oversized payloads fail-closed.
+    bomb = gzip.compress(b"A" * 4096)
+    try:
+        list(safety.iter_text_members("bomb.txt.gz", bomb, member_limit=1024))
+    except safety.ArchiveLimitError:
+        pass
+    else:
+        raise AssertionError("Expected ArchiveLimitError for oversized gzip member")
+
+    # Corrupt .gz fails closed with exit status 2.
+    (tmp_path / "corrupt.gz").write_bytes(b"not-a-valid-gzip-stream")
+    monkeypatch.setattr(
+        safety.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, b"corrupt.gz\0", b""),
+    )
+    assert safety.main(tmp_path) == 2
+
+
+def test_spdx_normalization_avoids_version_false_positives_but_catches_real_leaks():
+    ten = "10"
+    clean_spdx = json.dumps({
+        "spdxVersion": "SPDX-2.3",
+        "packages": [{
+            "name": "libcurand-13-0",
+            "versionInfo": f"{ten}.4.0.35-1",
+            "externalRefs": [
+                {"referenceLocator": f"pkg:deb/ubuntu/libcurand-13-0@{ten}.4.0.35-1?arch=arm64"},
+                {"referenceLocator": "cpe:2.3:a:" + "secret" + ":" + "secret-service:5.1.0:*:*:*:*:rust:*:*"},
+            ],
+        }],
+    })
+    assert list(findings(clean_spdx)) == []
+
+    hf_tok = "hf" + "_" + "A1b2C3d4E5f6G7h8I9j0K1"
+    leaked_spdx = json.dumps({
+        "spdxVersion": "SPDX-2.3",
+        "packages": [{"name": "pkg", "downloadLocation": f"https://{hf_tok}@example.invalid"}],
+    })
+    assert (1, "provider-token") in findings(leaked_spdx)

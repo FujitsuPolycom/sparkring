@@ -30,6 +30,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 SOCKET_PATH = "/run/sparkring/helper.sock"
@@ -38,6 +39,10 @@ PROTOCOL = "sparkring-helper/v1"
 # One request line; a larger request is refused before anything runs.
 LINE_LIMIT = 1 << 20
 REQUEST_TIMEOUT = 15.0
+EXEC_TIMEOUT = 3600
+# Cap retained output per stream (stdout/stderr) so a runaway child cannot OOM the host.
+MAX_STREAM_BYTES = 1 << 20
+TRUNCATION_MARKER = "\n[sparkring-helper: output truncated after byte limit]\n"
 
 # A profile or instance name, and an arc such as 0,1 or 2-3, as values.
 PROFILE = ("re", re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"))
@@ -91,7 +96,60 @@ def audit_line(peer_uid, argv, exit_code) -> str:
                        "argv": argv, "exit": exit_code})
 
 
-def serve(connection: socket.socket, *, spawn=None, argv0=SPARKRING, out=None):
+def _bound_text(text: str | None, max_bytes: int = MAX_STREAM_BYTES) -> str:
+    if not text:
+        return ""
+    raw = text.encode("utf-8", errors="replace")
+    if len(raw) <= max_bytes:
+        return text
+    return raw[:max_bytes].decode("utf-8", errors="ignore") + TRUNCATION_MARKER
+
+
+def _run_bounded(argv, *, argv0=SPARKRING, timeout=EXEC_TIMEOUT, max_bytes=MAX_STREAM_BYTES):
+    """Run ``[argv0, *argv]`` draining stdout and stderr concurrently with a strict byte cap per stream."""
+    command = [argv0, *argv]
+    proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    captured = {"out": bytearray(), "err": bytearray()}
+    truncated = {"out": False, "err": False}
+
+    def drain(pipe, key):
+        try:
+            while True:
+                chunk = pipe.read(4096)
+                if not chunk:
+                    break
+                remaining = max_bytes - len(captured[key])
+                if remaining > 0:
+                    captured[key].extend(chunk[:remaining])
+                    if len(chunk) > remaining:
+                        truncated[key] = True
+                else:
+                    truncated[key] = True
+        finally:
+            pipe.close()
+
+    threads = [
+        threading.Thread(target=drain, args=(proc.stdout, "out"), daemon=True),
+        threading.Thread(target=drain, args=(proc.stderr, "err"), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        for thread in threads:
+            thread.join(timeout=5)
+        raise
+    for thread in threads:
+        thread.join()
+    stdout = captured["out"].decode("utf-8", errors="replace") + (TRUNCATION_MARKER if truncated["out"] else "")
+    stderr = captured["err"].decode("utf-8", errors="replace") + (TRUNCATION_MARKER if truncated["err"] else "")
+    return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+
+
+def serve(connection: socket.socket, *, spawn=None, argv0=SPARKRING, out=None, max_bytes=MAX_STREAM_BYTES):
     """Handle one connection: validate, run, stream, audit; never raises to the socket.
 
     Each response is one JSON line: ``{"type": "output", "stream":
@@ -100,7 +158,7 @@ def serve(connection: socket.socket, *, spawn=None, argv0=SPARKRING, out=None):
     refused or the child could not start).
     """
     stream = out or sys.stdout
-    run = spawn or (lambda argv: subprocess.run([argv0, *argv], capture_output=True, text=True, timeout=3600))
+    run = spawn or (lambda argv: _run_bounded(argv, argv0=argv0, timeout=EXEC_TIMEOUT, max_bytes=max_bytes))
     peer_uid = None
     argv = None
     try:
@@ -120,8 +178,9 @@ def serve(connection: socket.socket, *, spawn=None, argv0=SPARKRING, out=None):
     try:
         result = run(argv)
         code, error = result.returncode, None
-        for name, text in (("out", result.stdout), ("err", result.stderr)):
-            for start in range(0, len(text or ""), 4096):
+        for name, raw_text in (("out", result.stdout), ("err", result.stderr)):
+            text = _bound_text(raw_text, max_bytes=max_bytes) if spawn is not None else (raw_text or "")
+            for start in range(0, len(text), 4096):
                 _send(connection, {"type": "output", "stream": name, "text": text[start:start + 4096]})
     except (OSError, subprocess.SubprocessError) as exc:
         code, error = 2, str(exc)
@@ -135,6 +194,8 @@ def serve(connection: socket.socket, *, spawn=None, argv0=SPARKRING, out=None):
 
 def _peer_uid(connection: socket.socket):
     """The connecting process's uid, from the kernel's peer credentials (Linux)."""
+    if not hasattr(socket, "SO_PEERCRED"):
+        return None
     try:
         _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     except OSError:

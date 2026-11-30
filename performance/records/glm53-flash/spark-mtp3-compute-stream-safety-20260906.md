@@ -20,7 +20,7 @@ compute-specific namespace.
 - Transport manifest:
   `69313e19e881ec93e9ed3bd150d2f24fc6b444488ac729a69f45d038e2243500`.
 
-The [numeric record](spark-mtp3-compute-stream-safety-20260906.json) includes
+The `numeric record` (archived in `sparkring-pre-diet-20261129.bundle`) includes
 per-rank collective evidence, stream checks, all serving cells, source hashes,
 and cache measurements. Host startup used the memory gate proposed in
 [PR 222](https://github.com/FujitsuPolycom/sparkring/pull/222).

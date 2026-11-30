@@ -3,7 +3,7 @@
 Status: **research-only**. This record concerns the exact sampling-warmup
 image below. It does not inherit results from the
 [separate image functional record](spark-mtp3-mesh-image-functional-20260905.md).
-The [JSON record](spark-mtp3-mesh-temperature-one-functional-20260905.json)
+The `JSON record` (archived in `sparkring-pre-diet-20261129.bundle`)
 contains selected observations and source-receipt hashes. Operational receipts
 containing site details remain private.
 

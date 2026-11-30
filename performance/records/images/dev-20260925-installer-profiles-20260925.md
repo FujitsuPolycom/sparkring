@@ -3,7 +3,7 @@
 Status: **implemented; functional checks passed; single-run timing; not
 serving-qualified**.
 
-The [machine-readable record](dev-20260925-installer-profiles-20260925.json)
+The `machine-readable record` (archived in `sparkring-pre-diet-20261129.bundle`)
 covers one installation of each installer profile on image
 `dev-20260925-cuda1342-nccl2323-status031` (configuration
 `sha256:5ce6ce267d8069215e08da87be3a8092175e63806cf97730847405eb04a2c51f`,
@@ -16,7 +16,7 @@ tuning caches were empty.
 
 ## Method
 
-The [measurement directory](dev-20260925-installer-profiles-20260925/)
+The `measurement directory` (archived in `sparkring-pre-diet-20261129.bundle`)
 holds the two measurement programs and the raw benchmark output of each profile;
 the record lists their SHA-256 values.
 

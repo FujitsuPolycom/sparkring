@@ -2,7 +2,7 @@
 
 An installer profile is a profile that `sparkring install` sets up end to end on its group of 2 to 8
 cabled Sparks, on all Sparks of the fabric or on some of them
-([models on part of the fabric](../operations/install-reference.md#models-on-part-of-the-fabric)). It is
+([models on part of the fabric](../operations/install-fabrics.md#models-on-part-of-the-fabric)). It is
 one pinned checkpoint and its serving settings, on the shared serving image of an installer image lock,
 `runtime/releases/<release>/installer-image.json`, which pins that image and lists the admitted profiles.
 Without `--image`, `sparkring install` uses the lock of the newest kraken-line v3 image that carries
@@ -82,10 +82,10 @@ Tests that list installer profiles:
 
 Hand-maintained pages, which no check compares with the code:
 
-- `docs/operations/install-reference.md`: the profile table in [Serving image and profiles](../operations/install-reference.md#serving-image-and-profiles), the ring list in Four-Spark rings, API ports in Security and host exposure, and checkpoint sizes, files and headroom, and blank-Spark totals in Downloads, storage and outbound hosts.
+- `docs/operations/install-reference.md`: the profile table in [Serving image and profiles](../operations/install-models.md#serving-image-and-profiles), the ring list in Four-Spark rings, API ports in Security and host exposure, and checkpoint sizes, files and headroom, and blank-Spark totals in Downloads, storage and outbound hosts.
 - In `docs/operations/`: `install.md` (free disk), `images.md` (profile count), `compose.md` (profile list), `compose-files.md` (rank files).
 - [`README.md` Profiles](../../README.md#profiles): model, checkpoint link and publisher, Sparks and `--profile` value. `generate_profiles.py` fills the Context, KV tokens and Thinking columns for the checkpoint `sparkring install` installs: the configured `--max-model-len`, a KV pool from `performance/profile-capacity.json` measured at the profile's KV size (otherwise `—`), and the thinking default. The website's profile table shows the same values.
-- `docs/operations/install-reference.md`: the table in [Thinking](../operations/install-reference.md#thinking).
+- `docs/operations/install-reference.md`: the table in [Thinking](../operations/install-models.md#thinking).
 
 ## Steps
 
@@ -139,7 +139,7 @@ takes its sizes. It keeps no `SHA256SUMS` file: the
 installer checks its files against the pin manifest. Register it in `LISTED`
 in `scripts/test_pin_checkpoint.py`, add render assertions for its settings to
 `runtime/common/test_toolchain_profiles.py`, and list it in
-[Another checkpoint of a profile](../operations/install-reference.md#another-checkpoint-of-a-profile)
+[Another checkpoint of a profile](../operations/install-checkpoints.md#another-checkpoint-of-a-profile)
 with its size in the Downloads table. Without `--checkpoint`, the profile
 installs its preferred checkpoint on an image that reads it and otherwise its
 default checkpoint with unchanged settings; each other name is a separate
@@ -160,7 +160,7 @@ default entry.
 A derived entry describes a checkpoint that no repository publishes: the
 installer acquires its base like any checkpoint, then writes the derived
 files on the Sparks with a recipe module below `runtime/` and serves them from
-their own checkpoint directory ([derived checkpoints](../operations/install-reference.md#derived-checkpoints)).
+their own checkpoint directory ([derived checkpoints](../operations/install-checkpoints.md#derived-checkpoints)).
 A derived entry without `base` may be the profile's default when it holds
 only `model` and `derived`: the profile's `model` then names the published
 checkpoint the installer acquires, its pin manifest and `SHA256SUMS`, and the
@@ -255,7 +255,7 @@ list of the shared installer images. It has no Compose export; `compose.specific
 - [ ] One `status` in `profile.json` and `config.json`: `research-only` (shown as Experimental) or `implemented` (Development); `qualified` (Validated) follows maintainer release qualification ([releases](releases.md)). Each `implemented` installer profile cites one `sparkring install` run that passed functional checks such as counting, arithmetic and code; without such a run, use `research-only`.
 - [ ] `evidence_scope` of the form `<settings> on installer image <release>: <what ran> on <a pair or a four-Spark ring> (<record path>); single-run timing; not serving-qualified.`, limited to what ran; say so when nothing ran on hardware, and name both images when the lock's image differs from the measured one. `config.json` `qualification.scope`: `See the profile evidence scope.`
 - [ ] Measurements under `performance/records/images/`, named `<image>-<model>-<topology>-<date>.md` like the existing records, with programs and raw files in the directory of the same name, the five [record sections](../../performance/README.md#evidence-record-format), and no addresses, hostnames or credentials. The [profile acceptance harness](../../performance/harnesses/acceptance/README.md) installs a profile, runs the functional checks, the correctness screen and the throughput matrix, and drafts such a record.
-- [ ] Validation, per the [PR template](../../.github/PULL_REQUEST_TEMPLATE.md): the CPU checks run and their skips, and any hardware run. CPU tests do not validate CUDA, RDMA, serving or performance; hardware is not required, and maintainers own release qualification. `install.sh --ref BRANCH --repository URL --profile <id>`, with `install.sh` fetched from the same ref, installs a pushed branch ([Get the package](../operations/install-reference.md#get-the-package)).
+- [ ] Validation, per the [PR template](../../.github/PULL_REQUEST_TEMPLATE.md): the CPU checks run and their skips, and any hardware run. CPU tests do not validate CUDA, RDMA, serving or performance; hardware is not required, and maintainers own release qualification. `install.sh --ref BRANCH --repository URL --profile <id>`, with `install.sh` fetched from the same ref, installs a pushed branch ([Get the package](../operations/install-package.md#get-the-package)).
 - [ ] Compatibility: the lock is part of `installer.make_lock`'s digest and of the instance hash in `runtime/host/install_workflow.py`, so editing it gives every installer profile a separate deployment on a later `sparkring install`.
 - [ ] Credit: the checkpoint publisher in `profiles/model-names.json` `publishers` and in the `README.md` row. A profile guide opens by naming the checkpoint repository, its publisher and, for a derived checkpoint, the original model and its maker ([example](../../profiles/glm53-flash-spark-tp2-dcp1/README.md)). The repository holds no weights and no checkpoint license ([License](../../README.md#license)); list copied or adapted code and its license in [third-party notices](../../THIRD_PARTY_NOTICES.md).
 

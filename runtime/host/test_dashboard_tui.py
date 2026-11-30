@@ -249,7 +249,8 @@ def test_the_default_address_is_the_services_own_bind(tmp_path, monkeypatch):
     from runtime.host.test_dashboard import fabric_file
     path = fabric_file(tmp_path)
     monkeypatch.setattr(socket, "gethostname", lambda: "spark0")
-    assert tui.local_url(path) == f"http://{NODE_A_LAN}:{dashboard.DEFAULT_PORT}"
+    assert tui.local_url(path) == f"http://127.0.0.1:{dashboard.DEFAULT_PORT}"
+    assert dashboard.service_url(path, authenticated=True) == f"http://{NODE_A_LAN}:{dashboard.DEFAULT_PORT}"
     monkeypatch.setattr(socket, "gethostname", lambda: "spark3")
     assert tui.local_url(path) == f"http://127.0.0.1:{dashboard.DEFAULT_PORT}"
 

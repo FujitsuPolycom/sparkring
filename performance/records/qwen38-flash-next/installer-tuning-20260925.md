@@ -13,14 +13,14 @@ GHCR manifest
 Both profiles serve checkpoint revision `629bc3218833`, the Hugging Face
 branch `qad-step-4000`; its weights are byte-identical to the repository's
 `main` branch, whose `config.json` differs only in architecture names. The
-[machine-readable record](installer-tuning-20260925.json) holds the headline
-values; [`installer-tuning-20260925/results`](installer-tuning-20260925/results)
+`machine-readable record` (archived in `sparkring-pre-diet-20261129.bundle`) holds the headline
+values; ``installer-tuning-20260925/results`` (archived in `sparkring-pre-diet-20261129.bundle`)
 holds every raw measurement.
 
 ## Conditions
 
 Test containers are derived from each cluster's installer Compose files by
-[`qwab.py`](decode-ab-20260925/qwab.py). A variant changes environment
+``qwab.py`` (archived in `sparkring-pre-diet-20261129.bundle`). A variant changes environment
 settings, vLLM arguments or the image, or mounts changed Python files over the
 image with its software receipts re-sealed
 ([`patch_overlay.py`](installer-tuning-20260925/programs/patch_overlay.py),
@@ -62,8 +62,8 @@ and built by
 
 - The Qwen4Exp low-latency GEMM hook runs beside B12X on GB10 with SM121
   skinny-GEMM plans for BF16 projections of up to 16 rows, measured by
-  [`bench_skinny.py`](decode-ab-20260925/bench_skinny.py)
-  ([sweep](decode-ab-20260925/gb10-skinny-gemm-sweep.json)).
+  ``bench_skinny.py`` (archived in `sparkring-pre-diet-20261129.bundle`)
+  (`sweep` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - `VLLM_QWEN4_EXP_MXFP8_HC=1` quantizes the hyper-connection down/injection
   projections (97 in the target, 3 in the draft), which every rank reads in
   full at each step, to MXFP8 at load, roughly halving the bytes those reads
@@ -202,7 +202,7 @@ five tokens; each also sized its all-reduce limit and CUDA-graph capture
 sizes to the larger token count per request
 ([`ab_mtp_depth.sh`](installer-tuning-20260925/programs/ab_mtp_depth.sh),
 [variants](installer-tuning-20260925/programs/variants),
-[raw output](installer-tuning-20260925/results/tp2-mtp-depth.txt)). Decode
+`raw output` (archived in `sparkring-pre-diet-20261129.bundle`)). Decode
 rates are end-to-end tokens per second from `decode_probe.py` at temperature
 1.0 (three runs); the aggregate rates come from `concurrency_sweep.py`:
 
@@ -231,8 +231,8 @@ checkpoint in place, reused the local image and ended with the model API
 ready, in about 13 minutes on each cluster; that time includes the re-hash and
 the image's first-start kernel tuning. `measure.sh` then ran against the
 installer's own containers (temperature 0; raw output
-[TP2](installer-tuning-20260925/results/tp2-fresh-e75451a.txt),
-[TP4](installer-tuning-20260925/results/tp4-fresh-f0ce5be.txt)):
+`TP2` (archived in `sparkring-pre-diet-20261129.bundle`),
+`TP4` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Profile | Prose | Code | JSON | Prefill 4K | 16K | 64K |
 |---|---|---|---|---|---|---|
@@ -276,10 +276,10 @@ only in the raw output; the TP4 row gives two later passes. At temperature
 1.0, prose decoded at 61.1 (TP2, `install.sh`), 58.9 (TP2, Compose) and 78.3
 (TP4) tokens per second. Counting, arithmetic and code checks passed on every
 deployment. Raw output:
-[TP2 `install.sh`](installer-tuning-20260925/results/tp2-branch-31894af.txt),
-[TP2 Compose](installer-tuning-20260925/results/tp2-compose-bundle.txt),
-[TP4](installer-tuning-20260925/results/tp4-branch-31894af.txt) and
-[TP4 repeat passes](installer-tuning-20260925/results/tp4-branch-31894af-repeat.txt).
+`TP2 `install.sh`` (archived in `sparkring-pre-diet-20261129.bundle`),
+`TP2 Compose` (archived in `sparkring-pre-diet-20261129.bundle`),
+`TP4` (archived in `sparkring-pre-diet-20261129.bundle`) and
+`TP4 repeat passes` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Measured and not adopted
 

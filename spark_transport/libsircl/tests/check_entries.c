@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "ep_pack.h"
 #include "kernelpack.h"
 
 int main(int argc, char **argv) {
@@ -29,14 +30,18 @@ int main(int argc, char **argv) {
     fprintf(stderr, "check_entries: %s\n", sccl_kp_error());
     return 1;
   }
-  int modules = 0, cubins = 0, lookups = 0;
-  stats(&modules, &cubins, &lookups);
-  if (modules != 4 || cubins < architectures) {
-    fprintf(stderr, "check_entries: %d packs loaded with at least %d cubins each; expected 4 packs of %d\n", modules,
-            cubins, architectures);
+  if (sccl_ep_kp_load((sccl_CUcontext)(void *)&token) != 0) {
+    fprintf(stderr, "check_entries: %s\n", sccl_ep_kp_error());
     return 1;
   }
-  printf("kernel entries: all %d the loader names are defined in every cubin of the 4 packs (%d or more "
+  int modules = 0, cubins = 0, lookups = 0;
+  stats(&modules, &cubins, &lookups);
+  if (modules != 5 || cubins < architectures) {
+    fprintf(stderr, "check_entries: %d packs loaded with at least %d cubins each; expected 5 packs (4 core + 1 EP) of %d\n",
+            modules, cubins, architectures);
+    return 1;
+  }
+  printf("kernel entries: all %d the loader names are defined in every cubin of the 4 core packs + 1 EP pack (%d or more "
          "architectures each)\n", lookups, cubins);
   return 0;
 }

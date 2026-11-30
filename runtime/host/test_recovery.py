@@ -944,3 +944,157 @@ def test_a_terminal_down_without_execute_refuses_another_operators_hold(pair, mo
     assert len(answers) == 1 and pair.operations
     [entry] = [json.loads(line) for line in (controller.STATE / hold.OVERRIDES).read_text().splitlines()]
     assert entry["operator"] == "bob" and entry["operation"] == "down"
+
+
+@pytest.mark.parametrize("size", [6, 8])
+def test_six_and_eight_spark_clusters_enforce_hairpin_check_during_recovery(tmp_path, monkeypatch, size):
+    from runtime.host import discovery, placement
+    from runtime.host.test_fabric_groups import ring_cluster
+
+    monkeypatch.setattr(controller, "STATE", tmp_path / "state")
+    value = ring_cluster(size)
+    node.save(controller.STATE, "cluster.json", value)
+    hosts = [host["host"] for host in value["plan"]["spec"]["hosts"]]
+    directory = tmp_path / "state" / "deployments" / f"ring{size}"
+    lock = {
+        "id": "e" * 64, "backend": "compose", "selection": {"profile": f"test-tp{size}"},
+        "site": {"name": f"ring{size}", "ranks": [{"rank": r, "host": h} for r, h in enumerate(hosts)]},
+    }
+    lock["selection"].update(target_variant=None, model_repository="local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
+                             model_revision="0" * 40, release="dev-image")
+    installer.write(directory / "deployment.lock.json", lock)
+    installer.write(directory / "state.json", {"generation": 1, "operation": "up", "complete": True})
+    placement.record(controller.STATE, None, directory)
+    sparks = Sparks(hosts)
+    sparks.directory = directory.resolve()
+    for rank, host in enumerate(hosts):
+        sparks.documents[host] = {"state": "network-configured", "hostname": f"spark{rank}", "boot_id": BOOT}
+    sparks.running.update({rank: True for rank in range(size)})
+    sparks.running[1] = False
+    monkeypatch.setattr(discovery, "ssh", sparks.ssh)
+    recovery.update(directory, api_url="http://192.0.2.10:8000/v1")
+
+    checked = []
+
+    def hairpin_problem(slot=None):
+        checked.append(slot)
+        return f"rank {size - 1} (spark{size - 1}): the ConnectX hairpin setting is not in effect"
+
+    monkeypatch.setattr(controller, "_hairpin_problem", hairpin_problem)
+    clock = Clock()
+    applied = []
+    for _ in range(recovery.CONFIRMATIONS):
+        clock.advance(60)
+        result = run(clock, apply=applied.append)
+    assert applied == []
+    assert checked == [None]
+    assert result["state"] == "report"
+    assert result["finding"]["state"] == "hairpin"
+    assert result["finding"]["next_action"] == "on Node A: sudo sparkring hairpin"
+
+
+def test_api_health_supports_sglang_dead_signatures_and_health_generate_fallback():
+    import io
+
+    class Answer:
+        def __init__(self, status=200, body=b""):
+            self.status = status
+            self._body = body
+
+        def read(self, limit=-1):
+            return self._body[:limit] if limit >= 0 else self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    # SGLang /health 503 with SchedulerDead triggers immediate dead classification.
+    def sg_dead(url, timeout):
+        raise urllib.error.HTTPError(url, 503, "Service Unavailable", {}, io.BytesIO(b"SchedulerDead: worker exited"))
+    dead = recovery.api_health("http://192.0.2.10:30000/v1", opener=sg_dead, engine="sglang")
+    assert dead["ok"] is False and dead["dead"] is True and "SGLang" in dead["error"]
+
+    # SGLang /health 503 loading -> falls through to /health_generate -> TokenizerManager is dead triggers fatal crash.
+    probed = []
+
+    def sg_fallback_dead(url, timeout):
+        probed.append(url)
+        if url.endswith("/health"):
+            raise urllib.error.HTTPError(url, 503, "Service Unavailable", {}, io.BytesIO(b"loading weights"))
+        raise urllib.error.HTTPError(url, 500, "Internal Error", {}, io.BytesIO(b"TokenizerManager is dead"))
+    dead2 = recovery.api_health("http://192.0.2.10:30000/v1", opener=sg_fallback_dead, engine="sglang")
+    assert dead2["ok"] is False and dead2["dead"] is True
+    assert probed == ["http://192.0.2.10:30000/health", "http://192.0.2.10:30000/health_generate"]
+
+    # SGLang /health 404 -> /health_generate 200 counts as healthy.
+    probed.clear()
+
+    def sg_health_generate_ok(url, timeout):
+        probed.append(url)
+        if url.endswith("/health"):
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b""))
+        return Answer(200, b"ok")
+    ok = recovery.api_health("http://192.0.2.10:30000/v1", opener=sg_health_generate_ok, engine="sglang")
+    assert ok["ok"] is True and ok["dead"] is False
+    assert probed == ["http://192.0.2.10:30000/health", "http://192.0.2.10:30000/health_generate"]
+
+
+def test_generic_container_recovery_uses_process_liveness_or_optional_health_url(tmp_path, monkeypatch):
+    import io
+    from runtime.host import discovery, placement
+
+    # Process-only generic container: api_health never opens HTTP connections.
+    def fail_opener(url, timeout):
+        raise AssertionError(f"generic process-only container must not send HTTP probes: {url}")
+    proc = recovery.api_health(None, opener=fail_opener, engine="generic")
+    assert proc == {"ok": True, "status": None, "dead": False, "error": None}
+
+    # Generic container with custom health_url: 503 is NOT fatal (no false vLLM EngineDeadError restart).
+    seen_urls = []
+
+    def generic_503(url, timeout):
+        seen_urls.append(url)
+        raise urllib.error.HTTPError(url, 503, "Service Unavailable", {}, io.BytesIO(b""))
+    res = recovery.api_health(None, opener=generic_503, engine="generic", health_url="http://192.0.2.10:9090/ready")
+    assert res["ok"] is False and res["dead"] is False and seen_urls == ["http://192.0.2.10:9090/ready"]
+
+    # Full recovery.check() on a process-only generic deployment: running containers -> serving with zero HTTP probes;
+    # stopped worker -> partial -> restarts cleanly.
+    monkeypatch.setattr(controller, "STATE", tmp_path / "state")
+    value = cluster(2)
+    node.save(controller.STATE, "cluster.json", value)
+    hosts = [host["host"] for host in value["plan"]["spec"]["hosts"]]
+    directory = tmp_path / "state" / "deployments" / "exl3"
+    lock = {
+        "id": "g" * 64, "backend": "compose", "engine": "generic",
+        "selection": {"profile": "stock-generic", "target_variant": None, "model_repository": None,
+                      "model_revision": None, "release": "stock-generic"},
+        "site": {"name": "exl3", "ranks": [{"rank": r, "host": h} for r, h in enumerate(hosts)]},
+    }
+    installer.write(directory / "deployment.lock.json", lock)
+    installer.write(directory / "state.json", {"generation": 1, "operation": "up", "complete": True})
+    placement.record(controller.STATE, None, directory)
+    sparks = Sparks(hosts)
+    sparks.running.update({0: True, 1: True})
+    monkeypatch.setattr(discovery, "ssh", sparks.ssh)
+    monkeypatch.setattr(recovery, "api_health", lambda *a, **kw: pytest.fail("process-only generic must not call api_health"))
+    clock = Clock()
+    res_serving = recovery.check(now=clock, tunnel={})
+    assert res_serving["state"] == "serving"
+
+    # status_assessment also skips HTTP probing for process-only generic deployments.
+    dep = {"engine": "generic", "state": {"generation": 1, "operation": "up", "complete": True},
+           "api_url": None, "observations": [{"host": h, "result": sparks.observation(r)} for r, h in enumerate(hosts)]}
+    assessed = recovery.status_assessment(dep, [], {}, tunnel={})
+    assert assessed["state"] == "serving"
+
+    # When a worker container stops, recovery detects partial and restarts cleanly.
+    sparks.running[1] = False
+    applied = []
+    assert recovery.check(now=clock, apply=applied.append, tunnel={})["state"] == "confirming"
+    clock.advance(60)
+    monkeypatch.setenv("SPARKRING_LOG_DIR", str(tmp_path / "logs"))
+    recovery.check(now=clock, apply=applied.append, tunnel={})
+    assert applied == ["down", "up"]

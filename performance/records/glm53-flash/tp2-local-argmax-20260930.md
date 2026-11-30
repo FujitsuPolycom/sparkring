@@ -47,7 +47,7 @@ CUDA graphs, and change decode speed at 1 and 8 concurrent requests?
   drafting and no adaptive verification.
 - **Data exchanged per draft token and request:** full logits, 154,880 bytes
   sent per rank (77,440 bf16 values); local argmax, 8 bytes per rank.
-- **Correctness passes** ([`decode_passes.py`](tp2-local-argmax-20260930/programs/decode_passes.py)):
+- **Correctness passes** (``decode_passes.py`` (archived in `sparkring-pre-diet-20261129.bundle`)):
   24 prompts (7 code, 6 mathematics, 7 prose, 2 structured output, 2 tool
   calls), one request at a time, 512 output tokens with at least 256, token
   IDs returned by the server. Greedy passes use temperature 0; sampled passes
@@ -75,7 +75,7 @@ CUDA graphs, and change decode speed at 1 and 8 concurrent requests?
 
 ### Draft selection
 
-A CPU check ([`tiebreak_check.py`](tp2-local-argmax-20260930/programs/tiebreak_check.py))
+A CPU check (``tiebreak_check.py`` (archived in `sparkring-pre-diet-20261129.bundle`))
 runs the image's `LogitsProcessor.get_top_tokens` for both ranks on bf16
 logits rounded to coarse grids, with the head projection and all-gather
 replaced by the two vocabulary shards. Over 12,800 rows, 6,952 with tied
@@ -140,8 +140,8 @@ Mean and range of three runs per deployment, temperature 1.0:
 | 8 | Inter-token latency, p50 (ms) | 69.4 (68.2–70.4) | 70.5 (67.5–72.6) | 72.0 (68.3–77.0) |
 
 Per-run values, acceptance counts and pairwise divergence statistics are in
-[`results/summary.json`](tp2-local-argmax-20260930/results/summary.json),
-built by [`summarize.py`](tp2-local-argmax-20260930/programs/summarize.py).
+``results/summary.json`` (archived in `sparkring-pre-diet-20261129.bundle`),
+built by ``summarize.py`` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Conclusion
 

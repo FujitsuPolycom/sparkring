@@ -17,11 +17,11 @@ http://API_HOST:PORT/v1/sparkring/status/view
 
 - `API_HOST` is the deployment's first Spark, where its API serves: Node A
   for a model on positions starting at 0, Spark 2 for a model installed with
-  `--on 2,3` ([several models on one ring](install-reference.md#two-models-on-one-ring)).
+  `--on 2,3` ([several models on one ring](install-fabrics.md#two-models-on-one-ring)).
   A deployment installed with `--api-bind` serves only at that address.
 - `PORT` is the profile's API port, 8000, 8015 or 8020
-  ([ports by profile](install-reference.md#security-and-host-exposure)), or
-  the port that `--api-port` sets ([API endpoint](install-reference.md#api-endpoint)).
+  ([ports by profile](install-package.md#security-and-host-exposure)), or
+  the port that `--api-port` sets ([API endpoint](install-models.md#api-endpoint)).
 
 The card that `sparkring install` prints after `Model ready:` gives the exact
 address as `Model status:`. The page refreshes every 5 seconds while it is
@@ -55,7 +55,7 @@ Two settings tables need a note:
 - **Decode and speculation** ends with `Shared-memory reader window`: how long
   vLLM's waiting processes poll after each step before they sleep. It reads
   `2 ms (sparkring install --save-cpu)` with
-  [`--save-cpu`](install-reference.md#serving-settings) and
+  [`--save-cpu`](install-models.md#serving-settings) and
   `1 s (vLLM default)` without.
 
 ![Memory and disk space on each Spark](assets/dashboard-memory.png)

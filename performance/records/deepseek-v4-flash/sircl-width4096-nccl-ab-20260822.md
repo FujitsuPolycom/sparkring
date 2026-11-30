@@ -1,7 +1,7 @@
 # DeepSeek-V4-Flash-0731 width-4096 SIRCL/NCCL comparison
 
 Status: **research-only**. Machine-readable observations are in
-[`sircl-width4096-nccl-ab-20260822.json`](sircl-width4096-nccl-ab-20260822.json).
+``sircl-width4096-nccl-ab-20260822.json`` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Conditions
 

@@ -37,111 +37,20 @@
  */
 #include <stdint.h>
 
-#include "sircl_common.cuh"
+#include "sircl_p2p_common.cuh"
 
 namespace sircl_p2p {
 
-using namespace sircl;
-
-constexpr int kLine = 128;
-constexpr int kWaitLimitUs = 0;
-constexpr int kErrorTag = 1;
-constexpr int kErrorPeer = 2;
-constexpr int kErrorLane = 3;
-constexpr int kErrorKind = 4;
-constexpr int kErrorExpected = 5;
-constexpr int kErrorGot = 6;
-constexpr int kPoison = 7;
-constexpr uint32_t kKindFlag = 1;
-constexpr uint32_t kKindSlot = 2;
-constexpr uint32_t kKindSize = 3;
-constexpr uint32_t kNoLane = 255;
-constexpr uint32_t kLast = 1u << 31;
-constexpr uint32_t kPollsPerPoisonCheck = 64;
-
-/* One launch: a message's packs, n % 16, the channel's first item, the message's items, the peer's block
- * and the control line (device addresses), and the block offsets of the native layer's p2p_layout. Mirrors
- * sccl_p2p_args of src/kernelpack.h (120 bytes). */
+/* One launch: a message's packs, n % 16, the message's items, the peer's block, the control line and the
+ * channel's device counter pair ({seq, arrival}, 8 bytes), and the block offsets of the native layer's
+ * p2p_layout. Mirrors sccl_p2p_args of src/kernelpack.h (120 bytes). */
 struct P2PParams {
-  uint64_t data, block_base, ctrl_base, slot_bytes;
+  uint64_t data, block_base, ctrl_base, slot_bytes, counter_ptr;
   int32_t packs, tail, items, peer;
-  uint32_t first, slots, lanes, reserved;
+  uint32_t slots, lanes;
   uint64_t recv_off, send_off, flag_off, desc_off, ready_off, consumed_off, sent_off;
 };
 static_assert(sizeof(P2PParams) == 120, "P2PParams must match sccl_p2p_args");
-
-/* Spin until the word equals `expected` (system-scope acquire loads): 0 on a match, 1 after `limit_us`
- * microseconds (0: no limit), 2 as soon as the poison word is nonzero. */
-__device__ __forceinline__ uint32_t wait_eq_or_poison(uint64_t addr, uint32_t expected, uint64_t poison,
-                                                      uint32_t limit_us) {
-  const bool timed = limit_us != 0;
-  const uint64_t budget = (uint64_t)limit_us * 1000u;
-  const uint64_t start = globaltimer();
-  uint32_t polls = 0;
-  for (;;) {
-    if (ld_acquire_sys(addr) == expected) return 0;
-    polls += 1;
-    if (polls & (kPollsPerPoisonCheck - 1)) continue;
-    if (ld_relaxed_sys(poison) != 0) return 2;
-    if ((polls & (kPollsPerClockCheck - 1)) || !timed) continue;
-    if (globaltimer() - start >= budget) return 1;
-  }
-}
-
-/* Spin until the counter reaches `target` ((int32)(value - target) >= 0, so counters may wrap), with the
- * results and limits of wait_eq_or_poison. */
-__device__ __forceinline__ uint32_t wait_ge_or_poison(uint64_t addr, uint32_t target, uint64_t poison,
-                                                      uint32_t limit_us) {
-  const bool timed = limit_us != 0;
-  const uint64_t budget = (uint64_t)limit_us * 1000u;
-  const uint64_t start = globaltimer();
-  uint32_t polls = 0;
-  for (;;) {
-    if ((int32_t)(ld_acquire_sys(addr) - target) >= 0) return 0;
-    polls += 1;
-    if (polls & (kPollsPerPoisonCheck - 1)) continue;
-    if (ld_relaxed_sys(poison) != 0) return 2;
-    if ((polls & (kPollsPerClockCheck - 1)) || !timed) continue;
-    if (globaltimer() - start >= budget) return 1;
-  }
-}
-
-/* The failure record: every detail word, then the tag, then the poison word, each step after a fence. */
-__device__ __forceinline__ void fail(uint64_t ctrl, int32_t peer, uint32_t lane, uint32_t kind, uint32_t tag,
-                                     uint32_t expected, uint32_t got) {
-  st_relaxed_sys(ctrl + 4 * kErrorPeer, (uint32_t)peer);
-  st_relaxed_sys(ctrl + 4 * kErrorLane, lane);
-  st_relaxed_sys(ctrl + 4 * kErrorKind, kind);
-  st_relaxed_sys(ctrl + 4 * kErrorExpected, expected);
-  st_relaxed_sys(ctrl + 4 * kErrorGot, got);
-  fence_sc_sys();
-  st_relaxed_sys(ctrl + 4 * kErrorTag, tag);
-  fence_sc_sys();
-  st_relaxed_sys(ctrl + 4 * kPoison, 1u);
-}
-
-/* Copy `packs` packs from `src` to `dst`, U packs per thread per pass with the loads of a pass issued
- * together; kSystem reads pinned host memory at system scope. */
-template <int U, bool kSystem>
-__device__ __forceinline__ void copy_packs(uint64_t src, uint64_t dst, int32_t packs) {
-  const int32_t threads = (int32_t)blockDim.x;
-  const int32_t thread = (int32_t)threadIdx.x;
-  const int32_t last = packs - 1;
-  for (int32_t base = 0; base < packs; base += U * threads) {
-    uint4 words[U];
-#pragma unroll
-    for (int u = 0; u < U; ++u) {
-      const int32_t index = min(base + u * threads + thread, last);
-      const uint64_t at = src + (uint64_t)index * kPackBytes;
-      words[u] = kSystem ? ld_relaxed_sys_v4(at) : ld_global_v4(at);
-    }
-#pragma unroll
-    for (int u = 0; u < U; ++u) {
-      const int32_t index = base + u * threads + thread;
-      if (index < packs) st_global_v4(dst + (uint64_t)index * kPackBytes, words[u]);
-    }
-  }
-}
 
 __device__ __forceinline__ uint32_t header_of(int32_t item, int32_t items, int32_t count, int32_t tail) {
   uint32_t header = (uint32_t)count * kPackBytes;
@@ -149,17 +58,37 @@ __device__ __forceinline__ uint32_t header_of(int32_t item, int32_t items, int32
   return header;
 }
 
+/* Advance the channel's device sequence counter once every block of this launch has finished reading it and
+ * completed its items, unless the context is poisoned. Each channel runs on its own stream, so successive
+ * launches (eager or CUDA-graph replayed) execute strictly in order. */
+__device__ __forceinline__ void advance_counter(int32_t thread, uint64_t counter_ptr, uint32_t first, int32_t items,
+                                                uint64_t poison) {
+  __syncthreads();
+  if (thread == 0) {
+    fence_sc_gpu();
+    const uint32_t done = atom_add_relaxed_gpu(counter_ptr + 4u, 1u) + 1u;
+    if (done == gridDim.x) {
+      st_release_gpu(counter_ptr + 4u, 0u);
+      if (ld_relaxed_sys(poison) == 0) st_release_gpu(counter_ptr, first + (uint32_t)items);
+    }
+  }
+}
+
 template <int U>
 __device__ __forceinline__ void send(const P2PParams &a) {
   __shared__ uint32_t poisoned;
+  __shared__ uint32_t s_first;
   const int32_t thread = (int32_t)threadIdx.x;
   const int32_t last_thread = (int32_t)blockDim.x - 1;
+  if (thread == 0) s_first = ld_acquire_gpu(a.counter_ptr);
+  __syncthreads();
+  const uint32_t first = s_first;
   const uint64_t poison = a.ctrl_base + 4 * kPoison;
   const uint32_t limit_us = ld_relaxed_sys(a.ctrl_base + 4 * kWaitLimitUs);
   const int32_t slot_packs = (int32_t)(a.slot_bytes / kPackBytes);
   int32_t item = (int32_t)blockIdx.x;
   while (item < a.items) {
-    const uint32_t g = a.first + (uint32_t)item;
+    const uint32_t g = first + (uint32_t)item;
     const uint32_t m = g % a.slots;
     const uint32_t tag = g + 1u;
     if (thread == last_thread &&
@@ -184,18 +113,23 @@ __device__ __forceinline__ void send(const P2PParams &a) {
     }
     item += (int32_t)gridDim.x;
   }
+  advance_counter(thread, a.counter_ptr, first, a.items, poison);
 }
 
 template <int U>
 __device__ __forceinline__ void recv(const P2PParams &a) {
   __shared__ uint32_t poisoned;
+  __shared__ uint32_t s_first;
   const int32_t thread = (int32_t)threadIdx.x;
+  if (thread == 0) s_first = ld_acquire_gpu(a.counter_ptr);
+  __syncthreads();
+  const uint32_t first = s_first;
   const uint64_t poison = a.ctrl_base + 4 * kPoison;
   const uint32_t limit_us = ld_relaxed_sys(a.ctrl_base + 4 * kWaitLimitUs);
   const int32_t slot_packs = (int32_t)(a.slot_bytes / kPackBytes);
   int32_t item = (int32_t)blockIdx.x;
   while (item < a.items) {
-    const uint32_t g = a.first + (uint32_t)item;
+    const uint32_t g = first + (uint32_t)item;
     const uint32_t m = g % a.slots;
     const uint32_t tag = g + 1u;
     const uint64_t line = a.block_base + a.flag_off + (uint64_t)m * a.lanes * kLine;
@@ -227,6 +161,7 @@ __device__ __forceinline__ void recv(const P2PParams &a) {
     }
     item += (int32_t)gridDim.x;
   }
+  advance_counter(thread, a.counter_ptr, first, a.items, poison);
 }
 
 }  // namespace sircl_p2p

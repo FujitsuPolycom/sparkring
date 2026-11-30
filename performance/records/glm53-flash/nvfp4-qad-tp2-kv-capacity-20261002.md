@@ -15,7 +15,7 @@ checkpoint, `local-inference-lab/GLM-5.3-Flash-NVFP4` revision
   from a SparkRing package built from commit `682cedd6` (the ring-split change, merged to main as `1e5577d6`).
 - **Cluster:** Sparks 2 and 3 of a four-Spark ring, which share a direct
   cable and serve the model as a two-Spark tensor-parallel deployment (TP2)
-  ([two models on one ring](../../../docs/operations/install-reference.md#two-models-on-one-ring)).
+  ([two models on one ring](../../../docs/operations/install-fabrics.md#two-models-on-one-ring)).
 - **Image:** installer image `dev-20261001-kraken-cuda1342-nccl2323-status034`
   ([release selection](../../../runtime/releases/dev-20261001-kraken-cuda1342-nccl2323-status034/release.json)).
 - **Checkpoint:** `local-inference-lab/GLM-5.3-Flash-NVFP4` revision

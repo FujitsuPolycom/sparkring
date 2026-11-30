@@ -3,5 +3,5 @@
   "profile": "swift15-qwen38-flash-next-tp2",
   "checkpoint": null,
   "image_lock": "runtime/releases/dev-20261016-sparkcache-4a17f1f5198e-status038/installer-image.json",
-  "deployment": "7b776489e35558256e24ceef0d074977259d1cbd7391887b67420610acd9e72a"
+  "deployment": "313487f33b845b9f78b9008b364ab5fbb7934eea9005fc4c4094cf92597dbf74"
 }

@@ -75,7 +75,7 @@ off on this image wherever `sudo sparkring setup` recorded the fabric with
 its relay table, and on the prepared transport elsewhere.
 `--transport prepared`, `--transport nccl` and `--transport libsircl`
 (research-only) select the others
-([transport and receipts](../../../docs/operations/install-reference.md#transport-and-receipts)).
+([transport and receipts](../../../docs/operations/install-models.md#transport-and-receipts)).
 SIRCL sessions take the default tuning table
 [sircl-tuning-defaults.json](../../common/sircl-tuning-defaults.json), keyed to
 SIRCL 0.3.2, the image's build. Its measured rows are `pair`, `path-4`,

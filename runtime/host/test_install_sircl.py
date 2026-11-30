@@ -7,12 +7,15 @@ carries the receipt verdict and the summary card its Transport line.
 """
 import json
 from pathlib import Path
+import zipfile
 
 import pytest
 
-from runtime.common import fabric_document, installer
+from runtime.common import fabric_document, installer, serving
 from runtime.common.test_image_lock import sircl_lock
-from runtime.host import colour, controller, fabric, install_workflow as flow, relays
+from runtime.host import colour, controller, fabric, install_workflow as flow, node, relays, topology
+from runtime.host.test_appliance import nodes
+from runtime.host.test_hairpin_ring import document as hairpin_document
 from runtime.host.test_install_workflow import PROFILE, machine, sparks  # noqa: F401  (pytest fixtures)
 from scripts import sparkring
 
@@ -136,6 +139,221 @@ def test_the_nccl_transport_installs_on_a_pair_without_sircl(machine, capsys):  
     assert sparkring.main(["install", "--profile", PROFILE, "--yes", "--json", "--transport", "nccl",
                            "--nccl", "auto"]) == 3
     assert json.loads(capsys.readouterr().out)["field"] == "transport"
+
+
+def four_spark_path(shell, monkeypatch):
+    """The surveyed four-Spark path the DeepSeek experiment runs on, with its fabric document recorded.
+
+    ``shell`` is the test's simulated Sparks SSH boundary (the ``sparks``
+    fixture). Its two end Sparks have their closing link down, so the arc is a
+    path rather than a cycle; sparks 1 and 2 need the hairpin setting, and
+    every Spark joins the managed mesh the four-Spark profiles refer to.
+    """
+    found = nodes(4)
+    for rank, direction in ((0, "ccw_"), (3, "cw_")):
+        closing_link = {port["netdev"] for role, port in topology.endpoints(found[rank]).items()
+                        if role.startswith(direction)}
+        for interface in found[rank]["facts"]["interfaces"]:
+            if interface["name"] in closing_link:
+                interface["operstate"] = "DOWN"
+        reports = found[rank]["lldp"]["lldp"]["interface"]
+        found[rank]["lldp"]["lldp"]["interface"] = [row for row in reports if closing_link.isdisjoint(row)]
+    path = topology.build_spec(found, found[0]["node_id"])
+    for rank in (1, 2):
+        path["nodes"][rank]["hairpin"] = hairpin_document(path, rank)
+    value = {"name": "test", "plan": path}
+    node.save(controller.STATE, "cluster.json", value)
+    monkeypatch.setattr(controller, "collect", lambda _: value["plan"]["nodes"])
+    fabric_record, _ = fabric.prepare(value["plan"], cluster="test", marker=MARKER)
+    (controller.STATE / "fabric.json").write_text(fabric_document.encoded(fabric_record))
+    shell.mesh = lambda rank: {"reference": {"site_path": "/etc/sparkring/managed-mesh/site.json",
+                                             "site_sha256": "c" * 64, "plan_sha256": "d" * 64},
+                               "host_ip": f"192.0.2.{110 + rank}", "interface": "eth0",
+                               "unit": "sparkring-mesh.service"}
+
+
+def test_row_owned_prefill_is_a_locked_deepseek_sircl_experiment(machine, sparks, monkeypatch, capsys, tmp_path):  # noqa: F811
+    four_spark_path(sparks, monkeypatch)
+    request = ["install", "--profile", "deepseek-v41-flash-tp4", "--checkpoint", "1017",
+               "--image", serving.ROW_OWNED_PREFILL_IMAGE, "--transport", "sircl", "--nccl", "never", "--plan", "--json"]
+
+    assert sparkring.main(request) == 0
+    plain = json.loads(capsys.readouterr().out)
+    assert sparkring.main([*request, "--row-owned-prefill"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["deployment"] != plain["deployment"]
+    assert plan["serving"] == {"row_owned_prefill": True}
+    assert "--row-owned-prefill" in plan["checkpoint"]["command"]
+    saved = deployment(plan)
+    assert saved["transport"]["backend"] == "sircl" and saved["transport"]["nccl"] == "never"
+    assert saved["transport"]["group"]["name"] == "path-4"
+    assert saved["image_runtime"]["image_id"] == serving.ROW_OWNED_PREFILL_IMAGE_ID
+
+    for rank, (plain_spec, spec) in enumerate(zip(installer.specifications(deployment(plain)),
+                                                  installer.specifications(saved), strict=True)):
+        assert spec.entrypoint == plain_spec.entrypoint
+        assert "DS41_ROW_SHARD_PREFILL" not in plain_spec.environment
+        assert spec.environment["DS41_ROW_SHARD_PREFILL"] == "1"
+        assert "DS41_ROW_SHARD_INDEXER" not in plain_spec.environment
+        assert spec.environment["DS41_ROW_SHARD_INDEXER"] == "1"
+        for flag in (
+            "DS41_ROW_SHARD_COMPACT_ROUTES",
+            "DS41_ROW_SHARD_LOCAL_QUERIES",
+            "DS41_ROW_SHARD_KV_LATENTS",
+            "DS41_ROW_SHARD_COMPRESSOR_LATENTS",
+        ):
+            assert flag not in plain_spec.environment
+            assert spec.environment[flag] == "1"
+        assert spec.environment["VLLM_PLUGINS"].split(",") == [
+            *plain_spec.environment["VLLM_PLUGINS"].split(","), "ds41_row_shard"]
+        assert spec.environment["PYTHONPATH"].split(":") == [
+            "/opt/ds41_row_shard", "/opt/sparkring/toolchain/python", "/opt/sparkring/addons/python"]
+        assert spec.environment["VLLM_ENABLE_ROCE_ALLREDUCE"] == "0"
+        assert spec.environment["SIRCL_NCCL"] == "never"
+        assert spec.environment["SIRCL_FABRIC"] == "path:4"
+        assert "sircl" in spec.environment["VLLM_PLUGINS"].split(",")
+        assert spec.mounts[:2] == plain_spec.mounts[:2]
+        assert [(mount.target, mount.read_only) for mount in spec.mounts[:-2]] == [
+            (mount.target, mount.read_only) for mount in plain_spec.mounts]
+        plugin, adapter = spec.mounts[-2:]
+        assert (plugin.source, plugin.target, plugin.read_only) == (
+            saved["site"]["ranks"][rank]["repository"] + "/integrations/vllm/ds41_row_shard",
+            "/opt/ds41_row_shard", True)
+        assert (adapter.source, adapter.target, adapter.read_only) == (
+            saved["site"]["ranks"][rank]["repository"] + "/spark_transport/sircl/sparkring_sircl/vllm/adapter.py",
+            "/usr/local/lib/python3.12/dist-packages/sparkring_sircl/vllm/adapter.py", True)
+        assert "--enforce-eager" not in spec.command and "--disable-custom-all-reduce" in spec.command
+        plain_graphs = json.loads(plain_spec.command[plain_spec.command.index("--compilation-config") + 1])
+        graphs = json.loads(spec.command[spec.command.index("--compilation-config") + 1])
+        assert plain_graphs["cudagraph_mode"] == "FULL_AND_PIECEWISE"
+        assert graphs == {**plain_graphs, "mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"}
+        assert spec.command[spec.command.index("--max-cudagraph-capture-size") + 1] == "96"
+        assert ("--headless" in spec.command) == bool(rank)
+        assert serving.profile_value(spec.command, "context_length") == 262144
+        batch_tokens = spec.command.index("--max-num-batched-tokens") + 1
+        assert spec.command[batch_tokens] == plain_spec.command[batch_tokens] == "8192"
+        engram = json.loads(spec.command[spec.command.index("--engram-config") + 1])
+        assert engram == {"table_memory": "disk", "disk_resident_scales": True, "projection_tp": False}
+        draft = json.loads(spec.command[spec.command.index("--speculative-config") + 1])
+        assert draft["num_speculative_tokens"] == 5 and draft["enable_adaptive_verification"] is True
+
+    assert sparkring.main([*request, "--row-owned-prefill", "--chain-all-gather"]) == 0
+    chain = json.loads(capsys.readouterr().out)
+    assert chain["deployment"] != plan["deployment"]
+    assert chain["serving"] == {"row_owned_prefill": True, "chain_all_gather": True}
+    assert "--chain-all-gather" in chain["checkpoint"]["command"]
+    chain_lock = deployment(chain)
+    assert chain_lock["transport"] == saved["transport"]
+    for ring_spec, chain_spec in zip(installer.specifications(saved), installer.specifications(chain_lock), strict=True):
+        assert ring_spec.environment["SIRCL_GATHER_SCHEDULE"] == "ring"
+        assert chain_spec.environment == {
+            **ring_spec.environment,
+            "SIRCL_GATHER_SCHEDULE": "chain",
+            "SPARKRING_STATS_DEPLOYMENT": chain_lock["id"],
+        }
+        assert chain_spec.command == ring_spec.command
+
+    assert sparkring.main([*request, "--chain-all-gather"]) == 3
+    refused = json.loads(capsys.readouterr().out)
+    assert refused["field"] == "serving" and "requires --row-owned-prefill" in refused["message"]
+
+    # A shareable template repeats the install command that stages the plugin.
+    output = tmp_path / "template.zip"
+    installer.export(chain["deployment"], output, share=True)
+    with zipfile.ZipFile(output) as template:
+        text = template.read("README.txt").decode()
+    assert "sparkring install --profile deepseek-v41-flash-tp4 --checkpoint 1017" in text
+    assert "--transport sircl --nccl never --chain-all-gather --row-owned-prefill" in text
+
+    surveyed = len(sparks.surveys)
+    for extra, complaint in ((["--checkpoint", "original"], "requires --profile"),
+                             (["--image", "2026.10.2"], "requires --image"),
+                             (["--nccl", "auto"], "requires --transport sircl --nccl never"),
+                             (["--context-length", "262145"], "up to 262144 tokens")):
+        assert sparkring.main([*request, "--row-owned-prefill", *extra]) == 3
+        refused = json.loads(capsys.readouterr().out)
+        assert refused["field"] == "serving" and complaint in refused["message"]
+    assert len(sparks.surveys) == surveyed
+
+
+def test_expert_parallel_is_a_locked_deepseek_libsircl_experiment(machine, sparks, monkeypatch, capsys,  # noqa: F811
+                                                                 tmp_path):
+    """TP4+EP4 runs on the pinned image's libsircl layer, alone and with the row-owned prefill (R1)."""
+    four_spark_path(sparks, monkeypatch)
+    request = ["install", "--profile", "deepseek-v41-flash-tp4", "--checkpoint", "1017",
+               "--image", serving.ROW_OWNED_PREFILL_IMAGE, "--transport", "libsircl", "--plan", "--json"]
+
+    assert sparkring.main(request) == 0
+    plain = json.loads(capsys.readouterr().out)
+    assert "expert_parallel" not in (plain.get("serving") or {})
+    base = deployment(plain)["transport"]
+    assert base["backend"] == "libsircl" and base["group"]["name"] == "path-4"
+
+    assert sparkring.main([*request, "--expert-parallel"]) == 0
+    alone = json.loads(capsys.readouterr().out)
+    assert alone["serving"] == {"expert_parallel": True} and alone["deployment"] != plain["deployment"]
+    assert "--expert-parallel" in alone["checkpoint"]["command"]
+    plain_specs = installer.specifications(deployment(plain))
+    for base_spec, spec in zip(plain_specs, installer.specifications(deployment(alone)), strict=True):
+        assert spec.command[spec.command.index("--load-format") + 1] == "auto"
+        assert base_spec.command[base_spec.command.index("--load-format") + 1] == "b12x"
+        assert spec.command[-3:] == ("--enable-expert-parallel", "--all2all-backend", "allgather_reducescatter")
+        assert spec.command.count("--disable-custom-all-reduce") == 1
+        assert spec.environment["SIRCL_B12X_EP_MOE"] == "1" and "SIRCL_B12X_EP_MOE" not in base_spec.environment
+        assert spec.environment["VLLM_PLUGINS"].split(",") == [
+            name for name in base_spec.environment["VLLM_PLUGINS"].split(",") if name != "b12x_loader"]
+        assert "DS41_ROW_SHARD_PREFILL" not in spec.environment
+        # Expert parallelism alone keeps base/libsircl defaults.
+        for name in serving.EXPERT_PARALLEL_LINK:
+            assert spec.environment.get(name) == base_spec.environment.get(name)
+            assert base_spec.environment.get(name) != serving.EXPERT_PARALLEL_LINK[name]
+        assert [mount.target for mount in spec.mounts] == [mount.target for mount in base_spec.mounts]
+
+    assert sparkring.main([*request, "--expert-parallel", "--row-owned-prefill"]) == 0
+    combined = json.loads(capsys.readouterr().out)
+    assert combined["serving"] == {"expert_parallel": True, "row_owned_prefill": True}
+    assert combined["deployment"] not in (plain["deployment"], alone["deployment"])
+    r1 = deployment(combined)
+    assert "--expert-parallel" in combined["checkpoint"]["command"] and "--row-owned-prefill" in (
+        combined["checkpoint"]["command"])
+    for rank, (base_spec, spec) in enumerate(zip(plain_specs, installer.specifications(r1), strict=True)):
+        plugins = spec.environment["VLLM_PLUGINS"].split(",")
+        assert plugins == [*[name for name in base_spec.environment["VLLM_PLUGINS"].split(",")
+                             if name != "b12x_loader"], "ds41_row_shard"]
+        assert plugins[-2:] == ["libsircl", "ds41_row_shard"]
+        assert "b12x_loader" not in plugins
+        assert spec.environment["PYTHONPATH"].split(":") == [
+            "/opt/ds41_row_shard", "/opt/sparkring/toolchain/python", "/opt/sparkring/addons/python"]
+        for flag in ("DS41_ROW_SHARD_PREFILL", "DS41_ROW_SHARD_INDEXER", "DS41_ROW_SHARD_COMPACT_ROUTES",
+                     "DS41_ROW_SHARD_LOCAL_QUERIES", "DS41_ROW_SHARD_KV_LATENTS", "DS41_ROW_SHARD_COMPRESSOR_LATENTS"):
+            assert spec.environment[flag] == "1"
+        # The link geometry the transport sweep measured on this deployment.
+        assert {name: spec.environment[name] for name in serving.EXPERT_PARALLEL_LINK} == serving.EXPERT_PARALLEL_LINK
+        assert (spec.mounts[-2].target, spec.mounts[-2].read_only) == ("/opt/ds41_row_shard", True)
+        assert spec.mounts[-1].target.endswith("sparkring_sircl/vllm/adapter.py")
+        # The libsircl layer's own settings survive the serving settings.
+        assert spec.environment["SPARKRING_LIBSIRCL_LIBRARY"] == r1["transport"]["libsircl"]["library"]["path"]
+        assert spec.environment["LIBSIRCL_FAIL_STOP"] == "1"
+        assert spec.command[spec.command.index("--max-model-len") + 1] == "262144"
+        assert json.loads(spec.command[spec.command.index("--compilation-config") + 1])["cudagraph_mode"] == "FULL_DECODE_ONLY"
+
+    # A shareable template repeats the install command, with the transport the experiment runs on.
+    output = tmp_path / "template.zip"
+    installer.export(combined["deployment"], output, share=True)
+    with zipfile.ZipFile(output) as template:
+        readme = template.read("README.txt").decode()
+    assert "--transport libsircl --expert-parallel --row-owned-prefill" in readme
+    assert "sircl --nccl never" not in readme
+
+    surveyed = len(sparks.surveys)
+    for extra, complaint in ((["--transport", "sircl", "--nccl", "never"], "requires --transport libsircl"),
+                             (["--checkpoint", "original"], "requires --profile deepseek-v41-flash-tp4"),
+                             (["--context-length", "262145"], "up to 262144 tokens"),
+                             (["--chain-all-gather"], "which a libsircl deployment does not run")):
+        assert sparkring.main([*request, "--expert-parallel", "--row-owned-prefill", *extra]) == 3
+        refused = json.loads(capsys.readouterr().out)
+        assert refused["field"] == "serving" and complaint in refused["message"]
+    assert len(sparks.surveys) == surveyed
 
 
 def test_a_failed_receipt_check_is_reported_and_the_model_keeps_serving(sircl, monkeypatch, capsys):

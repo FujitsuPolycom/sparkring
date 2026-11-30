@@ -134,13 +134,6 @@ def test_adaptive_grids_have_independent_barrier_counters():
     assert 4096 + 4 * 9 not in addresses  # poison word must not alias a barrier
 
 
-def test_snapshot_is_distinct_from_weighted_tp4_bundle():
-    root = ROOT.parents[1]
-    mesh = root / "runtime/glm53-spark-mtp3-mesh/performance/transport/bundle-source/b12x_overlay/b12x/comm/roce/roce_oneshot.py"
-    assert hashlib.sha256(mesh.read_bytes()).hexdigest() != json.loads(
-        (BUNDLE / "manifest.json").read_text())["files"]["roce/roce_oneshot.py"]
-
-
 def test_packaged_hook_uses_absolute_posix_image_path():
     assert selector.startup_hook(Path("/opt/sparkring/transports")).splitlines()[0] == "/opt/sparkring/transports"
 

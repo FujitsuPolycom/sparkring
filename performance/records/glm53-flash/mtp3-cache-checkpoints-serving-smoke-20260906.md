@@ -33,7 +33,7 @@ asked for the color of a red or blue square, in red/blue/red order.
 ## Measurement
 
 The one-off Python HTTP client's source SHA-256 and complete API observations
-are retained in the [machine-readable record](mtp3-cache-checkpoints-serving-smoke-20260906.json).
+are retained in the `machine-readable record` (archived in `sparkring-pre-diet-20261129.bundle`).
 Elapsed times use `time.perf_counter` around request construction, response
 reading, and result checks. Start timestamps use `time.time`. Each duration
 is a single observation; no variance estimate or matched throughput comparison

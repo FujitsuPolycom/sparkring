@@ -153,8 +153,8 @@ publication record. The verifier rejects mismatched source or profile assets.
 The publication record is distribution evidence; use the generated profile
 receipt for launch admission.
 
-The default recipe is tested against the [published context manifest](fixtures/README.md).
-Default commands prepare matching publication inputs. A source-only
+The published context manifest fixture (`published-74275757-manifest.json.gz`) has
+been retired to the pre-diet Git bundle. Default commands prepare matching publication inputs. A source-only
 startup recipe needs its own image and context; changing `--lock` for just the
 verifier does not change the lock used by downstream profile launchers.
 

@@ -96,7 +96,7 @@ the MTP3 mesh. The separate
 [managed service](../../../runtime/glm53-spark-mtp3-mesh/MANAGED_MESH.md)
 regenerates canonical network commands, verifies ownership, supervises
 persistent markers, and authenticates four-rank readiness. Follow the
-[retained-image reproduction guide](../../../docs/GLM53_SPARK_MTP3_MESH_QUICKSTART.md)
+[retained-image reproduction guide](../../../profiles/glm53-spark-mtp3-managed-mesh-tp4/README.md)
 for that recipe's image, model, and transport configuration. For deployment
 with the shared serving image, use the
 [maintained TP4 guide](../../../profiles/glm53-flash-spark-tp4-dcp1-sparkcache/README.md).

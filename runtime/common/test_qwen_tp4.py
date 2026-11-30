@@ -238,10 +238,12 @@ def test_tp4_cache_compose_has_four_hosts_and_source_bound_feature_admission(sit
         compose.check_equivalence(spec, image, compose.compose_text(spec, image))
     inputs = compose.source_inventory(profile)
     assert "runtime/common/qwen_mesh.py" in inputs
-    assert "runtime/common/feature_candidate.py" in inputs
-    assert "runtime/images/compositions/lil-r37-shared/descriptor.json" in inputs
-    assert "profiles/qwen38-flash-next-qad-tp4/config.json" in inputs
+    assert "runtime/common/native_candidate.py" in inputs
+    assert "runtime/releases/shared-2026.09.3/publication.json" in inputs
     assert "profiles/qwen38-flash-next-qad-tp4/sparkcache.json" in inputs
+    # Scoped inventory omits unrelated configs and legacy R37 composition descriptors.
+    assert "profiles/qwen38-flash-next-qad-tp4/config.json" not in inputs
+    assert "runtime/images/compositions/lil-r37-shared/descriptor.json" not in inputs
     manifest, files = compose.build(profile, site)
     phases = {phase["id"]: phase for phase in coordinator.plan(manifest, files, "start")["phases"]}
     assert len(phases["preflight"]["actions"]) == 4

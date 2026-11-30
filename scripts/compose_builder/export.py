@@ -456,7 +456,7 @@ def profile_data(profile_id, image_runtime=None, image_option=None, image_lock_v
         "checkpoints": checkpoints,
         "example_site": example,
         "inputs": inputs,
-        "identity_inventory": compose.identity_inventory(inputs),
+        "identity_inventory": compose.identity_inventory(inputs, profile_id=profile_id),
         "options": options,
     }
 

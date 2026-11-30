@@ -20,6 +20,9 @@ ncclResult_t sirclSetWaitRegime(ncclComm_t comm, const char *regime);
  * between a call that sizes it and the next: the output is whole only when
  * *needed <= length, and a caller retries with a larger buffer otherwise. */
 ncclResult_t sirclGetReceipt(ncclComm_t comm, char *out, size_t length, size_t *needed);
+/* Note: MoE-specific SIRCL-EP entry points (sirclEpWorkspaceBytes, sirclEpDispatch,
+ * sirclEpCombine) live in the companion libsircl_ep.so library (see sircl_ep.h), keeping
+ * libnccl.so.2 (libsircl.so) strictly pure NCCL + generic P2P/alltoall. */
 #ifdef __cplusplus
 }
 #endif

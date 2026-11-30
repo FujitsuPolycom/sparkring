@@ -131,7 +131,7 @@ from pathlib import Path
 from types import CodeType, FunctionType, ModuleType
 
 PLUGIN_NAME = "glm_dcp_decode_comm"
-PLUGIN_VERSION = "2.0.3"
+PLUGIN_VERSION = "2.0.4"
 MARKER = "__glm_dcp_decode_comm__"
 HELPER_PREFIX = "_glm_dcp_decode_comm_"
 IMAGE = "816c6d6a7e96"
@@ -324,7 +324,7 @@ FILE_CHECKS: tuple[FileCheck, ...] = (
               "ec1b3e9d71347ef04f267869ff8aa4a02a1f2001627de02b8eb7cb5b43fc8c9d",
               "the scatter kernel whose wire protocol _scatter_pack_cute.py restates"),
     FileCheck("sparkring_sircl", "oneshot/_roce_proxy.c",
-              "09db871538819191838bc17d6aafe8bc436c2af505263b609851f6062d9f025b",
+              "6b367e194b9f6b58c96544be8b1159ed8d5d2f7b9e5b69eb9b7a4cef475611ea",
               "the progress thread's op code 3: chunk p to peer p on p's lanes, no later phase"),
     FileCheck("sparkring_sircl", "oneshot/_compile.py",
               "6b2378acc34032e19b07159a4a1d3fc034f4cea898dbd40577b0bb42891839b1",
@@ -344,7 +344,7 @@ FILE_CHECKS: tuple[FileCheck, ...] = (
               "communication stream wraps; the dcp_all_to_all and dcp_b12x_transport shims installed for a "
               "DCP group with a session"),
     FileCheck("sparkring_sircl", "vllm/adapter.py",
-              "ebe9b323907ca659f9b5222a9204e46b6b84ea06d734c48eeb014e92368aeb31",
+              "de2f4ecf6ec5a0a9415467e1a33e80b34cbd40d9c6ab4349666d1ac806084d59",
               "GroupAdapter keeps a DCP group's SirclDcpCollectives in .dcp and its runtime in .session; "
               "live_adapters"),
     FileCheck("sparkring_sircl", "vllm/dcp_collectives.py",
@@ -682,7 +682,9 @@ class PatchOnImport(importlib.abc.MetaPathFinder):
         active.add(fullname)
         try:
             spec = None
-            for finder in list(sys.meta_path):
+            meta_path = list(sys.meta_path)
+            start = meta_path.index(self) + 1 if self in meta_path else 0
+            for finder in meta_path[start:]:
                 find_spec = getattr(finder, "find_spec", None)
                 if finder is self or find_spec is None:
                     continue

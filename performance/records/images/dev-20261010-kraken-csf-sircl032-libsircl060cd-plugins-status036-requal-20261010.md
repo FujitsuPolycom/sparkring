@@ -23,7 +23,7 @@ evidence ran on.
 |---|---|
 | Name | `dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036` |
 | Image ID | `sha256:d52737a109e083d3eef05c0fc0db4d09fc1bf34485a13467382130963ecfe66b` |
-| v3 lock | [installer-image.json](dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036-requal-20261010/installer-image.json), SHA-256 `ed4332d92f03086f60679f7e4e78e053a5c08c899ecd56a4c809afccbee8598d`, 13 profiles |
+| v3 lock | `installer-image.json` (archived in `sparkring-pre-diet-20261129.bundle`), SHA-256 `ed4332d92f03086f60679f7e4e78e053a5c08c899ecd56a4c809afccbee8598d`, 13 profiles |
 | Source | commit `d3d3315863a63e3e5848acbc47d788251a32278d` |
 | Base | `sha256:aba309e4610c711fda219ed7478a1d68d9bf16dfbd83a0653e32afcbd8f0106f` (release 2026.10.1's image); delta archive 38.9 MB, SHA-256 `63a3d98e…` |
 
@@ -117,7 +117,7 @@ contains the expected answer.
 completed in 668 s; the known-answer requests passed 3 of 3; `sparkring check` passed, with the transport verdict
 as expected (SIRCL carries every collective). One measured start, 12:55 UTC,
 with the CSF starts' metrics and GPU clocks not locked
-([start](dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036-requal-20261010/d52737a109e0-glm53-nvfp4-tp8-start1/tables.txt)):
+(`start` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Context | Aggregate decode tok/s at 1 / 2 / 4 / 8 streams | Engine steps/s at 1 / 2 / 4 / 8 streams |
 |---|---|---|
@@ -130,7 +130,7 @@ Time to first token: 10.60 s at 8k, 12.63 s at 16k, 26.01 s at 32k.
 ### CSF TP4 starts
 
 Decode engine steps/s
-([starts](dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036-requal-20261010/),
+(`starts` (archived in `sparkring-pre-diet-20261129.bundle`),
 `compare_starts.py`):
 
 | Context | Streams | `1a8c10354eb0` start 1 | `1a8c10354eb0` start 2 | `d52737a109e0` start 1 | `d52737a109e0` start 2 | Mean against mean |

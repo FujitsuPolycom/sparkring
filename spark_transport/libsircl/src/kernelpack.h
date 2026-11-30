@@ -110,14 +110,14 @@ _Static_assert(sizeof(sccl_link_args) == 176, "sccl_link_args must match the lin
  * for at most SCCL_P2P_MAX_THREADS threads per block. */
 enum { SCCL_P2P_MAX_UNROLL = 8, SCCL_P2P_MAX_THREADS = 512, SCCL_P2P_MIN_THREADS = 64 };
 /* One point-to-point launch: the message (`data`, a 16-byte-aligned device address; `packs` 16-byte packs;
- * `tail` its bytes modulo 16), the channel's first item and the message's items, the peer's block and the
- * control line of the channel arena (device addresses), the peer, the slot geometry and the block offsets of
- * the native layer's p2p_layout (receive, send, flag, desc, ready, consumed, sent). Mirrors the device-side
+ * `tail` its bytes modulo 16), the message's items, the peer's block, the control line and the channel's
+ * device counter pair ({seq, arrival}, 8 bytes), the peer, the slot geometry and the block offsets of the
+ * native layer's p2p_layout (receive, send, flag, desc, ready, consumed, sent). Mirrors the device-side
  * P2PParams (120 bytes). */
 typedef struct {
-  uint64_t data, block_base, ctrl_base, slot_bytes;
+  uint64_t data, block_base, ctrl_base, slot_bytes, counter_ptr;
   int32_t packs, tail, items, peer;
-  uint32_t first, slots, lanes, reserved;
+  uint32_t slots, lanes;
   uint64_t recv_off, send_off, flag_off, desc_off, ready_off, consumed_off, sent_off;
 } sccl_p2p_args;
 _Static_assert(sizeof(sccl_p2p_args) == 120, "sccl_p2p_args must match the point-to-point pack's P2PParams");

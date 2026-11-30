@@ -13,8 +13,8 @@ import re
 import uuid
 import zipfile
 
-from runtime.common import (compose, derived_checkpoint, distribution, fabric_layout, installer_image, process_lock,
-                            profiles, serving, setup, tp2)
+from runtime.common import (atomic_io, compose, derived_checkpoint, distribution, engine_adapter, fabric_layout,
+                            installer_image, process_lock, profiles, serving, setup, stock_image, tp2)
 from scripts import deploy_engine
 
 ROOT = profiles.ROOT
@@ -38,11 +38,8 @@ SUPPORTED = frozenset((*INSTALLABLE, *GLM_LEGACY.values(), *GLM_NO_CACHE.values(
 
 
 def write(path, value):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with path.open("x", encoding="utf-8", newline="\n") as stream:
-        stream.write(value if isinstance(value, str) else compose.encoded(value))
-    path.chmod(0o600)
+    text = value if isinstance(value, str) else compose.encoded(value)
+    atomic_io.atomic_write_text(path, text, mode=0o600, exclusive=True, dir_mode=0o700)
 
 
 def read(path):
@@ -328,14 +325,25 @@ def backend(card):
     return "glm-managed" if card["profile"] in (GLM_LEGACY[4], GLM_NO_CACHE[4]) else "compose"
 
 
+def adapter_of(lock):
+    """Resolve the ``EngineAdapter`` that owns ``lock`` (defaulting to ``VllmAdapter`` for legacy locks)."""
+    return engine_adapter.detect_engine(lock)
+
+
+def engine_of(lock):
+    """Canonical engine name (``vllm``, ``sglang``, ``generic``) of deployment lock ``lock``."""
+    return adapter_of(lock).name
+
+
 def make_lock(profile, raw_site, revision, bundle_sha256, variant=None, *, image_runtime=None, settings=None,
-              transport=None):
+              transport=None, engine=None):
     """The deployment lock of one request.
 
     ``transport`` is the ``transport`` section of a deployment on SIRCL ring
     sessions (``runtime/common/transport.py``, ``section``); a lock without
     one runs on the prepared transport of its image, as every lock made
-    before the section existed does.
+    before the section existed does. ``engine`` optionally pins the
+    ``EngineAdapter`` name (``vllm``, ``sglang``, ``generic``).
     """
     if profile not in SUPPORTED:
         raise ValueError(f"The installer does not deploy {profile}; 'sparkring models' marks the profiles it installs, "
@@ -356,6 +364,8 @@ def make_lock(profile, raw_site, revision, bundle_sha256, variant=None, *, image
     value = {"schema": "sparkring-install-lock/v1", "selection": card, "site": site,
              "site_input": raw_site, "source_revision": revision, "bundle_sha256": bundle_sha256,
              "backend": selected_backend}
+    if engine is not None:
+        value["engine"] = engine_adapter.get_engine_adapter(engine).name
     if image_runtime is not None:
         value["image_runtime"] = image_runtime
     if settings:
@@ -374,14 +384,115 @@ def make_lock(profile, raw_site, revision, bundle_sha256, variant=None, *, image
     elif card["profile"] in compose.FABRIC_PROFILES:
         raise ValueError(f"{card['profile']} runs only on SIRCL ring sessions; its deployment needs a transport "
                          "section")
+    serving.check_row_owned_prefill(settings, (profile, card["target_variant"]), image_runtime, value.get("transport"))
+    serving.check_expert_parallel(settings, (profile, card["target_variant"]), image_runtime, value.get("transport"))
+    value["id"] = compose.digest(compose.encoded(value))
+    return value
+
+
+def make_stock_lock(
+    name,
+    image,
+    facts,
+    arguments,
+    *,
+    engine,
+    reference,
+    rows,
+    routes,
+    host_library,
+    version,
+    directory,
+    model_path=None,
+    positions=None,
+    ring_only=False,
+    health_url=None,
+    gid_index=None,
+    extra_env=None,
+):
+    """Build a stock-image deployment lock backed by an explicit ``EngineAdapter``.
+
+    Supports ``vllm``, ``sglang``, and ``generic`` (ExLlamaV3, PyTorch DDP/FSDP,
+    custom NCCL containers) so ``specifications()``, ``rendered()``,
+    ``connection()``, ``memory_settle``, ``recovery``, and ``dashboard`` can
+    handle them uniformly without assuming vLLM.
+    """
+    adapter = engine_adapter.get_engine_adapter(engine)
+    if not rows or len(rows) != len(routes):
+        raise ValueError("Stock lock requires one site row and one route map per rank")
+    ranks = []
+    for rank, row in enumerate(rows):
+        entry = {
+            "rank": rank,
+            "host": row["host"],
+            "management_ip": row.get("management_ip") or row["fabric_ip"],
+            "host_ip": row["fabric_ip"],
+            "fabric_ip": row["fabric_ip"],
+            "interface": row["interface"],
+        }
+        if row.get("gid_index") is not None:
+            entry["gid_index"] = row["gid_index"]
+        elif row.get("gid") is not None:
+            entry["gid"] = row["gid"]
+        if model_path is not None:
+            entry["model"] = model_path
+        ranks.append(entry)
+    stock_payload = {
+        "engine": adapter.name,
+        "image": image,
+        "facts": facts,
+        "arguments": list(arguments),
+        "reference": reference,
+        "routes": list(routes),
+        "host_library": host_library,
+        "version": version,
+        "directory": directory,
+        "model_path": model_path,
+        "positions": list(positions) if positions is not None else list(range(len(rows))),
+        "ring_only": bool(ring_only),
+    }
+    if gid_index is not None:
+        stock_payload["gid_index"] = gid_index
+    if extra_env:
+        stock_payload["extra_env"] = dict(extra_env)
+    if health_url:
+        stock_payload["health_url"] = health_url
+    value = {
+        "schema": "sparkring-stock-lock/v1",
+        "backend": "compose",
+        "engine": adapter.name,
+        "selection": {
+            "profile": f"stock-{adapter.name}",
+            "target_variant": None,
+            "nodes": len(rows),
+            "image_id": image.get("Id") or reference,
+            "image_reference": reference,
+            "release": f"stock-{adapter.name}",
+            "model_repository": None,
+            "model_revision": None,
+        },
+        "site": {
+            "name": name,
+            "ranks": ranks,
+            "placement": stock_payload["positions"],
+        },
+        "stock": stock_payload,
+    }
+    if health_url:
+        value["health_url"] = health_url
     value["id"] = compose.digest(compose.encoded(value))
     return value
 
 
 def validate(lock):
+    if lock.get("schema") == "sparkring-stock-lock/v1" and "stock" in lock:
+        candidate = {k: v for k, v in lock.items() if k != "id"}
+        if compose.digest(compose.encoded(candidate)) != lock.get("id"):
+            raise ValueError("Stock deployment lock changed; regenerate the deployment plan")
+        return lock
     expected = make_lock(lock["selection"]["profile"], lock["site_input"], lock["source_revision"],
                          lock["bundle_sha256"], lock["selection"]["target_variant"], image_runtime=lock.get("image_runtime"),
-                         settings=lock.get("serving"), transport=lock.get("transport"))
+                         settings=lock.get("serving"), transport=lock.get("transport"), engine=lock.get("engine"))
     if expected != lock:
         raise ValueError("Deployment lock or its profile/release inputs changed; initialize a new deployment")
     return lock
@@ -390,8 +501,9 @@ def validate(lock):
 def load(directory):
     directory = Path(directory).resolve()
     lock = validate(read(directory / "deployment.lock.json"))
-    if hashlib.sha256((directory / "source.bundle").read_bytes()).hexdigest() != lock["bundle_sha256"]:
-        raise ValueError("Source bundle differs from the deployment lock")
+    if lock.get("schema") != "sparkring-stock-lock/v1":
+        if hashlib.sha256((directory / "source.bundle").read_bytes()).hexdigest() != lock["bundle_sha256"]:
+            raise ValueError("Source bundle differs from the deployment lock")
     return lock
 
 
@@ -456,6 +568,46 @@ def specifications(lock, *, receipt=None, local=False, only_rank=None):
     card, site = lock["selection"], lock["site"]
     if lock["backend"] != "compose":
         raise ValueError("Managed GLM Compose files are produced by its existing staging lifecycle")
+    if "stock" in lock:
+        stock = lock["stock"]
+        adapter = adapter_of(lock)
+        rows = site["ranks"]
+        master = rows[0].get("fabric_ip") or rows[0]["host_ip"]
+        extra_env = dict(stock.get("extra_env") or {})
+        health_url = lock.get("health_url") or stock.get("health_url")
+        if health_url and engine_adapter.HEALTH_URL_ENV not in extra_env:
+            extra_env[engine_adapter.HEALTH_URL_ENV] = health_url
+        target_ranks = [only_rank] if only_rank is not None else list(range(len(rows)))
+        specs = []
+        for rank in target_ranks:
+            row = rows[rank]
+            spec = stock_image.rank_spec(
+                stock["image"],
+                stock.get("facts"),
+                stock.get("arguments") or (),
+                name=site["name"],
+                reference=stock.get("reference") or card["image_id"],
+                rank=rank,
+                row=row,
+                master=master,
+                size=len(rows),
+                routes=stock["routes"][rank],
+                host_library=stock["host_library"],
+                version=stock["version"],
+                model_path=stock.get("model_path"),
+                directory=stock["directory"],
+                gid_index=stock.get("gid_index"),
+                positions=stock.get("positions"),
+                ring_only=bool(stock.get("ring_only", False)),
+                engine=adapter.name,
+                extra_env=extra_env or None,
+            )
+            specs.append(replace(
+                spec,
+                name=container_name(lock, rank),
+                labels={**spec.labels, **container_labels(lock, rank)},
+            ))
+        return specs
     from runtime.common import installer_image as image_locks
     rendered_by_compose = (card["profile"] in compose.SUPPORTED or card["profile"] in compose.FABRIC_PROFILES
                            or card["profile"] in image_locks.NOT_SHARED)
@@ -504,8 +656,12 @@ def container_name(lock, rank):
 
 
 def container_labels(lock, rank):
-    """Labels on a Compose deployment's containers: its lock ID and the rank."""
-    return {compose.LABEL: lock["id"], "io.sparkring.rank": str(rank)}
+    """Labels on a Compose deployment's containers: its lock ID, rank, and (when non-default) engine adapter."""
+    labels = {compose.LABEL: lock["id"], "io.sparkring.rank": str(rank)}
+    engine = engine_of(lock)
+    if "engine" in lock or engine != "vllm":
+        labels[engine_adapter.ENGINE_LABEL] = engine
+    return labels
 
 
 def containers(lock):
@@ -523,8 +679,41 @@ def rendered(lock):
     return files
 
 
+def _command_connection(args, lock, *, environment=None):
+    """Extract ``(port, model, api_url, health_url)`` from rank-0 command & environment via ``EngineAdapter``."""
+    adapter = adapter_of(lock)
+    raw_port = engine_adapter._flag_value(args, "--port")
+    port = int(raw_port) if raw_port is not None else None
+    model = (
+        engine_adapter._flag_value(args, "--served-model-name")
+        or (engine_adapter._flag_value(args, "--model-path") if adapter.name == "sglang" else None)
+        or (lock.get("selection") or {}).get("profile")
+        or lock["site"]["name"]
+    )
+    site = lock["site"]
+    host_ip = ((lock.get("serving") or {}).get("api_bind") or site.get("api_address")
+               or site["ranks"][0].get("management_ip") or site["ranks"][0].get("host_ip"))
+    health_url = (
+        lock.get("health_url")
+        or (lock.get("stock") or {}).get("health_url")
+        or (environment or {}).get(engine_adapter.HEALTH_URL_ENV)
+    )
+    if adapter.name == "generic":
+        api_url = health_url or (f"http://{host_ip}:{port}" if port is not None and host_ip else None)
+    else:
+        if port is None:
+            port = stock_image.API_PORT
+        api_url = f"http://{host_ip}:{port}/v1"
+    result = {"api_url": api_url, "model": model, "port": port}
+    if "engine" in lock or adapter.name != "vllm":
+        result["engine"] = adapter.name
+    if health_url:
+        result["health_url"] = health_url
+    return result
+
+
 def connection(lock):
-    """The API of the deployment: ``api_url``, the served ``model`` and the ``port``.
+    """The API of the deployment: ``api_url``, the served ``model``, ``port``, and ``engine``.
 
     The API answers on the API rank at the deployment's port (serving setting
     ``api_port``, else the profile's). Its address is the listen address
@@ -532,18 +721,22 @@ def connection(lock):
     LAN address, or Spark 2's for a half on Sparks 2 and 3), else the API
     rank's management address. SparkRing's own checks use this URL; an address
     named for display (runtime.host.api_endpoint) never replaces it here.
+    For generic containers without an HTTP port, ``api_url`` is the optional
+    ``health_url`` (``SPARKRING_HEALTH_URL``) or None.
     """
     if lock["backend"] in ("glm-managed", "glm-existing-mesh"):
         from runtime.common import glm_tp4
         port = int(glm_tp4.DEFAULTS["PORT"])
         model = "GLM-5.3-Flash-NVFP4-" + ("QAD" if lock["selection"]["target_variant"] == "nvfp4-qad" else "Spark") + "-TP4"
-    else:
-        args = specifications(lock, only_rank=0)[0].command
-        port = int(args[args.index("--port") + 1])
-        model = args[args.index("--served-model-name") + 1]
-    host_ip = ((lock.get("serving") or {}).get("api_bind")
-               or lock["site"].get("api_address", lock["site"]["ranks"][0]["management_ip"]))
-    return {"api_url": f"http://{host_ip}:{port}/v1", "model": model, "port": port}
+        host_ip = ((lock.get("serving") or {}).get("api_bind")
+                   or lock["site"].get("api_address", lock["site"]["ranks"][0]["management_ip"]))
+        result = {"api_url": f"http://{host_ip}:{port}/v1", "model": model, "port": port}
+        engine = engine_of(lock)
+        if "engine" in lock or engine != "vllm":
+            result["engine"] = engine
+        return result
+    spec = specifications(lock, only_rank=0)[0]
+    return _command_connection(spec.command, lock, environment=spec.environment)
 
 
 def recorded_connection(directory, lock):
@@ -554,15 +747,11 @@ def recorded_connection(directory, lock):
     package no longer lists (after a package change, or a record of a
     research entry). The deployment directory keeps the command that ran in
     ``rank0/container.json`` (``rendered``), whose ``--port`` and
-    ``--served-model-name`` are what a reader of the record needs.
+    ``--served-model-name`` (or SGLang/generic metadata) are what a reader of
+    the record needs.
     """
-    args = read(Path(directory) / "rank0" / "container.json")["command"]
-    port = int(args[args.index("--port") + 1])
-    model = args[args.index("--served-model-name") + 1]
-    site = lock["site"]
-    host_ip = ((lock.get("serving") or {}).get("api_bind") or site.get("api_address")
-               or site["ranks"][0]["management_ip"])
-    return {"api_url": f"http://{host_ip}:{port}/v1", "model": model, "port": port}
+    record = read(Path(directory) / "rank0" / "container.json")
+    return _command_connection(record.get("command") or (), lock, environment=record.get("environment"))
 
 
 def operation_plan(lock, action):
@@ -769,8 +958,8 @@ def status(directory):
     directory = Path(directory)
     lock = load(directory)
     state = read(directory / "state.json") if (directory / "state.json").exists() else {"operation": "not started", "complete": False}
-    result = {"profile": lock["selection"]["profile"], "state": state,
-              "deployment_id": lock["id"], "source_revision": lock["source_revision"],
+    result = {"profile": lock["selection"]["profile"], "engine": engine_of(lock), "state": state,
+              "deployment_id": lock["id"], "source_revision": lock.get("source_revision"),
               "image_id": lock["selection"]["image_id"], "image_reference": lock["selection"]["image_reference"],
               "live_observed": False, "hosts": [r["host"] for r in lock["site"]["ranks"]],
               **identity(lock), **connection(lock)}
@@ -816,11 +1005,25 @@ def export(directory, output, *, share=False):
         flags = "".join(" " + serving.label(name, value) for name, value in sorted(settings.items()))
         files["site.example.json"] = compose.encoded(example)
         files["profile.json"] = compose.encoded(lock["selection"])
-        files["README.txt"] = ("Portable profile template, not a configured deployment. Fill site.example.json, then run "
-                               "sparkring init --profile " + lock["selection"]["profile"] + " --site site.example.json"
-                               + (" --image-lock image-lock.json" if runtime else "") + flags + ".\n"
-                               "Compose files below contain example hosts/paths. Re-render for your site. A separate "
-                               "Compose project runs on each rank; Compose alone does not configure RDMA or coordinate hosts.\n")
+        if settings.get(serving.ROW_OWNED_PREFILL):
+            # Expert parallelism runs on libsircl, whose transport names the
+            # library and needs no --nccl; the tensor-parallel experiment runs
+            # on SIRCL's own sessions with NCCL off.
+            transport_flags = (" --transport libsircl" if settings.get(serving.EXPERT_PARALLEL)
+                               else " --transport sircl --nccl never")
+            files["README.txt"] = (
+                "Configure a four-Spark path with sparkring setup. Then run sudo sparkring install --profile "
+                + lock["selection"]["profile"] + " --checkpoint " + lock["selection"]["target_variant"]
+                + " --image " + runtime["name"] + transport_flags + flags + ".\n"
+                "The installer stages the plugin and SIRCL adapter from its retained source checkout on every rank. "
+                "The Compose files show the resulting rank settings with example paths.\n"
+            )
+        else:
+            files["README.txt"] = ("Portable profile template, not a configured deployment. Fill site.example.json, then run "
+                                   "sparkring init --profile " + lock["selection"]["profile"] + " --site site.example.json"
+                                   + (" --image-lock image-lock.json" if runtime else "") + flags + ".\n"
+                                   "Compose files below contain example hosts/paths. Re-render for your site. A separate "
+                                   "Compose project runs on each rank; Compose alone does not configure RDMA or coordinate hosts.\n")
         if settings:
             files["README.txt"] += "Serving settings, applied in the Compose files in place of the profile's values:" + flags + ".\n"
         if runtime:
@@ -836,11 +1039,13 @@ def export(directory, output, *, share=False):
             files.update(rendered(lock))
         else:
             files["README.txt"] += "Managed GLM exports Compose at staging; retain its managed lifecycle for start/stop.\n"
-    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED) as archive:
-        for name, text in files.items():
-            archive.writestr(name, text)
-        if not share:
-            archive.write(Path(directory) / "source.bundle", "source.bundle")
-            files["source.bundle"] = ""
-    output.chmod(0o600)
+    def _write_archive(stream):
+        with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, text in files.items():
+                archive.writestr(name, text)
+            if not share:
+                archive.write(Path(directory) / "source.bundle", "source.bundle")
+                files["source.bundle"] = ""
+
+    atomic_io.atomic_write_stream(output, _write_archive, mode=0o600, exclusive=True)
     return {"path": str(output), "shareable_template": share, "files": sorted(files)}

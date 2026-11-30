@@ -50,7 +50,7 @@ The install plan follows `derivation.parent_release` and
 [install_space.py](../host/install_space.py)): a Spark holding any image of
 that chain lacks only the layers added after it, and the plan counts them from
 the difference of the two locks' `image_bytes` and `download_bytes`
-([storage](../../docs/operations/install-reference.md#downloads-storage-and-outbound-hosts)).
+([storage](../../docs/operations/install-storage.md#downloads-storage-and-outbound-hosts)).
 The plan relies on each derived image keeping its parent's layers unchanged
 and adding its own on top, as `docker build` on the parent image produces
 them.
@@ -151,7 +151,7 @@ inherited SHA-256 `None`, and the parent receipt must not record it.
 tool-result policy as a vLLM module and pins the `serving.py` that installs it.
 [derive_glm53_plugins.py](derive_glm53_plugins.py) adds the GLM-5.3 vLLM
 general plugins `glm_dsa_indexer_split` and `glm53full_speedups` 1.1.0 and
-`glm_dcp_decode_comm` 2.0.3 with their dist-info directories and names all
+`glm_dcp_decode_comm` 2.0.4 with their dist-info directories and names all
 three in `Layer.plugins`.
 
 The derived lock has its parent lock's schema. A parent with a

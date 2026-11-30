@@ -83,7 +83,7 @@ A communicator of W ranks (1 to 8) owns one SIRCL ring session:
 - **Session engine** (`src/engine.c`): settings agreed across ranks, the pinned arena, device counters,
   SIRCL's native progress thread (`src/transport/sircl_roce_proxy.c`, a byte-identical copy of SIRCL's
   `oneshot/_roce_proxy.c` with change LF, its SHA-256 checked by the build and its local feature word,
-  bits 0 and 1, at setup), queue-pair connection and the lane check, stream ordering, CUDA graph capture
+  bits 0, 1 and 2, at setup), queue-pair connection and the lane check, stream ordering, CUDA graph capture
   rules and receipts.
 - **Kernel packs** (`kernels/`): the transport pack, SIRCL's one-shot and two-shot all-reduce, all-gather
   and scatter kernels ported to CUDA C++ (`sircl_kernels.cu`); the fold pack, a local rank-ordered
@@ -130,9 +130,18 @@ session's sequence, so pairs proceed independently while other ranks idle. Each 
 has a stream of its own, so a receive waiting for its peer holds back only later items of its own channel;
 a group's sends are queued before its receives, each channel stream starts after the caller's stream reached
 the group, and the caller's stream then waits for every channel stream the group used. A buffer that is
-not 16-byte aligned, or a size that is not whole 16-byte packs, goes through staging. Channel items are not
-captured in CUDA graphs (a replay would reuse item numbers fixed at enqueue): such a call is refused with
-`ncclInvalidUsage`. A pair has a channel when every lane between them in both directions is direct or
+not 16-byte aligned, or a size that is not whole 16-byte packs, goes through staging. Channel items are
+capturable in CUDA graphs: each channel direction advances its item counter in device memory at replay
+time (via an atomic counter update on the GPU), so replays advance through the channel's slots without
+reusing item numbers fixed at enqueue; unaligned or non-pack sizes under capture use stream-ordered
+staging allocations on the channel stream (forked from and joined back to the capturing stream with
+graph events). On communicators with point-to-point channels, the SIRCL-EP extension
+(`sirclEpWorkspaceBytes`, `sirclEpDispatch`, `sirclEpCombine`) carries GPU-driven dynamic
+variable-length MoE token dispatch and combine over the same RDMA channels and arena: dispatch computes
+per-peer token counts on the GPU, sends variable-length payloads only to peers that receive tokens (with
+zero RDMA payload bytes for local-only routing), and combine scatters expert outputs back to each source
+rank with top-k weighted reduction, both capturable in CUDA graphs with routing that changes on every
+replay; receipts record EP dispatch and combine counts under `channels.ep`. A pair has a channel when every lane between them in both directions is direct or
 has a point-to-point window (`LIBSIRCL_P2P_WINDOWS`, which `tools/site_routes.py` prints from SIRCL's
 point-to-point budget): relayed lanes post within their windows, and a pair without one is refused on both
 ranks, naming the lane. A kernel that times out or meets a message of another size, or a failure to enqueue
@@ -286,6 +295,7 @@ LF), and refuses a vendored copy that does not define the word; `P2P_FEATURES=0`
 | `LIBSIRCL_RING_REDUCE_PASSES` | the ring all-reduce's relay: `2` (default) stores each pack of its finished piece to link 3's slot, then copies the slot to the output; `1` stores both in one pass (the same protocol, one read of the slot fewer; research-only, see `STATUS.md`, and refused unless `LIBSIRCL_RING_REDUCE_ONE_PASS_RESEARCH=1`); agreed at setup, so every rank sets the same value |
 | `LIBSIRCL_LINK_TILE_BYTES` | bytes of every chunk one link reduce-scatter op carries (default 16 MiB); a call's chunks split into column tiles, which leave every element's arithmetic unchanged |
 | `LIBSIRCL_RING_WINDOW` | the ring plan: set on every rank when the ring that closes the chain can run, to the bytes this rank's ring lanes keep unacknowledged through relays (0 for cables); the ring schedules need it. One value per process serves every communicator it joins: a communicator whose ring next is reached through relays (a forward window toward it) while this gives 0, such as a pipeline pair of positions i and i + 4 of a ring of eight, keeps the smallest forward window toward that rank in flight on its ring lanes (the receipt's `ring_window_bytes`) |
+| `LIBSIRCL_RING_ONLY` | `0` (default) or `1`, the same on every rank: `1` connects only each rank's immediate ring neighbors in `LIBSIRCL_CHAIN_ORDER` (1 or 2 lanes per neighbor, no ConnectX relay table, no diagonal queue pairs) and runs every collective over ring links (zero arena one-shot/two-shot/scatter ops); requires `LIBSIRCL_RING_WINDOW` 0 or unset, no relayed lanes (`LIBSIRCL_RELAYED_LANES`/`LIBSIRCL_FORWARD_WINDOWS`), and no conflicting `SIRCL_*_SCHEDULE` (must be unset or `ring`). `tools/site_routes.py --ring-only` prints the neighbor-only per-rank environment for a direct-cable cycle; the receipt's `ring_only` records it |
 | `LIBSIRCL_RELAYED_LANES` | the lanes that cross relays: `<position>=<flag>[/<flag>],...` per lane, flag 1 for a relayed lane and 0 for a cable; a lane counts as relayed when this marks it or `LIBSIRCL_FORWARD_WINDOWS` gives it a window, so a relayed lane without a forward window keeps the cycle plan off and gets no unwindowed point-to-point channel. `tools/site_routes.py` prints it on every rank of a layout with relays |
 | `LIBSIRCL_FORWARD_WINDOWS`, `SIRCL_FORWARD_CHUNK_BYTES` | forward windows of relayed lanes: `<position>=<bytes>[/<bytes>],...` per lane, 0 for a direct lane, and the chunk a windowed stripe posts in (default 32,768) |
 | `LIBSIRCL_P2P_CHANNELS` | `off` (default) or `on`, the same on every rank: a communicator of three or more ranks created with `on` has point-to-point channels and carries `ncclSend` and `ncclRecv` between its ranks on them (above); without them such a call is refused |
@@ -361,7 +371,7 @@ all-gather and the fold pack, so the link and pair settings do not reach them.
 windows and ring plan from SIRCL's route planner for a layout such as `path:0-3` or `ring:8`.
 
 Extension API (`include/sircl.h`), exported by exact name: `sirclGetInfo`, `sirclSetWaitRegime`,
-`sirclGetReceipt`.
+`sirclGetReceipt`, `sirclEpWorkspaceBytes`, `sirclEpDispatch`, `sirclEpCombine`.
 
 ## Sources, licences and boundaries
 

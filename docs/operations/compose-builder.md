@@ -89,12 +89,12 @@ offers two images:
 - `NAME` is the release tag that published the image, such as `2026.10.2`.
   The other images that [`sparkring images`](commands.md#images) lists remain
   installable with `--image NAME`
-  ([another image](install-reference.md#another-image)); the page does not
+  ([another image](install-models.md#another-image)); the page does not
   offer them.
 
 Step 4 offers **Save CPU between decode steps** only for a model whose image
 reads its variable, as the page's data records for each image
-([serving settings](install-reference.md#serving-settings)). On an image
+([serving settings](install-models.md#serving-settings)). On an image
 that does not, step 4 says the image can't, and the commands and files leave
 the switch out.
 
@@ -117,7 +117,7 @@ Step 2 chooses how the Sparks serve:
 |---|---|---|
 | Two Sparks | One model on a pair | Two-Spark profiles |
 | Four Sparks – One Model | One model on a four-Spark ring | Four-Spark profiles |
-| Four Sparks – Two Models | One model on each half of a ring: Sparks 0 and 1, and Sparks 2 and 3 ([two models on one ring](install-reference.md#two-models-on-one-ring)) | Two-Spark profiles, for each pair |
+| Four Sparks – Two Models | One model on each half of a ring: Sparks 0 and 1, and Sparks 2 and 3 ([two models on one ring](install-fabrics.md#two-models-on-one-ring)) | Two-Spark profiles, for each pair |
 
 With two pairs, steps 3 and 4 show one pair at a time behind **First pair**
 and **Second pair** tabs. Each pair keeps its own profile, checkpoint,
@@ -152,7 +152,7 @@ repeats the status of each model it installs. Statuses use the labels of the
   (`sparkring-profile-labels/v1`) holds each profile's line and, for each
   checkpoint a profile lists, what it is for; a checkpoint other than the
   default also has its own status and the record that establishes it, such as
-  [checkpoint status](install-reference.md#another-checkpoint-of-a-profile)
+  [checkpoint status](install-checkpoints.md#another-checkpoint-of-a-profile)
   for the research-only `jmni-qad5500-hybrid`. The page is not built while a
   profile or checkpoint lacks its labels.
 - The labels are not in the profiles' configurations: the deployment identity
@@ -207,7 +207,7 @@ The options above the commands apply to every install command:
 
 | Option | Commands |
 |---|---|
-| New installation | The first command is the [one-command installer](install-reference.md#get-the-package) on Node A for the page's source, or from `main`. On the Pages site it fetches the site's own `install.sh`, whose default `--ref` is the page's source; elsewhere, such as a local preview, it fetches `install.sh` from the repository at that source with `--ref`. It passes `--on` and every other option to `sparkring install`. Later commands run the `sudo sparkring install` it installed. |
+| New installation | The first command is the [one-command installer](install-package.md#get-the-package) on Node A for the page's source, or from `main`. On the Pages site it fetches the site's own `install.sh`, whose default `--ref` is the page's source; elsewhere, such as a local preview, it fetches `install.sh` from the repository at that source with `--ref`. It passes `--on` and every other option to `sparkring install`. Later commands run the `sudo sparkring install` it installed. |
 | SparkRing already installed | Every command is `sudo sparkring install …` |
 | Approval | No flag (asks before changes), `--plan` or `--yes`. A new installation offers no `--plan`: `install.sh --plan` stops on a Spark without the SparkRing package |
 | Spark order | Automatic, Ask during install or Fill in my Sparks ([below](#spark-order)) |
@@ -215,7 +215,7 @@ The options above the commands apply to every install command:
 
 Each install command carries `--profile`, `--on` for a pair of a ring,
 `--image` and `--checkpoint` when they are not the defaults, the
-[serving settings](install-reference.md#serving-settings) changed for that
+[serving settings](install-models.md#serving-settings) changed for that
 selection and its [API endpoint](#api-endpoint).
 
 ### Fields that need a change
@@ -238,7 +238,7 @@ command pack lists the fields it cannot use; the tests drive both.
 ### API endpoint
 
 Step 4 ends with **API endpoint**: where the model's API listens and the
-address shown for it ([API endpoint](install-reference.md#api-endpoint)). It
+address shown for it ([API endpoint](install-models.md#api-endpoint)). It
 belongs to each model, and with two pairs to each pair.
 
 | Choice | Install command | Compose files |
@@ -390,7 +390,7 @@ each model directory, check the RoCE GID index, start the workers before
 rank 0. [Compose deployments](compose.md) covers checking and starting the
 files with `sparkring compose`. A derived checkpoint, such as
 `qad-step5500-mxfp8-attention`, is written only by `sudo sparkring install
---checkpoint` ([derived checkpoints](install-reference.md#derived-checkpoints)).
+--checkpoint` ([derived checkpoints](install-checkpoints.md#derived-checkpoints)).
 
 ## Limits
 

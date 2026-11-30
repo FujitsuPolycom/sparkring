@@ -50,7 +50,7 @@ checkpoint (NVFP4-Spark, or Qwen QAD step 5500) on every other image.
 `--checkpoint` selects another listed checkpoint, such as
 [NVIDIA's NVFP4 GLM-5.3-Flash](glm53-nvidia-nvfp4.md) on four Sparks
 ([GLM-5.3-Flash checkpoints](glm53-checkpoints.md),
-[names and settings](../docs/operations/install-reference.md#another-checkpoint-of-a-profile)).
+[names and settings](../docs/operations/install-checkpoints.md#another-checkpoint-of-a-profile)).
 
 Shorter aliases select some profiles by model and Spark count
 ([`profile_aliases.py`](../runtime/common/profile_aliases.py)):

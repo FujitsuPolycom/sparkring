@@ -10,6 +10,7 @@
 #include "bootstrap.h"
 #include "engine.h"
 #include "sircl.h"
+#include "sircl_p2p_bridge.h"
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
@@ -903,13 +904,40 @@ static ncclResult_t collective_ready(struct ncclComm *comm, const char *what, nc
   return ncclSuccess;
 }
 
+/* Ordering invariant for ncclGroupStart/ncclGroupEnd:
+ * ncclSend/ncclRecv inside a group are queued in p2p_queue and flushed at ncclGroupEnd, whereas
+ * collectives launch immediately on the caller's stream. Launching a collective while P2P calls are
+ * already queued on the same communicator or the same stream inside the active group would silently
+ * reorder the collective ahead of the earlier P2P calls, and eagerly flushing P2P before the group
+ * ends could deadlock if matching sends/recvs follow later in the group. Fail closed with
+ * ncclInvalidUsage instead. (Collectives issued *before* P2P in a group preserve stream submission
+ * order because they enqueue immediately and the P2P batch enqueues afterward at ncclGroupEnd.) */
+static ncclResult_t collective_enqueue_ready(struct ncclComm *comm, cudaStream_t stream, const char *what,
+                                             ncclDataType_t datatype, ncclRedOp_t op, char *message, size_t len) {
+  ncclResult_t result = collective_ready(comm, what, datatype, op, message, len);
+  if (result != ncclSuccess) return result;
+  if (group_depth && p2p_count) {
+    for (unsigned i = 0; i < p2p_count; ++i) {
+      if ((p2p_queue[i].comm == comm && p2p_queue[i].serial == comm->serial) ||
+          p2p_queue[i].op.stream == stream) {
+        snprintf(message, len,
+                 "%s: cannot launch a collective after queued ncclSend/ncclRecv calls on the same communicator "
+                 "or stream inside one ncclGroupStart/ncclGroupEnd block; end the point-to-point group first",
+                 what);
+        return ncclInvalidUsage;
+      }
+    }
+  }
+  return ncclSuccess;
+}
+
 ncclResult_t ncclAllReduce(const void *sendbuff, void *recvbuff, size_t count, ncclDataType_t datatype,
                            ncclRedOp_t op, ncclComm_t handle, cudaStream_t stream) {
   CHECK_PROCESS();
   struct ncclComm *comm = acquire(handle);
   if (!comm) return refuse(ncclInvalidArgument, "ncclAllReduce: unknown communicator handle");
   char message[512] = {0};
-  ncclResult_t result = collective_ready(comm, "ncclAllReduce", datatype, op, message, sizeof message);
+  ncclResult_t result = collective_enqueue_ready(comm, stream, "ncclAllReduce", datatype, op, message, sizeof message);
   if (result == ncclSuccess)
     result = sccl_engine_allreduce(comm->engine, sendbuff, recvbuff, count, datatype, op, stream, message,
                                    sizeof message);
@@ -923,7 +951,7 @@ ncclResult_t ncclAllGather(const void *sendbuff, void *recvbuff, size_t sendcoun
   struct ncclComm *comm = acquire(handle);
   if (!comm) return refuse(ncclInvalidArgument, "ncclAllGather: unknown communicator handle");
   char message[512] = {0};
-  ncclResult_t result = collective_ready(comm, "ncclAllGather", datatype, ncclSum, message, sizeof message);
+  ncclResult_t result = collective_enqueue_ready(comm, stream, "ncclAllGather", datatype, ncclSum, message, sizeof message);
   if (result == ncclSuccess)
     result = sccl_engine_allgather(comm->engine, sendbuff, recvbuff, sendcount, datatype, stream, message,
                                    sizeof message);
@@ -937,7 +965,7 @@ ncclResult_t ncclReduce(const void *sendbuff, void *recvbuff, size_t count, nccl
   struct ncclComm *comm = acquire(handle);
   if (!comm) return refuse(ncclInvalidArgument, "ncclReduce: unknown communicator handle");
   char message[512] = {0};
-  ncclResult_t result = collective_ready(comm, "ncclReduce", datatype, op, message, sizeof message);
+  ncclResult_t result = collective_enqueue_ready(comm, stream, "ncclReduce", datatype, op, message, sizeof message);
   if (result == ncclSuccess)
     result = sccl_engine_reduce(comm->engine, sendbuff, recvbuff, count, datatype, op, root, stream, message,
                                 sizeof message);
@@ -951,7 +979,7 @@ ncclResult_t ncclBroadcast(const void *sendbuff, void *recvbuff, size_t count, n
   struct ncclComm *comm = acquire(handle);
   if (!comm) return refuse(ncclInvalidArgument, "ncclBroadcast: unknown communicator handle");
   char message[512] = {0};
-  ncclResult_t result = collective_ready(comm, "ncclBroadcast", datatype, ncclSum, message, sizeof message);
+  ncclResult_t result = collective_enqueue_ready(comm, stream, "ncclBroadcast", datatype, ncclSum, message, sizeof message);
   if (result == ncclSuccess)
     result = sccl_engine_broadcast(comm->engine, sendbuff, recvbuff, count, datatype, root, stream, message,
                                    sizeof message);
@@ -970,7 +998,7 @@ ncclResult_t ncclReduceScatter(const void *sendbuff, void *recvbuff, size_t recv
   struct ncclComm *comm = acquire(handle);
   if (!comm) return refuse(ncclInvalidArgument, "ncclReduceScatter: unknown communicator handle");
   char message[512] = {0};
-  ncclResult_t result = collective_ready(comm, "ncclReduceScatter", datatype, op, message, sizeof message);
+  ncclResult_t result = collective_enqueue_ready(comm, stream, "ncclReduceScatter", datatype, op, message, sizeof message);
   if (result == ncclSuccess)
     result = sccl_engine_reducescatter(comm->engine, sendbuff, recvbuff, recvcount, datatype, op, stream, message,
                                        sizeof message);
@@ -984,7 +1012,7 @@ ncclResult_t ncclAlltoAll(const void *sendbuff, void *recvbuff, size_t count, nc
   struct ncclComm *comm = acquire(handle);
   if (!comm) return refuse(ncclInvalidArgument, "ncclAlltoAll: unknown communicator handle");
   char message[512] = {0};
-  ncclResult_t result = collective_ready(comm, "ncclAlltoAll", datatype, ncclSum, message, sizeof message);
+  ncclResult_t result = collective_enqueue_ready(comm, stream, "ncclAlltoAll", datatype, ncclSum, message, sizeof message);
   if (result == ncclSuccess)
     result = sccl_engine_alltoall(comm->engine, sendbuff, recvbuff, count, datatype, stream, message, sizeof message);
   release(comm);
@@ -997,7 +1025,7 @@ ncclResult_t ncclGather(const void *sendbuff, void *recvbuff, size_t count, nccl
   struct ncclComm *comm = acquire(handle);
   if (!comm) return refuse(ncclInvalidArgument, "ncclGather: unknown communicator handle");
   char message[512] = {0};
-  ncclResult_t result = collective_ready(comm, "ncclGather", datatype, ncclSum, message, sizeof message);
+  ncclResult_t result = collective_enqueue_ready(comm, stream, "ncclGather", datatype, ncclSum, message, sizeof message);
   if (result == ncclSuccess)
     result = sccl_engine_gather(comm->engine, sendbuff, recvbuff, count, datatype, root, stream, message,
                                 sizeof message);
@@ -1011,7 +1039,7 @@ ncclResult_t ncclScatter(const void *sendbuff, void *recvbuff, size_t count, ncc
   struct ncclComm *comm = acquire(handle);
   if (!comm) return refuse(ncclInvalidArgument, "ncclScatter: unknown communicator handle");
   char message[512] = {0};
-  ncclResult_t result = collective_ready(comm, "ncclScatter", datatype, ncclSum, message, sizeof message);
+  ncclResult_t result = collective_enqueue_ready(comm, stream, "ncclScatter", datatype, ncclSum, message, sizeof message);
   if (result == ncclSuccess)
     result = sccl_engine_scatter(comm->engine, sendbuff, recvbuff, count, datatype, root, stream, message,
                                  sizeof message);
@@ -1044,6 +1072,23 @@ ncclResult_t sirclGetReceipt(ncclComm_t handle, char *out, size_t length, size_t
   release(comm);
   if (needed) *needed = need;
   return result == ncclSuccess ? result : fail(result, "sirclGetReceipt: no SIRCL session on this communicator");
+}
+
+ncclResult_t sirclP2pChannelExec(ncclComm_t handle, cudaStream_t stream, const char *op_name, ncclDataType_t datatype,
+                                 int min_world, int require_all_peers, unsigned counter_slot,
+                                 sircl_p2p_channel_fn fn, void *user_ctx) {
+  CHECK_PROCESS();
+  const char *what = op_name && *op_name ? op_name : "sirclP2pChannelExec";
+  if (!fn) return refuse(ncclInvalidArgument, "sirclP2pChannelExec: callback is NULL");
+  struct ncclComm *comm = acquire(handle);
+  if (!comm) return refuse(ncclInvalidArgument, "sirclP2pChannelExec: unknown communicator handle");
+  char message[512] = {0};
+  ncclResult_t result = collective_enqueue_ready(comm, stream, what, datatype, ncclSum, message, sizeof message);
+  if (result == ncclSuccess)
+    result = sccl_engine_p2p_channel_exec(comm->engine, stream, what, min_world, require_all_peers, counter_slot, fn,
+                                          user_ctx, message, sizeof message);
+  release(comm);
+  return result == ncclSuccess ? result : refuse(result, message);
 }
 static ncclResult_t transition(ncclComm_t handle, int next) {
   CHECK_PROCESS();

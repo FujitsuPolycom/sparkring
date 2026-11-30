@@ -44,7 +44,7 @@ A copy downloaded beforehand with `hf download --local-dir` is used without a
 download when it lies at
 `/srv/sparkring/downloads/local-inference-lab--GLM-5.3-NVFP4-CSF/a4d406932f2db96db8e852867c7939f448e0cd6f`
 or in any folder the installer searches
-([where the installer looks](../../docs/operations/install-reference.md#where-the-installer-looks)).
+([where the installer looks](../../docs/operations/install-checkpoints.md#where-the-installer-looks)).
 After their SHA-256 is checked, its weight files are hard-linked into
 SparkRing's checkpoint directory when they share its filesystem and copied
 otherwise; the other Sparks receive the files along the cables. Never upload
@@ -56,7 +56,7 @@ vLLM reads this checkpoint only from a serving directory: the source
 checkpoint's metadata with a `config.json` whose `quantization_config` names
 `nvfp4_csf` and the checkpoint's root. The installer builds it on every Spark
 as a derived checkpoint without a donor
-([derived checkpoints](../../docs/operations/install-reference.md#derived-checkpoints)),
+([derived checkpoints](../../docs/operations/install-checkpoints.md#derived-checkpoints)),
 beside the checkpoint's own directory:
 
 - every file of the checkpoint as a hard link, which takes no space; the

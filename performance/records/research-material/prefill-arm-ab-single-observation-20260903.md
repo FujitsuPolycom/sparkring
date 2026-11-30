@@ -5,7 +5,7 @@ observation per arm and context size. The semantic identities of Arm A and Arm
 B are not recorded, so the data does not establish a transport-performance
 result.
 
-![Prefill Arm A and Arm B comparison](prefill-arm-ab-single-observation-20260903.svg)
+`Prefill Arm A and Arm B comparison` (archived in `sparkring-pre-diet-20261129.bundle`)
 
 ## Conditions
 
@@ -20,7 +20,7 @@ TTFT and token-throughput values are stored at the precision available in the
 source benchmark summary. TTFT delta is `(Arm B / Arm A - 1) * 100`; a
 negative value is better. Throughput delta uses the same formula; a positive
 value is better. The machine-readable dataset is
-[`prefill-arm-ab-single-observation-20260903.json`](../../receipts/research-material/prefill-arm-ab-single-observation-20260903.json).
+``prefill-arm-ab-single-observation-20260903.json`` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Result
 

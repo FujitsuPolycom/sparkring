@@ -8,14 +8,14 @@ qualified functional claim or a research-only observation.
 
 | Directory | Contents |
 |---|---|
-| [`deepseek-v4-flash/temp1/`](deepseek-v4-flash/temp1/) | 28 two-Spark TP2/DCP1 sustained-decode and Coding Peak receipts |
-| [`deepseek-v4-flash/temp1/20260823-tp2/`](deepseek-v4-flash/temp1/20260823-tp2/) | 31 additional TP2 receipts contributing to the N=5/N=3 pair matrix, including prefill |
-| [`deepseek-v4-flash/temp1/20260823-tp4/`](deepseek-v4-flash/temp1/20260823-tp4/) | 31 TP4 receipts contributing to the N=5/N=3 cycle matrix, including prefill and Coding Peak |
-| [`glm-3.5bpw/temp1/`](glm-3.5bpw/temp1/) | 10 four-Spark TP4/DCP4 sustained-decode and Coding Peak receipts |
-| [`glm53-flash/sparkcache-dflash2-bf16-tp4-20260828/`](glm53-flash/sparkcache-dflash2-bf16-tp4-20260828/) | Sanitized post-restore semantic canary for the TP4/DCP1 SparkCache validation |
-| [`glm53-flash/sparkcache-dflash2-bf16-tp4-20260829/`](glm53-flash/sparkcache-dflash2-bf16-tp4-20260829/) | One accepted 16K prefill and C1 decode observation; capacity-limited C4 and C8 cells are excluded |
-| [`glm53-flash/sparkcache-dflash2-bf16-tp4-20g-20260829/`](glm53-flash/sparkcache-dflash2-bf16-tp4-20g-20260829/) | One accepted functional observation with 20 GiB of GPU KV memory per rank |
-| [`qwen38-27b/temp1/`](qwen38-27b/temp1/) | 13 two-Spark and 16 four-Spark accepted prefill, decode, and Coding Peak receipts |
+| ``deepseek-v4-flash/temp1/`` (archived in `sparkring-pre-diet-20261129.bundle`) | 28 two-Spark TP2/DCP1 sustained-decode and Coding Peak receipts |
+| ``deepseek-v4-flash/temp1/20260823-tp2/`` (archived in `sparkring-pre-diet-20261129.bundle`) | 31 additional TP2 receipts contributing to the N=5/N=3 pair matrix, including prefill |
+| ``deepseek-v4-flash/temp1/20260823-tp4/`` (archived in `sparkring-pre-diet-20261129.bundle`) | 31 TP4 receipts contributing to the N=5/N=3 cycle matrix, including prefill and Coding Peak |
+| ``glm-3.5bpw/temp1/`` (archived in `sparkring-pre-diet-20261129.bundle`) | 10 four-Spark TP4/DCP4 sustained-decode and Coding Peak receipts |
+| ``glm53-flash/sparkcache-dflash2-bf16-tp4-20260828/`` (archived in `sparkring-pre-diet-20261129.bundle`) | Sanitized post-restore semantic canary for the TP4/DCP1 SparkCache validation |
+| ``glm53-flash/sparkcache-dflash2-bf16-tp4-20260829/`` (archived in `sparkring-pre-diet-20261129.bundle`) | One accepted 16K prefill and C1 decode observation; capacity-limited C4 and C8 cells are excluded |
+| ``glm53-flash/sparkcache-dflash2-bf16-tp4-20g-20260829/`` (archived in `sparkring-pre-diet-20261129.bundle`) | One accepted functional observation with 20 GiB of GPU KV memory per rank |
+| ``qwen38-27b/temp1/`` (archived in `sparkring-pre-diet-20261129.bundle`) | 13 two-Spark and 16 four-Spark accepted prefill, decode, and Coding Peak receipts |
 
 Every receipt records `temperature: 1.0`. DeepSeek used effective top-p 1.0;
 GLM used the checkpoint's effective top-p 0.95. Top-p was not overridden on

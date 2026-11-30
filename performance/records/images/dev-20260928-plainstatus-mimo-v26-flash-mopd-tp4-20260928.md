@@ -7,7 +7,7 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 ## Conditions
 
 - **Profile and image:** `mimo-v26-flash-mopd-tp4` settings, installed as `mimo-v26-flash-rl-tp4` from commit `67ed16287061`, on installer image `dev-20260928-plainstatus-cuda1342-nccl2323-status033`, selected by [`release.json`](../../../runtime/releases/dev-20260928-plainstatus-cuda1342-nccl2323-status033/release.json); API port 8020.
-- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 565.2 s ([installer phases](dev-20260928-plainstatus-mimo-v26-flash-mopd-tp4-20260928/install-phases.txt)).
+- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 565.2 s (`installer phases` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Checkpoint:** each Spark hard-linked 3 weight files and copied 17 small files from its MiMo-V2.6-Flash-RL checkpoint directory. Node 0 downloaded the other 130 files (160.0 GiB) once from huggingface.co in 2,086 s; the fabric carried them to the three other Sparks in 134 to 180 s each.
 - **Cluster:** one four-Spark ring (`direct-cycle-4`).
 - **Client:** a separate machine on Node A's network sent every request.
@@ -21,13 +21,13 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 
 ## Result
 
-**Correctness.** 7 of 7 functional checks passed ([output](dev-20260928-plainstatus-mimo-v26-flash-mopd-tp4-20260928/functional.txt)). The screen returned 256 responses in 74.6 s: 0 degenerate, 0 failed and 8 wrong, to questions `a4` ([summary](dev-20260928-plainstatus-mimo-v26-flash-mopd-tp4-20260928/stress.json)).
+**Correctness.** 7 of 7 functional checks passed (`output` (archived in `sparkring-pre-diet-20261129.bundle`)). The screen returned 256 responses in 74.6 s: 0 degenerate, 0 failed and 8 wrong, to questions `a4` (`summary` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
 **Wrong answers.** All 8 wrong responses are question `a4`, answered `16` every time, as on [MiMo-V2.6-Flash-RL](dev-20260928-toolchoice-mimo-v26-flash-rl-tp4-20260928.md).
 
-**Tool-result contract.** `api_probe.py` sent named and required `tool_choice` requests, streaming and not, with `max_tokens` 400 and 16: all eight cases passed ([report](dev-20260928-plainstatus-mimo-v26-flash-mopd-tp4-20260928/tool-choice-probe.json)). Complete calls returned HTTP 200; a call cut off by the token limit returned HTTP 400, or an SSE error event when streaming.
+**Tool-result contract.** `api_probe.py` sent named and required `tool_choice` requests, streaming and not, with `max_tokens` 400 and 16: all eight cases passed (`report` (archived in `sparkring-pre-diet-20261129.bundle`)). Complete calls returned HTTP 200; a call cut off by the token limit returned HTTP 400, or an SSE error event when streaming.
 
-**Throughput** ([matrix](dev-20260928-plainstatus-mimo-v26-flash-mopd-tp4-20260928/tp4-matrix.json)):
+**Throughput** (`matrix` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Decode 1 / 8 / 16 streams (tok/s) | Steps/s | Tokens/step | Prefill 8K / 64K / 128K (tok/s) |
 |---|---|---|---|

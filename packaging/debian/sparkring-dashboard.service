@@ -10,15 +10,18 @@ ConditionPathExists=!/etc/sparkring/dashboard.disabled
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/sparkring dashboard serve
+# Safe default: bind to loopback only unless an operator drop-in supplies
+# --password-file /etc/sparkring/dashboard.password (or --allow-unauthenticated-lan).
+ExecStart=/usr/bin/sparkring dashboard serve --bind 127.0.0.1
 # systemctl reload: re-read the fabric document and the site file at once. sparkring dashboard
 # export, install, up, down and automatic recovery reload it after they write the site file.
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=30
-# Unprivileged: the fabric document, the site file, the host-agent status and the recovery
-# record it reads are mode 0644. It holds no SSH key and starts no process.
+# Unprivileged: runs as a dynamic user in the sparkring group to read mode 0640
+# status, recovery, site and node-report files. It holds no SSH key and starts no process.
 DynamicUser=yes
+SupplementaryGroups=sparkring
 RuntimeDirectory=sparkring-dashboard
 RuntimeDirectoryMode=0755
 CapabilityBoundingSet=

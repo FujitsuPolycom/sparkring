@@ -5,7 +5,7 @@ The shared image with Docker configuration ID
 `sha256:22da81cae0572ae2985a5c34a125db4f3cc58e871fa7e6256dffe59828f1ae5d`
 started the isolated SGLang runtime on four NVIDIA GB10 nodes and returned `42`
 with a normal stop after two completion tokens.
-[Machine-readable evidence](shared-22da81ca-sglang-tp4-smoke-20260918.json)
+`Machine-readable evidence` (archived in `sparkring-pre-diet-20261129.bundle`)
 records checkpoint metadata, settings and receipt hashes.
 
 | Setting | Tested value |

@@ -2,7 +2,7 @@
 
 Status: **research-only**. One four-Spark ring, one session of manual
 measurements. This record is the basis of `sudo sparkring cabling --bandwidth`
-([cable speed](../../../docs/operations/install-reference.md#cable-speed)).
+([cable speed](../../../docs/operations/install-package.md#cable-speed)).
 
 ## Question
 

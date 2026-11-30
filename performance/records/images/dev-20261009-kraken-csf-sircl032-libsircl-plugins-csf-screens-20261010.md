@@ -45,8 +45,8 @@ used, with the same requests and pass rule.
 
 | Installation | Functional checks | Screen: responses / degenerate / wrong / errors | Screen time |
 |---|---|---|---|
-| `glm53-flash-nvfp4-spark-tp4`, four Sparks | 7 of 7 ([output](dev-20261009-kraken-csf-sircl032-libsircl-plugins-csf-screens-20261010/functional-tp4.txt)) | 256 / 0 / 0 / 0 ([summary](dev-20261009-kraken-csf-sircl032-libsircl-plugins-csf-screens-20261010/stress-tp4.json)) | 126.3 s |
-| `glm53-flash-nvfp4-spark-tp2`, two Sparks | 7 of 7 ([output](dev-20261009-kraken-csf-sircl032-libsircl-plugins-csf-screens-20261010/functional-tp2.txt)) | 256 / 0 / 0 / 0 ([summary](dev-20261009-kraken-csf-sircl032-libsircl-plugins-csf-screens-20261010/stress-tp2.json)) | 203.5 s |
+| `glm53-flash-nvfp4-spark-tp4`, four Sparks | 7 of 7 (`output` (archived in `sparkring-pre-diet-20261129.bundle`)) | 256 / 0 / 0 / 0 (`summary` (archived in `sparkring-pre-diet-20261129.bundle`)) | 126.3 s |
+| `glm53-flash-nvfp4-spark-tp2`, two Sparks | 7 of 7 (`output` (archived in `sparkring-pre-diet-20261129.bundle`)) | 256 / 0 / 0 / 0 (`summary` (archived in `sparkring-pre-diet-20261129.bundle`)) | 203.5 s |
 
 ## Limits
 

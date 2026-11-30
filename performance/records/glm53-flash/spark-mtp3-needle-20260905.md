@@ -16,7 +16,7 @@ Requests ran sequentially at temperature one, top-p one, request seed
 
 ## Measurement
 
-The [numeric receipt](spark-mtp3-needle-20260905.json) retains fixture seeds,
+The `numeric receipt` (archived in `sparkring-pre-diet-20261129.bundle`) retains fixture seeds,
 prompt hashes, expected and returned identifiers, token usage, finish reasons,
 source hashes, and full request durations. The fixtures are reproduced in the
 [public retrieval harness](../../harnesses/validation/README.md): exact value

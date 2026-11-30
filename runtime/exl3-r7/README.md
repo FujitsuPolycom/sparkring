@@ -78,4 +78,4 @@ enabled by the serving entrypoint.
 
 Continue with the
 [GLM quickstart](../../docs/GLM52_35BPW_QUICKSTART.md) and
-[promotion checklist](../../docs/GLM52_35BPW_PROMOTION_CHECKLIST.md).
+promotion checklist (archived in `sparkring-pre-diet-20261129.bundle`).

@@ -77,7 +77,7 @@ values do not measure a SparkCache speedup or slowdown.
 
 ## Provenance
 
-The [sanitized machine-readable receipt](../../receipts/glm53-flash/sparkcache-dflash2-bf16-tp4-20260829/benchmark-16k-run1.json)
+The `sanitized machine-readable receipt` (archived in `sparkring-pre-diet-20261129.bundle`)
 was derived from a retained input with SHA-256
 `0b5ef2215eeb3dac942fea715b3c9336fbce1fac6d3e3581ac6d77eab46fca92`.
 The retained input is not published because it contains private site

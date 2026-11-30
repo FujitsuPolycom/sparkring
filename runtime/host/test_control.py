@@ -871,3 +871,35 @@ def test_setup_admin_fallback_extends_every_installed_spark(tmp_path, monkeypatc
     configured.clear()
     assert run("--yes") == 0
     assert configured == {} and "Every Spark already has these fallback paths." in capsys.readouterr().out
+
+
+def test_secret_files_are_created_atomically_with_target_mode_before_write(tmp_path, monkeypatch):
+    """Secret writes use O_WRONLY | O_CREAT | O_EXCL with target mode before writing any bytes."""
+    opens = []
+    real_open = os.open
+
+    def spy_open(path, flags, mode=0o777, *args, **kwargs):
+        opens.append((str(path), flags, mode))
+        return real_open(path, flags, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", spy_open)
+
+    control_node.write("/etc/sparkring/control.key", CONTROL_PRIVATE + "\n", root=tmp_path)
+    control_node._write_private("/run/sparkring-control/sr-control.conf", "[Interface]\nPrivateKey = x\n", root=tmp_path)
+    node.save(tmp_path, "/etc/sparkring/control.json", {"secret": True}, mode=0o600)
+
+    assert len(opens) == 3
+    for path, flags, mode in opens:
+        assert path.endswith(".writing")
+        assert flags & os.O_WRONLY
+        assert flags & os.O_CREAT
+        assert flags & os.O_EXCL
+        assert mode == 0o600
+
+    assert (tmp_path / "etc/sparkring/control.key").read_text(encoding="utf-8") == CONTROL_PRIVATE + "\n"
+    assert (tmp_path / "run/sparkring-control/sr-control.conf").read_text(encoding="utf-8") == "[Interface]\nPrivateKey = x\n"
+    assert json.loads((tmp_path / "etc/sparkring/control.json").read_text(encoding="utf-8")) == {"secret": True}
+    if os.name == "posix":
+        assert (tmp_path / "etc/sparkring/control.key").stat().st_mode & 0o777 == 0o600
+        assert (tmp_path / "run/sparkring-control/sr-control.conf").stat().st_mode & 0o777 == 0o600
+        assert (tmp_path / "etc/sparkring/control.json").stat().st_mode & 0o777 == 0o600

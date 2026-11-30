@@ -29,8 +29,8 @@ for byte, so the records and profile guides that ran this image can name the exa
 
 | File | SHA-256 | Profiles | Written by |
 |---|---|---|---|
-| [installer-image-68934e24.json](dev-20261009-kraken-csf-sircl-libsircl-plugins-dcp-image-20261009/installer-image-68934e24.json) | `7ff356706dac78efec626de33186e6b737fdfd999b6190ed2880e7c2daad9581` | 12 | the image build at commit `68934e24` |
-| [installer-image-ddcd1ae6.json](dev-20261009-kraken-csf-sircl-libsircl-plugins-dcp-image-20261009/installer-image-ddcd1ae6.json) | `3e9055ef08f1ad6804ed7e744abbaf3c9dcb9d9fead38df5b915b37aa94da931` | 13 | commit `ddcd1ae6`, which adds `glm53-nvfp4-tp8-dcp1` |
+| `installer-image-68934e24.json` (archived in `sparkring-pre-diet-20261129.bundle`) | `7ff356706dac78efec626de33186e6b737fdfd999b6190ed2880e7c2daad9581` | 12 | the image build at commit `68934e24` |
+| `installer-image-ddcd1ae6.json` (archived in `sparkring-pre-diet-20261129.bundle`) | `3e9055ef08f1ad6804ed7e744abbaf3c9dcb9d9fead38df5b915b37aa94da931` | 13 | commit `ddcd1ae6`, which adds `glm53-nvfp4-tp8-dcp1` |
 
 The two locks differ only in `profiles`. Both list `deepseek-v41-flash-tp4`, `deepseek-v41-flash-tp8`,
 `glm53-flash-csf-tp8`, `glm53-flash-nvfp4-spark-tp2`, `glm53-flash-nvfp4-spark-tp4`, `glm53-nvfp4-tp8`,

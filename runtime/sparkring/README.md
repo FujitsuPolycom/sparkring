@@ -48,4 +48,4 @@ verification is distinct from GPU serving qualification. Qualification of
 each model/topology/workload remains required before relying on that profile.
 Use the registry digest, not a local Docker image ID, in pull commands.
 
-See the [GLM-5.3 Flash TP2 quickstart](../../docs/GLM53_FLASH_SPARK_TP2_EXPERIMENTAL_QUICKSTART.md).
+See the [GLM-5.3 Flash TP2 quickstart](../../docs/history/deployment-variants.md).

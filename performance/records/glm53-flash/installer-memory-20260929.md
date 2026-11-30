@@ -8,9 +8,9 @@ media limits and memory settings of the two GLM-5.3-Flash installer profiles,
 `local-inference-lab/GLM-5.3-Flash-NVFP4-Spark` revision `a608241037e4` on
 installer image `dev-20260928-plainstatus-cuda1342-nccl2323-status033`
 (configuration `sha256:4b7049d1e00f263c65713b62247a4497eba72fb38977087941830cec38609a8c`).
-[`installer-memory-20260929/programs`](installer-memory-20260929/programs)
+``installer-memory-20260929/programs`` (archived in `sparkring-pre-diet-20261129.bundle`)
 holds the load and sampling programs and
-[`installer-memory-20260929/results`](installer-memory-20260929/results) the
+``installer-memory-20260929/results`` (archived in `sparkring-pre-diet-20261129.bundle`) the
 raw results.
 
 ## Conditions
@@ -48,16 +48,16 @@ raw results.
     profile already set them.
   - On the ring, `--mm-processor-cache-gb 0`; the pair's profile already set
     it.
-- **Loads** ([programs](installer-memory-20260929/programs)):
-  - [`image_load.py`](installer-memory-20260929/programs/image_load.py):
+- **Loads** (`programs` (archived in `sparkring-pre-diet-20261129.bundle`)):
+  - ``image_load.py`` (archived in `sparkring-pre-diet-20261129.bundle`):
     C concurrent chat requests, each with N random-noise JPEG images cycling
     through 2048×2048, 3840×2160 and 1600×1200 pixels. The processor resizes
     each to at most 4,096 tokens, about 3,550 tokens per image on average.
     Every step starts at its own seed offset, so no image repeats one the
     server has cached, except where a result says otherwise.
-  - [`video_load.py`](installer-memory-20260929/programs/video_load.py): one
+  - ``video_load.py`` (archived in `sparkring-pre-diet-20261129.bundle`): one
     1920×1080 MP4 at 2 frames per second per request.
-  - [`mixed_load.py`](installer-memory-20260929/programs/mixed_load.py):
+  - ``mixed_load.py`` (archived in `sparkring-pre-diet-20261129.bundle`):
     llm-inference-bench decode streams at a fixed context, image requests and
     video requests at the same time.
   - Text loads: llm-inference-bench `llm_decode_bench.py` 0.6.2 at
@@ -66,12 +66,12 @@ raw results.
     and at most 64 output tokens for image and video requests.
 - **Guards:** every image, video and mixed load ran under a guard that stops
   the load client when a watched Spark's `MemAvailable` falls below a floor.
-  On the pair, [`guarded.py`](installer-memory-20260929/programs/guarded.py)
+  On the pair, ``guarded.py`` (archived in `sparkring-pre-diet-20261129.bundle`)
   read Node A once a second with a 1.2 GiB floor. On the ring,
-  [`fleet_guard_fast.py`](installer-memory-20260929/programs/fleet_guard_fast.py)
+  ``fleet_guard_fast.py`` (archived in `sparkring-pre-diet-20261129.bundle`)
   read all four Sparks every 0.2 s with a 2.0 GiB floor in the configurations
   with 32 images per request;
-  [`fleet_guard.sh`](installer-memory-20260929/programs/fleet_guard.sh) read
+  ``fleet_guard.sh`` (archived in `sparkring-pre-diet-20261129.bundle`) read
   them every 2 s with the same floor in the others.
 - **Cluster:** one directly cabled Spark pair (`direct-pair-2`) and one
   four-Spark ring (`direct-cycle-4`); a separate client machine sent every
@@ -83,15 +83,15 @@ raw results.
   `GPU KV cache size: N tokens`.
 - **Memory low:** the minimum `MemAvailable` reading on a Spark during a
   load step. Samplers read `/proc/meminfo` once a second
-  ([`memsample.sh`](installer-memory-20260929/programs/memsample.sh)); in
+  (``memsample.sh`` (archived in `sparkring-pre-diet-20261129.bundle`)); in
   the ring's configurations with 32 images per request, every step's low
   comes from the fleet guard's 0.2 s readings instead.
 - **Prefix-cache reuse:**
-  [`cache_probe.py`](installer-memory-20260929/programs/cache_probe.py) sends
+  ``cache_probe.py`` (archived in `sparkring-pre-diet-20261129.bundle`) sends
   each of four prompts twice with identical text and reads the second
   response's `usage.prompt_tokens_details.cached_tokens`.
 - **NCCL staging buffers:**
-  [`nccl_maps.py`](installer-memory-20260929/programs/nccl_maps.py) counts
+  ``nccl_maps.py`` (archived in `sparkring-pre-diet-20261129.bundle`) counts
   each vLLM process's anonymous mappings of 9,633,792 bytes, the host
   buffers NCCL keeps per connection when GPUDirect RDMA is unavailable.
 
@@ -99,7 +99,7 @@ raw results.
 
 ### KV capacity
 
-Two Sparks ([engine log lines](installer-memory-20260929/results/tp2-kv-capacity.txt)):
+Two Sparks (`engine log lines` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | KV cache per Spark | Page (tokens) | Context window | KV capacity (tokens) |
 |---|---|---|---|
@@ -119,7 +119,7 @@ window, capacity grows by about 136,900 tokens per GiB; with the
 1,048,576-token window the engine reports 12% more tokens for the same 8.5 GiB.
 
 Four Sparks, all with a 1,048,576-token context window
-([summary](installer-memory-20260929/results/tp4/summary.txt)):
+(`summary` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | KV cache per Spark | Page (tokens) | KV capacity (tokens) |
 |---|---|---|
@@ -142,8 +142,8 @@ why 2,048-token pages add nothing on the ring.
 ### Prefix-cache reuse
 
 Cached tokens on the second send of a prompt
-([pair](installer-memory-20260929/results/tp2-cache-reuse.txt),
-[ring](installer-memory-20260929/results/tp4/prefix-cache-reuse.txt)):
+(`pair` (archived in `sparkring-pre-diet-20261129.bundle`),
+`ring` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Prompt (tokens) | Ring, 1,024-token pages | Ring, 2,048-token pages | Pair, 2,048-token pages |
 |---|---|---|---|
@@ -160,7 +160,7 @@ The pair's prompts were one token longer. Every value equals
 With NCCL's default channel count, the profile at `59b253fd` held 256
 connection buffers of 9,633,792 bytes in Node A's worker, 2,352 MiB. With
 four channels each worker holds 16, 147 MiB
-([counts](installer-memory-20260929/results/tp2-nccl-buffers.txt)).
+(`counts` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
 ### Node A memory on the pair
 
@@ -168,7 +168,7 @@ The profile in this record's commit, installed and then measured after the
 [acceptance run](../images/dev-20260928-plainstatus-glm53-flash-tp2-20260929.md)
 (functional checks, correctness screen and throughput matrix). Every image
 step used images the deployment had not seen
-([raw results](installer-memory-20260929/results/tp2-10gib)):
+(`raw results` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Load | Node A before | Node A low | Node 1 low |
 |---|---|---|---|
@@ -189,7 +189,7 @@ step used images the deployment had not seen
   1.28 GiB, so Node A's free memory fell in dips shorter than a second.
 - With the per-request limit raised to 16 on a freshly installed deployment,
   one 16-image request of 57,501 prompt tokens took Node A from 6.11 to
-  1.40 GiB ([output](installer-memory-20260929/results/tp2-16-image-requests.txt)).
+  1.40 GiB (`output` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
 ### Node A memory on the ring
 
@@ -197,7 +197,7 @@ The profile in this record's commit (40 GiB, up to 32 images per request)
 and the same settings at 37 GiB. Every image step used images the deployment
 had not seen, and the fleet guard read all four Sparks every 0.2 s; each
 32-image request carried 32 images of 2048×2048 pixels, 131,160 prompt tokens
-([summary](installer-memory-20260929/results/tp4/summary.txt), runs `P` and
+(`summary` (archived in `sparkring-pre-diet-20261129.bundle`), runs `P` and
 `Q`):
 
 | Load | Node A low, 40 GiB | Node A low, 37 GiB | Lowest worker, 40 / 37 GiB |
@@ -224,7 +224,7 @@ had not seen, and the fleet guard read all four Sparks every 0.2 s; each
   images.
 
 The memory settings, each compared at otherwise equal settings in the
-[summary](installer-memory-20260929/results/tp4/summary.txt) (1-second
+`summary` (archived in `sparkring-pre-diet-20261129.bundle`) (1-second
 samplers):
 
 - **Image caps and glibc settings:** at 40 GiB, 16 concurrent 3-image
@@ -245,7 +245,7 @@ prefill was 3,732 / 3,626 / 3,481 tokens/s at 16K / 64K / 128K tokens
 against 3,745 / 3,610 / 3,512 for three runs of the profile at `59b253fd`,
 and decode with 4 to 16 streams at 64K and 128K tokens was within 3% of the
 same runs' engine steps per second
-([summary](installer-memory-20260929/results/tp4/summary.txt)).
+(`summary` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
 ## Conclusion
 

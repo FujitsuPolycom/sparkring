@@ -38,7 +38,7 @@ Other Compose routes:
 
 - `sparkring export --share`: an example site and per-rank Compose templates
   from a deployment saved by `sparkring init`, without private inputs
-  ([lower-level commands and Compose sharing](install-reference.md#lower-level-commands-and-compose-sharing)).
+  ([lower-level commands and Compose sharing](install-package.md#lower-level-commands-and-compose-sharing)).
 - [Standalone TP2 Compose file](../../profiles/qwen38-flash-next-tp2/compose/README.md):
   one file per Spark for `qwen38-flash-next-tp2`
   ([measurements](../../performance/records/qwen38-flash-next/installer-tuning-20260925.md#installation-from-the-published-branch-and-the-standalone-compose-recipe)).
@@ -54,7 +54,7 @@ A site cannot change serving settings or select another image.
 | Profile configuration | Model, context, KV allocation, batching, MTP, media limits, engine arguments and integrations |
 | `render --checkpoint NAME` | Another checkpoint the profile lists, with the settings it needs, as `sparkring install --checkpoint` selects it |
 | `render --image NAME` | Another installer image that runs the profile: a name or release tag that [`sparkring images`](commands.md#images) lists, as `sparkring install --image` selects it |
-| `render` serving-setting flags | The [serving settings](install-reference.md#serving-settings) that `sparkring install` accepts, such as `--max-concurrency 8`, replacing the profile's values in every rank; `--reasoning-effort` and `--thinking off` set the model's [thinking](install-reference.md#thinking) default in the API rank only; `--api-bind` replaces rank 0's listen address only |
+| `render` serving-setting flags | The [serving settings](install-models.md#serving-settings) that `sparkring install` accepts, such as `--max-concurrency 8`, replacing the profile's values in every rank; `--reasoning-effort` and `--thinking off` set the model's [thinking](install-models.md#thinking) default in the API rank only; `--api-bind` replaces rank 0's listen address only |
 | Image release or installer image lock | Registry digest, image ID, platform and image verification |
 | Site file | SSH targets, rank addresses, bootstrap interface, HCA order, GID index, and model, cache, repository and deployment paths; TP4 adds the prepared fabric reference |
 | Generated container specification | Effective arguments, environment, entrypoint, mounts, GPU/RDMA access, limits and health checks |
@@ -94,7 +94,7 @@ other workloads. Before you render:
   `ip`.
 - For TP4, `sudo -n` on each host: the read-only host checks read root-owned
   fabric markers and logs with the RDMA and traffic-control tools from
-  [mesh host setup](../GLM53_SPARK_MESH_HOST_SETUP.md#3-complete-shared-bootstrap-and-check-additional-tools).
+  [mesh host setup](host-preparation.md).
 - Cache and deployment-root directories you create. Model, cache, repository
   and deployment-root directories must not overlap, and deployment roots must
   not contain symlinks. Generated files are mode 0600 in 0700 directories; on

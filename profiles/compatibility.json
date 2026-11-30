@@ -77,23 +77,8 @@
       "kind": "recipe"
     },
     {
-      "source": "integrations/vllm/GLM52_TP4_VOCAB_ALLGATHER.md",
-      "destination": "spark_transport/integrations/vllm/GLM52_TP4_VOCAB_ALLGATHER.md",
-      "kind": "source"
-    },
-    {
       "source": "integrations/vllm/README.md",
       "destination": "spark_transport/integrations/vllm/README.md",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/probe_shared_capture_stream.py",
-      "destination": "spark_transport/integrations/vllm/probe_shared_capture_stream.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/probe_vocab_graph_stream_switch.py",
-      "destination": "spark_transport/integrations/vllm/probe_vocab_graph_stream_switch.py",
       "kind": "source"
     },
     {
@@ -134,101 +119,6 @@
     {
       "source": "integrations/vllm/spark_roce_gid.py",
       "destination": "spark_transport/integrations/vllm/spark_roce_gid.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/spark_tp4_backend.py",
-      "destination": "spark_transport/integrations/vllm/spark_tp4_backend.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/spark_tp4_capability.py",
-      "destination": "spark_transport/integrations/vllm/spark_tp4_capability.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/spark_tp4_health_gate.py",
-      "destination": "spark_transport/integrations/vllm/spark_tp4_health_gate.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/spark_tp4_port_namespace.py",
-      "destination": "spark_transport/integrations/vllm/spark_tp4_port_namespace.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/spark_tp4_query_contract.py",
-      "destination": "spark_transport/integrations/vllm/spark_tp4_query_contract.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/spark_tp4_query_row_provider.py",
-      "destination": "spark_transport/integrations/vllm/spark_tp4_query_row_provider.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/spark_tp4_vocab_allgather_backend.py",
-      "destination": "spark_transport/integrations/vllm/spark_tp4_vocab_allgather_backend.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/tp4_numerical_audit.py",
-      "destination": "spark_transport/integrations/vllm/tp4_numerical_audit.py",
-      "kind": "source"
-    },
-    {
-      "source": "spark_transport/fabric/cx7_hairpin_diagonal/README.md",
-      "destination": "spark_transport/experiments/cx7_hairpin_diagonal/README.md",
-      "kind": "source"
-    },
-    {
-      "source": "spark_transport/fabric/cx7_hairpin_diagonal/__init__.py",
-      "destination": "spark_transport/experiments/cx7_hairpin_diagonal/__init__.py",
-      "kind": "source"
-    },
-    {
-      "source": "spark_transport/fabric/cx7_hairpin_diagonal/fabric.py",
-      "destination": "spark_transport/experiments/cx7_hairpin_diagonal/fabric.py",
-      "kind": "source"
-    },
-    {
-      "source": "spark_transport/fabric/cx7_hairpin_diagonal/native/mlx5_rdma_tx_rewrite_probe.c",
-      "destination": "spark_transport/experiments/cx7_hairpin_diagonal/native/mlx5_rdma_tx_rewrite_probe.c",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/rocenante/README.md",
-      "destination": "spark_transport/experiments/glm53_rocenante_overlay/README.md",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/rocenante/build_bundle.py",
-      "destination": "spark_transport/experiments/glm53_rocenante_overlay/build_bundle.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/rocenante/overlay_contract.json",
-      "destination": "spark_transport/experiments/glm53_rocenante_overlay/overlay_contract.json",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/rocenante/plan.py",
-      "destination": "spark_transport/experiments/glm53_rocenante_overlay/plan.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/rocenante/rocenante_health_gate.py",
-      "destination": "spark_transport/experiments/glm53_rocenante_overlay/rocenante_health_gate.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/rocenante/rocenante_vllm_overlay.py",
-      "destination": "spark_transport/experiments/glm53_rocenante_overlay/rocenante_vllm_overlay.py",
-      "kind": "source"
-    },
-    {
-      "source": "integrations/vllm/rocenante/sitecustomize.py",
-      "destination": "spark_transport/experiments/glm53_rocenante_overlay/sitecustomize.py",
       "kind": "source"
     }
   ]

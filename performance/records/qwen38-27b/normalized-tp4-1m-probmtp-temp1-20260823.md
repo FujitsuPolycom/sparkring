@@ -26,7 +26,7 @@ Each decode cell waited for full concurrency, zero queue, and three seconds of s
 
 Repeated cells are arithmetic means; N appears in the table. Single-observation cells have no uncertainty estimate. Included cells passed alignment, request-error, timeout, capacity, and client/server token-agreement gates.
 
-Raw records: [sanitized command receipts](../../receipts/qwen38-27b/temp1/20260823-tp4/).
+Raw records: `sanitized command receipts` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Result
 
@@ -52,4 +52,4 @@ The tested four-Spark profile is healthy through 128K prefill and C1/C2/C4/C8 su
 - N is shown in the result table. C16 and C32 were not run and are shown as dashes, not zero throughput.
 - Rejected, timed-out, underfilled, or request-error attempts are excluded.
 
-The [machine-readable results](normalized-tp4-1m-probmtp-temp1-20260823.json) and [HTML render](normalized-tp4-1m-probmtp-temp1-20260823.html) accompany this record.
+The [machine-readable results](normalized-tp4-1m-probmtp-temp1-20260823.json) and `HTML render` (archived in `sparkring-pre-diet-20261129.bundle`) accompany this record.

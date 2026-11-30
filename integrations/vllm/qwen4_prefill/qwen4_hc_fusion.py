@@ -6,6 +6,7 @@ import importlib.machinery
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 TARGET = "vllm.models.qwen4_exp.nvidia.hyperconnection"
@@ -184,10 +185,35 @@ class Loader(importlib.abc.Loader):
 
 
 class Finder(importlib.abc.MetaPathFinder):
+    def __init__(self):
+        self._resolving = threading.local()
+
+    def _find_downstream_spec(self, fullname, path, target):
+        meta_path = list(sys.meta_path)
+        if self in meta_path:
+            candidates = meta_path[meta_path.index(self) + 1:]
+        else:
+            candidates = [f for f in meta_path if f is not self and not isinstance(f, type(self))]
+        for finder in candidates:
+            find_spec = getattr(finder, "find_spec", None)
+            if find_spec is None:
+                continue
+            spec = find_spec(fullname, path, target)
+            if spec is not None:
+                return spec
+        return None
+
     def find_spec(self, fullname, path=None, target=None):
         if fullname != TARGET:
             return None
-        spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+        active = self._resolving.__dict__.setdefault("names", set())
+        if fullname in active:
+            return None
+        active.add(fullname)
+        try:
+            spec = self._find_downstream_spec(fullname, path, target)
+        finally:
+            active.discard(fullname)
         if (
             spec is None
             or spec.loader is None

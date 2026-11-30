@@ -48,7 +48,7 @@ parked during these workloads. At two milliseconds the reader polled once per
 idle/decode-shaped message and never polled during the burst cases. Cancellation
 sent after a 20 ms delay woke a parked reader under both policies.
 
-The [raw record](ipc-wait-linux-cpu-20260917.json) includes every latency sample,
+The `raw record` (archived in `sparkring-pre-diet-20261129.bundle`) includes every latency sample,
 CPU/wall timing, poll/wait count, cancellation timing, platform and harness hash.
 No serving endpoint, credential or model data is included.
 The recorded harness bytes are retained in local commit `9a53af1`; the measured

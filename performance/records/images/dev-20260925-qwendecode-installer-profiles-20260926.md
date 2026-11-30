@@ -3,7 +3,7 @@
 Status: **implemented; functional checks passed; single-run timing; not
 serving-qualified**.
 
-The [machine-readable record](dev-20260925-qwendecode-installer-profiles-20260926.json)
+The `machine-readable record` (archived in `sparkring-pre-diet-20261129.bundle`)
 covers one installation of each installer profile on image
 `dev-20260925-qwendecode-cuda1342-nccl2323-status031` (configuration
 `sha256:4100e1d2bd038f885d92f8c0021d482b23f9a38a003cd7bfc3e700e7e0afa971`)
@@ -27,7 +27,7 @@ thinking disabled; 512-token single-stream decode by prompt type at
 temperature 0 (two runs) and 1.0 (three runs); prefill as the time to the
 first token of one cold prompt of about 4K, 16K and 64K tokens (second of two
 runs); and three greedy 512-token decodes. The
-[measurement directory](dev-20260925-qwendecode-installer-profiles-20260926/)
+`measurement directory` (archived in `sparkring-pre-diet-20261129.bundle`)
 holds each run's output. GLM-5.3 writes its reasoning into the answer when
 thinking is disabled, so its check answers begin with that reasoning.
 

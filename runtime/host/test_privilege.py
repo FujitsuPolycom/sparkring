@@ -264,3 +264,41 @@ def test_recover_status_refuses_a_user_outside_the_group(monkeypatch, capsys):
     monkeypatch.setattr(recovery, "describe", _refused)
     assert recovery.main(["status"]) == 2
     assert "sparkring group" in capsys.readouterr().err
+
+
+def test_shared_status_recovery_site_and_nodes_files_use_0640_group_contract(tmp_path, monkeypatch):
+    from runtime.host import dashboard_admin
+    shared = []
+    monkeypatch.setattr(privilege, "share", lambda p, mode=0o640: shared.append((Path(p).name, mode)) or True)
+    opens = []
+    real_open = os.open
+
+    def spy_open(path, flags, mode=0o777, *args, **kwargs):
+        opens.append((Path(path).name, mode))
+        return real_open(path, flags, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", spy_open)
+
+    # 1. status.json via node.agent(once=True)
+    monkeypatch.setattr(node, "snapshot", lambda **kwargs: {"schema": "sparkring-node-status/v1", "observed_at": 1.0})
+    node.agent(root=tmp_path, once=True)
+
+    # 2. recovery.json via recovery._write
+    monkeypatch.setattr(controller, "STATE", tmp_path / "controller")
+    recovery._write({"schema": recovery.SCHEMA, "deployments": {}})
+
+    # 3. site.json via dashboard_admin.write_site
+    monkeypatch.setattr(dashboard_admin, "site_from_records", lambda root: {"schema": "sparkring-dashboard-site/v1", "deployments": []})
+    dashboard_admin.write_site(tmp_path / "dashboard" / "site.json")
+
+    # 4. nodes.json via dashboard_admin.refresh_nodes
+    monkeypatch.setattr(dashboard_admin, "DISABLED_PATH", tmp_path / "dashboard.disabled")
+    monkeypatch.setattr("runtime.host.host_load.recorded_targets", lambda root: ["root@192.0.2.10"])
+    monkeypatch.setattr(recovery, "node_documents", lambda hosts, invoke=None: {})
+    monkeypatch.setattr(dashboard_admin, "cached_node_rows", lambda *a, **k: [])
+    dashboard_admin.refresh_nodes(state_root=tmp_path / "controller", output=tmp_path / "dashboard" / "nodes.json",
+                                  quiet_path=tmp_path / "dashboard.quiet")
+
+    assert shared == [("status.json", 0o640), ("recovery.json", 0o640), ("site.json", 0o640), ("nodes.json", 0o640)]
+    for target_name in ("status.json", "recovery.json", "site.json", "nodes.json"):
+        assert any(name.startswith(target_name + ".") and mode == 0o640 for name, mode in opens), (target_name, opens)

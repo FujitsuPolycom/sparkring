@@ -32,7 +32,7 @@ Prefill is 0–0.61% below the matched cache-disabled control and 0.71–1.29%
 below that historical baseline. Matched C1 normalized decode is 0.40–1.30% lower;
 other concurrency results are mixed. The operator accepted this trade-off.
 Strict parity is not claimed. All C1/C2/C4/C8 cells, acceptance lengths, control
-values, source identities and limitations are in [the measurement record](r37-boundary-tp2.json).
+values, source identities and limitations are in `the measurement record` (archived in `sparkring-pre-diet-20261129.bundle`).
 One full pair is not a formal confidence bound; 128K lacks computed-token
 corroboration, and the historical sample is not a matched-seed control.
 

@@ -7,7 +7,7 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 ## Conditions
 
 - **Profile and image:** `qwen38-flash-next-tp2` on installer image `dev-20260927-b12xcache-cuda1342-nccl2323-status032`, selected by [`release.json`](../../../runtime/releases/dev-20260927-b12xcache-cuda1342-nccl2323-status032/release.json); API port 8000.
-- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 201.9 s ([installer phases](dev-20260927-b12xcache-qwen38-flash-next-tp2-20260927/install-phases.txt)).
+- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 201.9 s (`installer phases` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Cluster:** one directly cabled Spark pair (`direct-pair-2`).
 - **Client:** a separate machine on Node A's network sent every request.
 - **Harness:** [`accept_profile.py`](../../../performance/harnesses/acceptance/accept_profile.py) at commit `e336e2058f51`.
@@ -20,9 +20,9 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 
 ## Result
 
-**Correctness.** 7 of 7 functional checks passed ([output](dev-20260927-b12xcache-qwen38-flash-next-tp2-20260927/functional.txt)). The screen returned 256 responses in 99.5 s: 0 degenerate, 0 failed and 4 wrong, to questions `a7` ([summary](dev-20260927-b12xcache-qwen38-flash-next-tp2-20260927/stress.json)).
+**Correctness.** 7 of 7 functional checks passed (`output` (archived in `sparkring-pre-diet-20261129.bundle`)). The screen returned 256 responses in 99.5 s: 0 degenerate, 0 failed and 4 wrong, to questions `a7` (`summary` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
-**Throughput** ([matrix](dev-20260927-b12xcache-qwen38-flash-next-tp2-20260927/tp2-matrix.json)):
+**Throughput** (`matrix` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Decode 1 / 8 / 16 streams (tok/s) | Steps/s | Tokens/step | Prefill 8K / 64K / 128K (tok/s) |
 |---|---|---|---|

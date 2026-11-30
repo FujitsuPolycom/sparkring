@@ -752,12 +752,77 @@ def test_localhost_is_an_accepted_host_name():
     assert dashboard.host_allowed("localhost:8090", frozenset())
     assert not dashboard.host_allowed("localhost.attacker.example:8090", frozenset())
 
-def test_a_password_file_requires_basic_authentication(server):
+def test_a_password_file_requires_basic_authentication(server, monkeypatch):
     port, _ = server(password="correct horse")
+    calls = []
+    real_compare = dashboard.hmac.compare_digest
+
+    def spy_compare(a, b):
+        calls.append((a, b))
+        return real_compare(a, b)
+
+    monkeypatch.setattr(dashboard.hmac, "compare_digest", spy_compare)
     response, _ = call(port, "GET", "/api/status")
     assert response.status == 401 and "Basic" in response.getheader("WWW-Authenticate")
+    wrong = base64.b64encode(b"sparkring:wrong horse").decode()
+    assert call(port, "GET", "/api/status", headers={"Authorization": "Basic " + wrong})[0].status == 401
     token = base64.b64encode(b"sparkring:correct horse").decode()
     assert call(port, "GET", "/api/status", headers={"Authorization": "Basic " + token})[0].status == 200
+    assert len(calls) == 2
+
+
+def test_dashboard_defaults_to_loopback_and_fails_closed_for_unauthenticated_lan(tmp_path, monkeypatch):
+    import socket
+    quiet = tmp_path / "dashboard.quiet"
+    quiet.write_text("no requests\n")
+    monkeypatch.setattr(socket, "gethostname", lambda: "spark0")
+    source = dashboard.Source(fabric_file(tmp_path), site_file(tmp_path))
+    source.refresh()
+    assert dashboard.default_bind(source) == "127.0.0.1"
+    assert dashboard.default_bind(source, authenticated=True) == NODE_A_LAN
+    assert dashboard.default_bind(source, allow_unauthenticated_lan=True) == NODE_A_LAN
+
+    # Non-loopback --bind / --host without --password-file or --allow-unauthenticated-lan fails closed.
+    for bad_bind in ("0.0.0.0", "::", NODE_A_LAN, "dashboard.example"):
+        args = dashboard.argparse.Namespace(
+            fabric=[fabric_file(tmp_path)], site=[site_file(tmp_path)], quiet_file=str(quiet),
+            no_node_status=True, password_file=None, bind=bad_bind, port=0, name=None, cpus=None,
+            allow_unauthenticated_lan=False)
+        with pytest.raises(ValueError, match="Refusing to bind unauthenticated dashboard"):
+            dashboard.serve(args)
+
+    # Non-loopback bind is allowed with --password-file or --allow-unauthenticated-lan.
+    opened = []
+
+    class DummyServer:
+        server_address = ("127.0.0.1", 8090)
+
+        def serve_forever(self):
+            pass
+
+    monkeypatch.setattr(dashboard, "lower_priority", lambda cpus: [])
+    monkeypatch.setattr(dashboard, "reload_on_hangup", lambda found: False)
+    monkeypatch.setattr(dashboard, "open_servers", lambda addrs, port, handler, log=None: opened.append(addrs) or [DummyServer()])
+
+    pw = tmp_path / "dashboard.pw"
+    pw.write_text("s3cr3t\n", encoding="utf-8")
+    args_auth = dashboard.argparse.Namespace(
+        fabric=[fabric_file(tmp_path)], site=[site_file(tmp_path)], quiet_file=str(quiet),
+        no_node_status=True, password_file=str(pw), bind=NODE_A_LAN, port=0, name=None, cpus=None,
+        allow_unauthenticated_lan=False)
+    assert dashboard.serve(args_auth) == 0
+    assert opened[-1] == [NODE_A_LAN, "127.0.0.1"]
+
+    args_opt_in = dashboard.argparse.Namespace(
+        fabric=[fabric_file(tmp_path)], site=[site_file(tmp_path)], quiet_file=str(quiet),
+        no_node_status=True, password_file=None, bind=NODE_A_LAN, port=0, name=None, cpus=None,
+        allow_unauthenticated_lan=True)
+    assert dashboard.serve(args_opt_in) == 0
+    assert opened[-1] == [NODE_A_LAN, "127.0.0.1"]
+
+    unit = (ROOT / "packaging" / "debian" / "sparkring-dashboard.service").read_text(encoding="utf-8")
+    assert "ExecStart=/usr/bin/sparkring dashboard serve --bind 127.0.0.1" in unit
+    assert "SupplementaryGroups=sparkring" in unit
 
 
 def test_settings_reads_are_requested_through_a_rate_limited_route(server):
@@ -894,3 +959,76 @@ def test_the_quiet_command_holds_and_releases(tmp_path, capsys):
     assert dashboard.main(["quiet", "release", holder, "--quiet-file", str(quiet)]) == 0
     assert json.loads(capsys.readouterr().out) == {"released": holder, "still_quiet": False}
     assert dashboard.main(["quiet", "hold", "--quiet-file", str(quiet)]) == 2
+
+
+def test_dashboard_renders_managed_sglang_and_generic_deployments_with_engine_metadata(tmp_path):
+    clock = Clock()
+    api = FakeAPI(clock)
+    api.models[(NODE_A_LAN, 30000)] = "DeepSeek-V4.1-SGLang"
+    original_open = api.open
+
+    def sglang_no_metrics(request, timeout=None):
+        parts = urllib.request.urlparse(request.full_url)
+        if (parts.hostname, parts.port, parts.path) == (NODE_A_LAN, 30000, "/metrics"):
+            raise urllib.error.HTTPError(request.full_url, 404, "metrics disabled", {}, None)
+        return original_open(request, timeout=timeout)
+
+    api.open = sglang_no_metrics
+    site_path = tmp_path / "site.json"
+    site_path.write_text(json.dumps({
+        "schema": dashboard.SITE_SCHEMA,
+        "deployments": [
+            {
+                "id": "sglang-on-0-3", "profile": "stock-sglang", "engine": "sglang",
+                "model": "DeepSeek-V4.1-SGLang", "positions": [0, 1, 2, 3],
+                "api_host": NODE_A_LAN, "api_port": 30000, "stopped": False,
+                "parallelism": {"tp": 4, "ep": 4},
+                "containers": [{"position": p, "name": f"sr-sg-r{p}"} for p in range(4)],
+            },
+            {
+                "id": "exl3-on-4-5", "profile": "stock-generic", "engine": "generic",
+                "model": "ExLlamaV3-Job", "positions": [4, 5],
+                "api_host": None, "api_port": None, "stopped": False,
+                "containers": [{"position": 4, "name": "sr-gen-r0"}, {"position": 5, "name": "sr-gen-r1"}],
+            },
+            {
+                "id": "legacy-vllm-on-6-7", "profile": "qwen38-flash-next-tp2",
+                "model": "Qwen3.8-Flash-Next", "positions": [6, 7],
+                "api_host": "192.0.2.16", "api_port": 8000, "stopped": False,
+                "containers": [{"position": 6, "name": "sr-vllm-r0"}, {"position": 7, "name": "sr-vllm-r1"}],
+            },
+        ],
+    }), encoding="utf-8")
+    api.models[("192.0.2.16", 8000)] = "Qwen3.8-Flash-Next"
+
+    client = dashboard.ReadOnlyClient(opener=api)
+    found = dashboard.Collector(
+        [dashboard.Source(fabric_file(tmp_path), site_path)], client,
+        quiet_path=tmp_path / "quiet", node_status_path=None, recovery_path=None, clock=clock,
+    )
+    found.mark_viewed()
+    found.cycle()
+    members = {m["id"].split(":", 1)[1]: m for m in found.snapshot()["groups"][0]["members"]}
+    assert set(members) == {"sglang-on-0-3", "exl3-on-4-5", "legacy-vllm-on-6-7"}
+
+    # SGLang: serves cleanly via /v1/models fallback without polling /v1/sparkring/status.
+    sg = members["sglang-on-0-3"]
+    assert sg["engine"] == "sglang" and sg["engine_summary"]["badge"] == "SGLang"
+    assert sg["engine_summary"]["parallelism"]["summary"] == "TP4 / EP4"
+    assert sg["layout"]["label"] == "TP4 / EP4" and sg["layout"]["ep"] == 4
+    assert sg["state"] == "serving"
+    sg_paths = [urllib.request.urlparse(r.full_url).path for r in api.requests if urllib.request.urlparse(r.full_url).port == 30000]
+    assert "/v1/sparkring/status" not in sg_paths and "/v1/models" in sg_paths
+
+    # Generic process-only container: accepted without HTTP host/port, zero HTTP requests, Running label.
+    gen = members["exl3-on-4-5"]
+    assert gen["engine"] == "generic" and gen["engine_summary"]["badge"] == "Generic"
+    assert gen["engine_summary"]["api_kind"] == "process"
+    assert gen["engine_summary"]["parallelism"]["summary"] == "2 ranks"
+    assert gen["state"] == "serving" and gen["state_label"] == "Running"
+    assert gen["endpoint"] is None
+
+    # Legacy vLLM site row without explicit "engine" defaults cleanly to vLLM.
+    vllm = members["legacy-vllm-on-6-7"]
+    assert vllm["engine"] == "vllm" and vllm["engine_summary"]["badge"] == "vLLM"
+    assert vllm["state"] == "serving"

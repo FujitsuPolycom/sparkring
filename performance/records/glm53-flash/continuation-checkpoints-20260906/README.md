@@ -22,7 +22,7 @@ prefix. Exact prompt usage and zero cached tokens are checked for every sample.
 There is no restarted paired control. Four scheduler/allocator/helper files
 changed, with a separate cache root and regenerated ownership/image inventories.
 Component probes used a source-identical child before a metadata-only
-deterministic rebuild. Full conditions are in [the record](continuation-evidence.json).
+deterministic rebuild. Full conditions are in `the record` (archived in `sparkring-pre-diet-20261129.bundle`).
 
 ## Measurement
 
@@ -34,8 +34,8 @@ gauges passed; one shape-warmup row per 8K–64K size is excluded. Prior semanti
 and prefill requests warmed 128K. Each size has three measured samples.
 
 The table uses prompt tokens divided by median TTFT; min/max describe those
-three TTFTs. Raw rows are [8K–64K](continuation-prefill.json) and
-[128K](continuation-prefill-128k.json). [Provenance](provenance.json) identifies
+three TTFTs. Raw rows are `8K–64K` (archived in `sparkring-pre-diet-20261129.bundle`) and
+`128K` (archived in `sparkring-pre-diet-20261129.bundle`). `Provenance` (archived in `sparkring-pre-diet-20261129.bundle`) identifies
 the retained historical harness and the portable public copy; those hashes are
 not signed execution-time attestations.
 
@@ -49,8 +49,8 @@ not signed execution-time attestations.
 | 65,536 | 22.719 s | 22.718–22.750 s | 2,885 |
 | 131,072 | 45.875 s | 45.782–45.875 s | 2,857 |
 
-Six [recurrence cases](continuation-recurrence.json) and three
-[convolution cases](continuation-convolution.json) passed on GPU. The recorded
+Six `recurrence cases` (archived in `sparkring-pre-diet-20261129.bundle`) and three
+`convolution cases` (archived in `sparkring-pre-diet-20261129.bundle`) passed on GPU. The recorded
 model checks include 15 regular semantic/cache cases, four concurrent cold
 requests, and 25 exact answers across long-context attempts. All four workers
 recorded an 8,192→16,384 continuation with checkpoint ends 14,336 and 15,360

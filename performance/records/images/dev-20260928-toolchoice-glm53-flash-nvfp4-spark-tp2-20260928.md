@@ -7,7 +7,7 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 ## Conditions
 
 - **Profile and image:** `glm53-flash-nvfp4-spark-tp2` on installer image `dev-20260928-toolchoice-cuda1342-nccl2323-status032`, selected by [`release.json`](../../../runtime/releases/dev-20260928-toolchoice-cuda1342-nccl2323-status032/release.json); API port 8000.
-- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 310.6 s ([installer phases](dev-20260928-toolchoice-glm53-flash-nvfp4-spark-tp2-20260928/install-phases.txt)).
+- **Installation:** result state `complete` with exit status 0; standard output held one `sparkring-install-result/v1` document and nothing else. Node 0's API readiness step took 310.6 s (`installer phases` (archived in `sparkring-pre-diet-20261129.bundle`)).
 - **Cluster:** one directly cabled Spark pair (`direct-pair-2`).
 - **Client:** a separate machine on Node A's network sent every request.
 - **Harness:** [`accept_profile.py`](../../../performance/harnesses/acceptance/accept_profile.py) at commit `cc6a7875`; this record was drafted from its saved outputs at commit `d2da1b66`.
@@ -20,11 +20,11 @@ Status: **implemented; all 7 functional checks passed; a 256-request correctness
 
 ## Result
 
-**Correctness.** 7 of 7 functional checks passed ([output](dev-20260928-toolchoice-glm53-flash-nvfp4-spark-tp2-20260928/functional.txt)). The screen returned 256 responses in 218.9 s: 0 degenerate, 0 failed and 0 wrong ([summary](dev-20260928-toolchoice-glm53-flash-nvfp4-spark-tp2-20260928/stress.json)).
+**Correctness.** 7 of 7 functional checks passed (`output` (archived in `sparkring-pre-diet-20261129.bundle`)). The screen returned 256 responses in 218.9 s: 0 degenerate, 0 failed and 0 wrong (`summary` (archived in `sparkring-pre-diet-20261129.bundle`)).
 
 **Cache pages.** The profile uses 1,024-token split cache pages; vLLM reported a KV cache of 747,630 tokens, 2.85 requests at the full 262,144-token context ([page-size record](dev-20260927-mimovision-glm53-flash-tp2-pages-20260928.md)). The pair profile serves at most 8 requests, so 16 streams queue behind 8.
 
-**Throughput** ([matrix](dev-20260928-toolchoice-glm53-flash-nvfp4-spark-tp2-20260928/tp2-matrix.json)):
+**Throughput** (`matrix` (archived in `sparkring-pre-diet-20261129.bundle`)):
 
 | Decode 1 / 8 / 16 streams (tok/s) | Steps/s | Tokens/step | Prefill 8K / 64K / 128K (tok/s) |
 |---|---|---|---|

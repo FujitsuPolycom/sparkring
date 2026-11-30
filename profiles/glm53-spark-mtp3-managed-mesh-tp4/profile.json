@@ -9,7 +9,7 @@
     "path": "profiles/glm53-spark-mtp3-managed-mesh-tp4/recipe.json"
   },
   "release": "runtime/releases/glm53-spark-mtp3-managed-mesh-tp4/release.json",
-  "guide": "docs/GLM53_SPARK_MTP3_MESH_QUICKSTART.md",
+  "guide": "profiles/glm53-spark-mtp3-managed-mesh-tp4/README.md",
   "evidence_scope": "The recipe records configuration and evidence boundaries. Its implementation status does not qualify a rebuilt image.",
   "overrides": [
     "max_model_len",

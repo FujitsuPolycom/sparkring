@@ -41,7 +41,7 @@ run Docker, `host check` passes and `setup storage` passes.
 | Sparks | Procedure | Done when |
 |---|---|---|
 | 2 | [Prepare a pair](pair-network.md) | Both Socket Direct functions have the expected IP/GID mapping; neighbor and MTU checks pass on both ranks |
-| 4 | [Prepare the ring hosts](../GLM53_SPARK_MESH_HOST_SETUP.md#2-cable-the-four-node-data-ring), sections 2–7 | Primary and secondary fabric checks pass; mesh driver prerequisites are met |
+| 4 | [Prepare the ring hosts](host-preparation.md), sections 2–7 | Primary and secondary fabric checks pass; mesh driver prerequisites are met |
 
 - On hosts that already serve a model, check and reuse the existing network
   settings; do not configure them again.

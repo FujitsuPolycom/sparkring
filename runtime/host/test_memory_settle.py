@@ -192,3 +192,63 @@ def test_a_repeated_installation_leaves_out_the_sparks_where_its_model_already_r
     said = []
     assert REAL_SETTLE_MEMORY(tmp_path, run=run, say=said.append) == []
     assert seen == {} and said == ["Memory settle skipped: this deployment's model already runs on every Spark."]
+
+
+def test_sglang_memory_settle_reads_mem_fraction_static_and_refuses_short_sparks():
+    cmd = ["python3", "-m", "sglang.launch_server", "--model-path", "/model", "--mem-fraction-static", "0.85"]
+    assert memory_settle.requested(cmd) == (0.85, None)
+    assert memory_settle.pinned_bytes(cmd) == 0
+
+    sparks = Sparks({"operator@192.0.2.10": [116 * GIB], "operator@192.0.2.11": [80 * GIB]})
+    sleep, now = clock()
+    said = []
+    with pytest.raises(memory_settle.MemoryShort) as refused:
+        memory_settle.settle(["operator@192.0.2.10", "operator@192.0.2.11"], 0.85, run=sparks.run, sleep=sleep,
+                             now=now, say=said.append, engine="sglang")
+    assert "SGLang asks for 0.85 of the total" in said[0]
+    assert "SGLang" in str(refused.value) and "--mem-fraction-static" in str(refused.value)
+    assert "vLLM" not in str(refused.value)
+
+    over = memory_settle.budget_problem([("gb10", round(121.69 * GIB))], 0.98, 0, engine="sglang")
+    assert over is not None and "SGLang's share" in over and "--mem-fraction-static" in over
+
+
+def test_generic_container_settles_without_crashing_on_missing_vllm_flags(monkeypatch, tmp_path):
+    from runtime.common import installer
+    cmd = ["python3", "-m", "exllamav3.server", "--model", "/model", "--tp", "2"]
+    assert memory_settle.requested(cmd, engine="generic") == (None, None)
+    assert memory_settle.pinned_bytes(cmd, engine="generic") == 0
+
+    calls = []
+    said = []
+    rows = memory_settle.settle(
+        ["operator@192.0.2.10", "operator@192.0.2.11"], None,
+        run=lambda host, argv: calls.append((host, argv)) or "",
+        say=said.append, engine="generic",
+    )
+    assert rows == [] and calls == []
+    assert any("Memory settle skipped" in line for line in said)
+
+    # End-to-end through install_workflow.settle_memory for SGLang and generic locks.
+    sglang_lock = {"backend": "compose", "engine": "sglang",
+                   "site": {"name": "sg-pair", "ranks": [{"rank": 0, "host": "operator@192.0.2.10"}]}}
+    monkeypatch.setattr(installer, "load", lambda directory: sglang_lock)
+    monkeypatch.setattr(installer, "specifications", lambda value, only_rank=None: [
+        SimpleNamespace(command=("python3", "-m", "sglang.launch_server", "--mem-fraction-static=0.82"),
+                        environment={"SGLANG_NCCL_SO_PATH": "/opt/sparkring/libsircl/lib/libsircl.so.0.6.0"})])
+    seen = {}
+
+    def fake_settle(hosts, utilization, **kwargs):
+        seen.update(hosts=hosts, utilization=utilization, contract=kwargs.get("contract"))
+        return []
+    monkeypatch.setattr(memory_settle, "settle", fake_settle)
+    REAL_SETTLE_MEMORY(tmp_path, run=lambda host, argv: "")
+    assert seen["utilization"] == 0.82 and seen["contract"].engine == "sglang"
+
+    generic_lock = {"backend": "compose", "engine": "generic",
+                    "site": {"name": "gen-pair", "ranks": [{"rank": 0, "host": "operator@192.0.2.10"}]}}
+    monkeypatch.setattr(installer, "load", lambda directory: generic_lock)
+    monkeypatch.setattr(installer, "specifications", lambda value, only_rank=None: [
+        SimpleNamespace(command=tuple(cmd), environment={})])
+    REAL_SETTLE_MEMORY(tmp_path, run=lambda host, argv: "")
+    assert seen["utilization"] is None and seen["contract"].engine == "generic" and not seen["contract"].drop_caches
