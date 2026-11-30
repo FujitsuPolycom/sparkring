@@ -64,7 +64,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from runtime.common import compose, fabric_layout, installer, process_lock
+from runtime.common import compose, engine_adapter, fabric_layout, installer, process_lock
 from runtime.host import (
     colour,
     controller,
@@ -411,42 +411,88 @@ def _opener():
     return urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
 
+def _read_body(stream, limit=4096):
+    if stream is None or not hasattr(stream, "read"):
+        return ""
+    try:
+        raw = stream.read(limit)
+    except OSError:
+        return ""
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", "replace")
+    return str(raw or "")
+
+
 def _ask(url, timeout, opener):
     """``(status, error)`` of one GET: the HTTP status, or None and why there was no answer."""
+    status, _, error = _probe_http(url, timeout, opener)
+    return status, error
+
+
+def _probe_http(url, timeout, opener):
+    """``(status, body, error)`` of one GET: HTTP status and bounded body, or None and error."""
     try:
         with opener(url, timeout=timeout) as response:
-            return response.status, None
+            return response.status, _read_body(response), None
     except urllib.error.HTTPError as error:
-        return error.code, error.reason
+        return error.code, _read_body(error), error.reason
     except (OSError, ValueError) as error:
-        return None, str(getattr(error, "reason", None) or error)
+        return None, "", str(getattr(error, "reason", None) or error)
 
 
-def api_health(api_url, *, timeout=API_TIMEOUT, opener=None):
-    """Rank 0's API answer: ``{"ok", "status", "dead", "error"}``.
+def api_health(api_url, *, timeout=API_TIMEOUT, opener=None, engine="vllm", health_url=None):
+    """Rank 0's API answer: ``{"ok", "status", "dead", "error"}``, dispatched via ``EngineAdapter``.
 
-    vLLM's ``/health`` answers 200 while its engine runs and 503 once the
-    engine client has failed (``EngineDeadError``), the condition in which
-    chat requests fail with HTTP 500 "EngineCore encountered an issue"; that
-    503 sets ``dead``. Any other failure (a timeout, a refused connection,
-    another status) asks ``/v1/models`` as a second probe: an answer there
-    counts as serving, and without one the API is failing but not ``dead``,
-    which recovery treats as a fault only once it lasts API_SILENCE seconds.
+    Uses ``adapter.health_probe_spec(...)`` and ``adapter.classify_health_response(...)``:
+    - vLLM: ``/health`` (200 healthy, 503 or ``EngineDeadError`` sets ``dead``), fallback ``/v1/models``;
+    - SGLang: ``/health``, ``/health_generate``, and ``/v1/models``, recognizing SGLang dead-worker
+      signatures (``SchedulerDead``, ``EngineDead``, ``TokenizerManager is dead``) and 503 crashes;
+    - generic containers: optional configured ``health_url`` (never fatally tripping vLLM 503), or
+      process-liveness mode (returns ``ok=True`` without sending HTTP requests when no endpoint is set).
     """
-    base = api_url.removesuffix("/").removesuffix("/v1")
+    adapter = engine_adapter.detect_engine(engine)
+    probe = adapter.health_probe_spec(api_url=api_url, health_url=health_url, rank=0)
+    if probe.mode == "process" or not probe.endpoints:
+        return {"ok": True, "status": None, "dead": False, "error": None}
     opener = opener or _opener()
-    status, reason = _ask(base + "/health", timeout, opener)
-    if status == 200:
-        return {"ok": True, "status": 200, "dead": False, "error": None}
-    if status == 503:
-        return {"ok": False, "status": 503, "dead": True,
-                "error": "HTTP 503 from /health: the model engine has stopped"}
-    first = f"HTTP {status} from /health" if status else f"no answer from {base}/health: {reason}"
-    second, other = _ask(base + "/v1/models", timeout, opener)
-    if second == 200:
-        return {"ok": True, "status": 200, "dead": False, "error": None, "note": first + "; /v1/models answered"}
-    more = f"HTTP {second}" if second else f"no answer: {other}"
-    return {"ok": False, "status": status, "dead": False, "error": f"{first}; /v1/models: {more}"}
+    primary = probe.endpoints[0]
+    status, body, reason = _probe_http(primary.url, timeout, opener)
+    if status is not None:
+        verdict = adapter.classify_health_response(status, body, assume_running=True)
+        if verdict.state == "healthy":
+            return {"ok": True, "status": status, "dead": False, "error": None}
+        if verdict.fatal:
+            return {"ok": False, "status": status, "dead": True, "error": verdict.detail}
+    first = f"HTTP {status} from {primary.path}" if status else f"no answer from {primary.url}: {reason}"
+    secondaries = probe.endpoints[1:]
+    if not secondaries:
+        return {"ok": False, "status": status, "dead": False, "error": first}
+    failures = [first]
+    for endpoint in secondaries:
+        sec_status, sec_body, sec_reason = _probe_http(endpoint.url, timeout, opener)
+        if sec_status is not None:
+            sec_verdict = adapter.classify_health_response(sec_status, sec_body, assume_running=True)
+            if sec_verdict.state == "healthy":
+                return {
+                    "ok": True,
+                    "status": sec_status,
+                    "dead": False,
+                    "error": None,
+                    "note": f"{first}; {endpoint.path} answered",
+                }
+            if sec_verdict.fatal:
+                return {"ok": False, "status": sec_status, "dead": True, "error": sec_verdict.detail}
+        more = f"HTTP {sec_status}" if sec_status else f"no answer: {sec_reason}"
+        failures.append(f"{endpoint.path}: {more}")
+    return {"ok": False, "status": status, "dead": False, "error": "; ".join(failures)}
+
+
+def _probe_api(api, url, *, adapter, health_url=None):
+    if api is not None:
+        return api(url)
+    if adapter.name == "vllm" and health_url is None:
+        return api_health(url)
+    return api_health(url, engine=adapter, health_url=health_url)
 
 
 def _docker_time(value):
@@ -625,9 +671,14 @@ def status_assessment(deployment, nodes, record, *, tunnel=None, api=None):
         return None
     ranks = ranks_from_observations(deployment["observations"])
     documents = {row.get("host"): row for row in nodes or []}
+    adapter = engine_adapter.detect_engine(deployment)
+    health_url = deployment.get("health_url") or (record or {}).get("health_url")
+    probe = adapter.health_probe_spec(api_url=deployment.get("api_url"), health_url=health_url, rank=0)
     health = None
-    if ranks and ranks[0].get("running") and deployment.get("api_url"):
-        health = (api or api_health)(deployment["api_url"])
+    if ranks and ranks[0].get("running") and probe.mode == "http":
+        target_url = health_url or deployment.get("api_url")
+        if target_url:
+            health = _probe_api(api, target_url, adapter=adapter, health_url=health_url)
     record = record or {}
     boots = (record.get("boots") or {}) if record.get("generation") == state.get("generation") else {}
     current = boot_ids(documents)
@@ -846,18 +897,23 @@ def observe(directory, lock, record, state, *, invoke, api=None, tunnel=None):
         ranks = [{"rank": row["rank"], "host": row["host"], "running": None} for row in lock["site"]["ranks"]]
     else:
         ranks = probe_containers(lock, invoke=invoke)
+    adapter = engine_adapter.detect_engine(lock)
+    health_url = lock.get("health_url") or (lock.get("stock") or {}).get("health_url") or record.get("health_url")
     health = None
     if unreachable or ranks[0].get("running"):
-        url = record.get("api_url")
-        if not url:
+        url = record.get("api_url") or health_url
+        if not url and adapter.name != "generic":
             url = retained_source.apply(directory, "saved-status", cache=controller.STATE / "retained-sources")["api_url"]
             update(directory, api_url=url)
-        health = (api or api_health)(url)
+        probe = adapter.health_probe_spec(api_url=url, health_url=health_url, rank=0)
+        if probe.mode == "http" and (url or health_url):
+            health = _probe_api(api, url or health_url, adapter=adapter, health_url=health_url)
     boots = boot_ids(documents)
     baseline = (record.get("boots") or {}) if record.get("generation") == state.get("generation") else {}
     rebooted = [host for host in hosts if baseline.get(host) and boots.get(host) and baseline[host] != boots[host]]
     finding = assess(ranks, api=health, rebooted=rebooted, nodes=documents, tunnel=tunnel,
                      require_mesh=len(hosts) == 4 and ring_of_four())
+    finding["engine"] = adapter.name
     finding["boots"] = boots
     finding["telemetry"] = documents.get(hosts[0], {}).get("telemetry", {}).get(lock["id"])
     return finding

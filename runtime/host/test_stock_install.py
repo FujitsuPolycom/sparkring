@@ -197,3 +197,113 @@ def test_an_sglang_stock_image_plan_writes_launch_server_compose_files(stock, ca
     assert "Off: SGLang's custom all-reduce, so PyNccl carries the device collectives;" in out.err
     assert "vLLM" not in out.err
 
+
+def test_engine_generic_plan_and_execute_through_engine_adapter(stock, capsys, monkeypatch):
+    value, _ = stock
+    wheel_nccl = "/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/libnccl.so.2"
+    hosts = [host["host"] for host in installer.read(controller.STATE / "cluster.json")["plan"]["spec"]["hosts"]]
+    generic_found = facts(**{"torch.nccl_libraries": [wheel_nccl]})
+    generic_found["vllm"] = None
+    generic_found["sglang"] = None
+    generic_bind = {"global_provider": TARGET, "torch_provider": TARGET, "torch_runtime_nccl_version": 22705,
+                    "torch_nccl_version": [2, 27, 5], "mapped": [TARGET]}
+
+    ssh_calls = []
+
+    def generic_ssh(host, argv, *, data=None, **options):
+        ssh_calls.append((host, list(argv), data))
+        if argv[:5] == ["sudo", "-n", "docker", "image", "inspect"]:
+            return json.dumps([image(entrypoint=())])
+        if argv[0] == "sha256sum":
+            return f"{'b' * 64}  {argv[1]}\n"
+        if argv[:4] == ["sudo", "-n", "docker", "run"]:
+            if "--binding" in argv:
+                assert not any(a.startswith(("VLLM_NCCL_SO_PATH=", "SGLANG_NCCL_SO_PATH=")) for a in argv)
+                return "STOCK-IMAGE-PROBE " + json.dumps(generic_bind) + "\n"
+            return "STOCK-IMAGE-PROBE " + json.dumps(generic_found) + "\n"
+        if argv[:2] == ["sh", "-c"] and "inspect" in argv[2]:
+            return ""
+        return "ok\n"
+
+    monkeypatch.setattr(flow.discovery, "ssh", generic_ssh)
+    user_cmd = ["python3", "-m", "exllamav3.server", "--model", "/model", "--tp", "2"]
+
+    # 1. --plan with --engine generic (no --model-path required) writes lock + compose with zero vLLM/SGLang flags.
+    assert sparkring.main([
+        "install", "--image", REFERENCE, "--transport", "libsircl", "--engine", "generic",
+        "--libsircl-library", LIBRARY, "--plan", "--json", "--", *user_cmd,
+    ]) == 0
+    out = capsys.readouterr()
+    planned = json.loads(out.out)
+    assert planned["state"] == "planned" and planned["engine"] == "generic"
+    assert planned["api_url"] is None and planned["health_probe"] == {"mode": "process", "endpoints": []}
+    assert planned["dashboard_summary"]["engine"] == "generic"
+    directory = Path(planned["directory"]["node_a"])
+    lock = installer.read(directory / "deployment.lock.json")
+    assert lock["engine"] == "generic"
+    service0 = yaml.safe_load((directory / "compose.rank0.yaml").read_text())["services"]["model"]
+    assert service0["command"] == user_cmd
+    assert service0["environment"]["LD_PRELOAD"] == TARGET
+    assert not any(k.startswith(("VLLM_", "SGLANG_")) for k in service0["environment"])
+
+    # 2. --yes execution with --engine generic and --health-url distributes compose & starts workers before rank 0.
+    ssh_calls.clear()
+    assert sparkring.main([
+        "install", "--image", REFERENCE, "--transport", "libsircl", "--engine", "generic",
+        "--health-url", "http://192.0.2.20:9090/healthz",
+        "--libsircl-library", LIBRARY, "--yes", "--json", "--", *user_cmd,
+    ]) == 0
+    executed = json.loads(capsys.readouterr().out)
+    assert executed["state"] == "complete" and executed["engine"] == "generic"
+    assert executed["health_url"] == "http://192.0.2.20:9090/healthz"
+    assert executed["health_probe"] == {"mode": "http", "endpoints": ["http://192.0.2.20:9090/healthz"]}
+    up_calls = [(h, argv) for h, argv, _ in ssh_calls if argv[:4] == ["sudo", "-n", "docker", "compose"] and "up" in argv]
+    assert [h for h, _ in up_calls] == [hosts[1], hosts[0]]
+    assert json.loads((Path(executed["directory"]["node_a"]) / "state.json").read_text())["complete"] is True
+
+
+def test_engine_sglang_execute_runs_memory_settle_and_refuses_bad_parallelism(stock, capsys, monkeypatch):
+    hosts = [host["host"] for host in installer.read(controller.STATE / "cluster.json")["plan"]["spec"]["hosts"]]
+    wheel_nccl = "/opt/sglang/lib/python3.12/site-packages/nvidia/nccl/lib/libnccl.so.2"
+    sg_facts = sglang_facts(**{"torch.nccl_libraries": [wheel_nccl]})
+    ssh_calls = []
+
+    def sg_ssh(host, argv, *, data=None, **options):
+        ssh_calls.append((host, list(argv), data))
+        if argv[:5] == ["sudo", "-n", "docker", "image", "inspect"]:
+            return json.dumps([image()])
+        if argv[0] == "sha256sum":
+            return f"{'b' * 64}  {argv[1]}\n"
+        if argv[:4] == ["sudo", "-n", "docker", "run"]:
+            if "--binding" in argv:
+                return "STOCK-IMAGE-PROBE " + json.dumps(sglang_binding()) + "\n"
+            return "STOCK-IMAGE-PROBE " + json.dumps(sg_facts) + "\n"
+        return "ok\n"
+
+    monkeypatch.setattr(flow.discovery, "ssh", sg_ssh)
+
+    # Fail-closed parallelism refusal before any mutation when --ep-size exceeds group width.
+    assert sparkring.main([
+        "install", "--image", SGLANG_REFERENCE, "--transport", "libsircl", "--engine", "sglang",
+        "--libsircl-library", LIBRARY, "--model-path", "/srv/models/m", "--yes", "--json",
+        "--", "--ep-size", "4",
+    ]) == 3
+    refused = json.loads(capsys.readouterr().out)
+    assert refused["field"] == "image" and "expert parallelism 4" in refused["message"]
+    assert not any(argv[:4] == ["sudo", "-n", "docker", "compose"] for _, argv, _ in ssh_calls)
+
+    # Valid SGLang --engine sglang --yes executes settle_memory + compose up workers then rank 0.
+    settled = []
+    monkeypatch.setattr(flow, "settle_memory", lambda directory, **kw: settled.append(Path(directory)) or [])
+    ssh_calls.clear()
+    assert sparkring.main([
+        "install", "--image", SGLANG_REFERENCE, "--transport", "libsircl", "--engine", "sglang",
+        "--libsircl-library", LIBRARY, "--model-path", "/srv/models/m", "--yes", "--json",
+        "--", "--mem-fraction-static", "0.85",
+    ]) == 0
+    done = json.loads(capsys.readouterr().out)
+    assert done["state"] == "complete" and done["engine"] == "sglang"
+    assert len(settled) == 1
+    up_calls = [(h, argv) for h, argv, _ in ssh_calls if argv[:4] == ["sudo", "-n", "docker", "compose"] and "up" in argv]
+    assert [h for h, _ in up_calls] == [hosts[1], hosts[0]]
+

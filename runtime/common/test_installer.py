@@ -688,3 +688,78 @@ def test_installer_write_is_atomic_exclusive_and_cleans_up_on_error(tmp_path, mo
     assert not failing.exists()
     assert not list(tmp_path.rglob("*.tmp"))
 
+
+def test_make_lock_records_optional_engine_and_preserves_legacy_locks():
+    legacy = installer.make_lock(QWEN, site(), "1" * 40, "2" * 64)
+    assert "engine" not in legacy
+    assert installer.engine_of(legacy) == "vllm"
+    assert installer.validate(legacy) == legacy
+    assert "io.sparkring.engine" not in installer.container_labels(legacy, 0)
+
+    explicit = installer.make_lock(QWEN, site(), "1" * 40, "2" * 64, engine="vllm")
+    assert explicit["engine"] == "vllm"
+    assert installer.validate(explicit) == explicit
+    assert installer.container_labels(explicit, 0)["io.sparkring.engine"] == "vllm"
+
+
+def test_make_stock_lock_renders_sglang_and_generic_specs_connections_and_status(tmp_path):
+    from runtime.common import libsircl
+    from runtime.common.test_stock_image import LIBRARY, REFERENCE, SGLANG_REFERENCE, TARGET, image, sglang_facts
+    from runtime.common.test_transport import document
+
+    _, _, routes, _ = libsircl.group(document("pair", 2), [0, 1])
+    rows = [
+        {"host": "spark0", "management_ip": "192.0.2.10", "fabric_ip": "198.18.20.1", "interface": "enP7s7"},
+        {"host": "spark1", "management_ip": "192.0.2.11", "fabric_ip": "198.18.20.2", "interface": "enP7s7"},
+    ]
+    wheel = "/opt/sglang/nvidia/nccl/lib/libnccl.so.2"
+    sg_lock = installer.make_stock_lock(
+        "sglang-pair", image(), sglang_facts(**{"torch.nccl_libraries": [wheel]}),
+        ["--mem-fraction-static", "0.85", "--served-model-name", "Qwen-SGLang"],
+        engine="sglang", reference=SGLANG_REFERENCE, rows=rows, routes=routes,
+        host_library=LIBRARY, version="0.6.0", directory="/var/lib/sparkring/stock/sglang-pair",
+        model_path="/srv/models/m", positions=[0, 1],
+    )
+    assert sg_lock["engine"] == "sglang" and installer.engine_of(sg_lock) == "sglang"
+    assert installer.validate(sg_lock) == sg_lock
+    sg_specs = installer.specifications(sg_lock)
+    assert len(sg_specs) == 2
+    assert sg_specs[0].labels["io.sparkring.engine"] == "sglang"
+    assert sg_specs[0].environment["SGLANG_NCCL_SO_PATH"] == TARGET
+    assert "--mem-fraction-static" in sg_specs[0].command
+    conn = installer.connection(sg_lock)
+    assert conn == {"api_url": "http://192.0.2.10:8000/v1", "model": "Qwen-SGLang", "port": 8000, "engine": "sglang"}
+
+    # Generic container lock: no vLLM/SGLang flags, no forced --port or --served-model-name crash.
+    gen_facts = {"torch": {"nccl": "dynamic", "nccl_libraries": [wheel]}}
+    user_cmd = ["python3", "-m", "exllamav3.server", "--model", "/model", "--tp", "2"]
+    gen_lock = installer.make_stock_lock(
+        "exl3-pair", image(entrypoint=()), gen_facts, user_cmd,
+        engine="generic", reference=REFERENCE, rows=rows, routes=routes,
+        host_library=LIBRARY, version="0.6.0", directory="/var/lib/sparkring/stock/exl3-pair",
+        model_path="/srv/models/exl3", positions=[0, 1],
+    )
+    gen_dir = tmp_path / "generic-dep"
+    installer.write(gen_dir / "deployment.lock.json", gen_lock)
+    for rel, content in installer.rendered(gen_lock).items():
+        installer.write(gen_dir / rel, content)
+    gen_specs = installer.specifications(gen_lock)
+    assert list(gen_specs[0].command) == user_cmd
+    assert gen_specs[0].labels["io.sparkring.engine"] == "generic"
+    assert gen_specs[0].environment["LD_PRELOAD"] == TARGET
+    assert not any(k.startswith(("VLLM_", "SGLANG_")) for k in gen_specs[0].environment)
+    assert installer.connection(gen_lock) == {"api_url": None, "model": "stock-generic", "port": None, "engine": "generic"}
+    assert installer.recorded_connection(gen_dir, gen_lock) == installer.connection(gen_lock)
+    assert installer.status(gen_dir)["engine"] == "generic"
+
+    # Generic container with optional health_url propagates SPARKRING_HEALTH_URL and exposes api_url/health_url.
+    gen_http = installer.make_stock_lock(
+        "torchrun-http", image(entrypoint=()), gen_facts, ["torchrun", "--nproc-per-node=1", "train.py"],
+        engine="generic", reference=REFERENCE, rows=rows, routes=routes,
+        host_library=LIBRARY, version="0.6.0", directory="/var/lib/sparkring/stock/torchrun-http",
+        health_url="http://192.0.2.10:9090/healthz",
+    )
+    assert installer.specifications(gen_http, only_rank=0)[0].environment["SPARKRING_HEALTH_URL"] == "http://192.0.2.10:9090/healthz"
+    assert installer.connection(gen_http)["health_url"] == "http://192.0.2.10:9090/healthz"
+    assert installer.connection(gen_http)["api_url"] == "http://192.0.2.10:9090/healthz"
+

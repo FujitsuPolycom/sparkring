@@ -167,3 +167,91 @@ def test_generic_container_adapter_runs_arbitrary_nccl_workloads_without_vllm_or
     assert adapter.classify_health_response(500).state == "unhealthy"
     valid = adapter.validate_parallelism(user_cmd, size=2, ring_only=True)
     assert valid.ok and valid.world_size == 2 and len(valid.groups) == 1
+    assert spec.labels[engine_adapter.ENGINE_LABEL] == "generic"
+
+
+def test_health_probe_spec_and_classify_health_response_across_all_engines():
+    vllm = engine_adapter.get_engine_adapter("vllm")
+    vllm_spec = vllm.health_probe_spec(api_url="http://192.0.2.10:8000/v1")
+    assert vllm_spec.mode == "http" and vllm_spec.bare_503_is_fatal is True
+    assert [ep.url for ep in vllm_spec.endpoints] == ["http://192.0.2.10:8000/health", "http://192.0.2.10:8000/v1/models"]
+    assert vllm.classify_health_response(503, "", assume_running=True).fatal is True
+    assert vllm.classify_health_response(503, "warming up", assume_running=True).fatal is False
+    assert vllm.classify_health_response(500, "EngineCore encountered an issue").fatal is True
+
+    sglang = engine_adapter.get_engine_adapter("sglang")
+    sg_spec = sglang.health_probe_spec(api_url="http://192.0.2.10:30000/v1")
+    assert sg_spec.mode == "http" and sg_spec.bare_503_is_fatal is True
+    assert [ep.path for ep in sg_spec.endpoints] == ["/health", "/health_generate", "/v1/models"]
+    assert sglang.classify_health_response(503, "TokenizerManager is dead").fatal is True
+    assert sglang.classify_health_response(503, "", assume_running=True).fatal is True
+    assert sglang.classify_health_response(503, "loading weights", assume_running=True).fatal is False
+
+    generic = engine_adapter.get_engine_adapter("generic")
+    proc_spec = generic.health_probe_spec()
+    assert proc_spec.mode == "process" and proc_spec.endpoints == () and proc_spec.bare_503_is_fatal is False
+    env_spec = generic.health_probe_spec(environment={"SPARKRING_HEALTH_URL": "http://192.0.2.10:9090/ready"})
+    assert env_spec.mode == "http" and [ep.url for ep in env_spec.endpoints] == ["http://192.0.2.10:9090/ready"]
+    assert generic.classify_health_response(503, "", assume_running=True).fatal is False
+    assert generic.classify_health_response(204, "").state == "healthy"
+
+
+def test_memory_settle_contract_across_all_engines():
+    vllm = engine_adapter.get_engine_adapter("vllm")
+    vc = vllm.memory_settle_contract(["vllm", "serve", "/model", "--gpu-memory-utilization", "0.88",
+                                      "--kv-cache-memory-bytes=1073741824"])
+    assert vc.engine == "vllm" and vc.drop_caches is True and vc.enforce_utilization is True
+    assert vc.requested_utilization == 0.88 and vc.requested_kv_cache_bytes == 1073741824 and vc.supports_sparkcache
+
+    sglang = engine_adapter.get_engine_adapter("sglang")
+    sc = sglang.memory_settle_contract(["python3", "-m", "sglang.launch_server", "--mem-fraction-static=0.84"])
+    assert sc.engine == "sglang" and sc.display_name == "SGLang" and sc.utilization_flags == ("--mem-fraction-static",)
+    assert sc.requested_utilization == 0.84 and sc.supports_sparkcache is False and sc.pinned_bytes == 0
+
+    generic = engine_adapter.get_engine_adapter("generic")
+    gc = generic.memory_settle_contract(["python3", "-m", "exllamav3.server", "--model", "/model"])
+    assert gc.engine == "generic" and gc.drop_caches is False and gc.enforce_utilization is False
+    assert gc.requested_utilization is None and gc.skip_reason is not None
+    gc_drop = generic.memory_settle_contract([], environment={"SPARKRING_DROP_CACHES": "1"})
+    assert gc_drop.drop_caches is True and gc_drop.enforce_utilization is False and gc_drop.skip_reason is None
+
+
+def test_dashboard_summary_and_detect_engine_resolution():
+    vllm_summary = engine_adapter.get_engine_adapter("vllm").dashboard_summary(
+        {"positions": [0, 1, 2, 3]}, {"tp": 4, "settings": {"decode_context_parallel_size": 2}},
+    )
+    assert vllm_summary["engine"] == "vllm" and vllm_summary["badge"] == "vLLM"
+    assert vllm_summary["supports_runtime_status"] is True
+    assert vllm_summary["parallelism"]["summary"] == "TP4 / DCP2"
+
+    sg_summary = engine_adapter.get_engine_adapter("sglang").dashboard_summary(
+        {"positions": [0, 1, 2, 3], "command": ["python3", "-m", "sglang.launch_server", "--tp-size", "4", "--ep-size", "4"]},
+    )
+    assert sg_summary["engine"] == "sglang" and sg_summary["badge"] == "SGLang"
+    assert sg_summary["supports_runtime_status"] is False and sg_summary["supports_metrics"] is True
+    assert sg_summary["parallelism"]["summary"] == "TP4 / EP4"
+
+    gen_proc = engine_adapter.get_engine_adapter("generic").dashboard_summary({"positions": [0, 1]})
+    assert gen_proc["engine"] == "generic" and gen_proc["api_kind"] == "process"
+    assert gen_proc["parallelism"]["summary"] == "2 ranks"
+    gen_http = engine_adapter.get_engine_adapter("generic").dashboard_summary(
+        {"positions": [0, 1], "health_url": "http://192.0.2.10:9000/health"},
+    )
+    assert gen_http["api_kind"] == "http"
+
+    # detect_engine resolves from explicit fields, facts, commands, env, and defaults legacy dicts to vLLM.
+    assert engine_adapter.detect_engine(None).name == "vllm"
+    assert engine_adapter.detect_engine({}).name == "vllm"
+    assert engine_adapter.detect_engine("sglang").name == "sglang"
+    assert engine_adapter.detect_engine("unknown").name == "generic"
+    assert engine_adapter.detect_engine({"engine": "sglang"}).name == "sglang"
+    assert engine_adapter.detect_engine({"framework": "sglang"}).name == "sglang"
+    assert engine_adapter.detect_engine({"labels": {"io.sparkring.engine": "generic"}}).name == "generic"
+    assert engine_adapter.detect_engine({"launch": {"engine": "unknown"}}).name == "generic"
+    assert engine_adapter.detect_engine(sglang_facts()).name == "sglang"
+    assert engine_adapter.detect_engine(facts()).name == "vllm"
+    assert engine_adapter.detect_engine(["python3", "-m", "sglang.launch_server", "--mem-fraction-static", "0.85"]).name == "sglang"
+    assert engine_adapter.detect_engine(["python3", "-m", "exllamav3.server", "--model", "/model"]).name == "generic"
+    assert engine_adapter.detect_engine(["serve", "/model", "--gpu-memory-utilization", "0.9"]).name == "vllm"
+    assert engine_adapter.detect_engine({"environment": {"SGLANG_NCCL_SO_PATH": TARGET}}).name == "sglang"
+    assert engine_adapter.detect_engine({"environment": {"SPARKRING_HEALTH_URL": "http://127.0.0.1:9000/h"}}).name == "generic"

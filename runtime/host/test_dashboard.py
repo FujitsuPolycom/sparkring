@@ -959,3 +959,76 @@ def test_the_quiet_command_holds_and_releases(tmp_path, capsys):
     assert dashboard.main(["quiet", "release", holder, "--quiet-file", str(quiet)]) == 0
     assert json.loads(capsys.readouterr().out) == {"released": holder, "still_quiet": False}
     assert dashboard.main(["quiet", "hold", "--quiet-file", str(quiet)]) == 2
+
+
+def test_dashboard_renders_managed_sglang_and_generic_deployments_with_engine_metadata(tmp_path):
+    clock = Clock()
+    api = FakeAPI(clock)
+    api.models[(NODE_A_LAN, 30000)] = "DeepSeek-V4.1-SGLang"
+    original_open = api.open
+
+    def sglang_no_metrics(request, timeout=None):
+        parts = urllib.request.urlparse(request.full_url)
+        if (parts.hostname, parts.port, parts.path) == (NODE_A_LAN, 30000, "/metrics"):
+            raise urllib.error.HTTPError(request.full_url, 404, "metrics disabled", {}, None)
+        return original_open(request, timeout=timeout)
+
+    api.open = sglang_no_metrics
+    site_path = tmp_path / "site.json"
+    site_path.write_text(json.dumps({
+        "schema": dashboard.SITE_SCHEMA,
+        "deployments": [
+            {
+                "id": "sglang-on-0-3", "profile": "stock-sglang", "engine": "sglang",
+                "model": "DeepSeek-V4.1-SGLang", "positions": [0, 1, 2, 3],
+                "api_host": NODE_A_LAN, "api_port": 30000, "stopped": False,
+                "parallelism": {"tp": 4, "ep": 4},
+                "containers": [{"position": p, "name": f"sr-sg-r{p}"} for p in range(4)],
+            },
+            {
+                "id": "exl3-on-4-5", "profile": "stock-generic", "engine": "generic",
+                "model": "ExLlamaV3-Job", "positions": [4, 5],
+                "api_host": None, "api_port": None, "stopped": False,
+                "containers": [{"position": 4, "name": "sr-gen-r0"}, {"position": 5, "name": "sr-gen-r1"}],
+            },
+            {
+                "id": "legacy-vllm-on-6-7", "profile": "qwen38-flash-next-tp2",
+                "model": "Qwen3.8-Flash-Next", "positions": [6, 7],
+                "api_host": "192.0.2.16", "api_port": 8000, "stopped": False,
+                "containers": [{"position": 6, "name": "sr-vllm-r0"}, {"position": 7, "name": "sr-vllm-r1"}],
+            },
+        ],
+    }), encoding="utf-8")
+    api.models[("192.0.2.16", 8000)] = "Qwen3.8-Flash-Next"
+
+    client = dashboard.ReadOnlyClient(opener=api)
+    found = dashboard.Collector(
+        [dashboard.Source(fabric_file(tmp_path), site_path)], client,
+        quiet_path=tmp_path / "quiet", node_status_path=None, recovery_path=None, clock=clock,
+    )
+    found.mark_viewed()
+    found.cycle()
+    members = {m["id"].split(":", 1)[1]: m for m in found.snapshot()["groups"][0]["members"]}
+    assert set(members) == {"sglang-on-0-3", "exl3-on-4-5", "legacy-vllm-on-6-7"}
+
+    # SGLang: serves cleanly via /v1/models fallback without polling /v1/sparkring/status.
+    sg = members["sglang-on-0-3"]
+    assert sg["engine"] == "sglang" and sg["engine_summary"]["badge"] == "SGLang"
+    assert sg["engine_summary"]["parallelism"]["summary"] == "TP4 / EP4"
+    assert sg["layout"]["label"] == "TP4 / EP4" and sg["layout"]["ep"] == 4
+    assert sg["state"] == "serving"
+    sg_paths = [urllib.request.urlparse(r.full_url).path for r in api.requests if urllib.request.urlparse(r.full_url).port == 30000]
+    assert "/v1/sparkring/status" not in sg_paths and "/v1/models" in sg_paths
+
+    # Generic process-only container: accepted without HTTP host/port, zero HTTP requests, Running label.
+    gen = members["exl3-on-4-5"]
+    assert gen["engine"] == "generic" and gen["engine_summary"]["badge"] == "Generic"
+    assert gen["engine_summary"]["api_kind"] == "process"
+    assert gen["engine_summary"]["parallelism"]["summary"] == "2 ranks"
+    assert gen["state"] == "serving" and gen["state_label"] == "Running"
+    assert gen["endpoint"] is None
+
+    # Legacy vLLM site row without explicit "engine" defaults cleanly to vLLM.
+    vllm = members["legacy-vllm-on-6-7"]
+    assert vllm["engine"] == "vllm" and vllm["engine_summary"]["badge"] == "vLLM"
+    assert vllm["state"] == "serving"

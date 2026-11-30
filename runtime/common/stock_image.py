@@ -141,8 +141,11 @@ def framework(facts):
     return None
 
 
-def nccl_so_path_variable(facts=None):
-    """The environment variable the detected runtime's PyNccl reads for its NCCL library path."""
+def nccl_so_path_variable(facts=None, *, engine=None):
+    """The environment variable the detected runtime's PyNccl reads for its NCCL library path, or None for generic."""
+    if engine is not None:
+        from runtime.common import engine_adapter
+        return engine_adapter.get_engine_adapter(engine).nccl_so_path_var
     return "SGLANG_NCCL_SO_PATH" if framework(facts) == "sglang" else "VLLM_NCCL_SO_PATH"
 
 
@@ -532,11 +535,35 @@ def _check_sglang(image, facts, arguments, library, manifest, *, size=None, posi
     return problems
 
 
-def preflight(image, facts, arguments, *, packs=None, manifest=None, size=None, positions=None, ring_only=False):
+def _check_generic(image, facts, arguments, *, size=None, positions=None, ring_only=False):
+    from runtime.common import engine_adapter
+    problems = []
+    owned = libsircl.owned_settings(image_environment(image))
+    if owned:
+        problems.append(f"the image sets {owned}, which the libsircl transport owns")
+    if size is not None:
+        validation = engine_adapter.get_engine_adapter("generic").validate_parallelism(
+            arguments, size=size, positions=positions, ring_only=ring_only,
+        )
+        problems.extend(validation.problems)
+    return problems
+
+
+def preflight(image, facts, arguments, *, packs=None, manifest=None, size=None, positions=None, ring_only=False,
+              engine=None):
     """What stops ``image`` with ``facts`` (``stock_image_probe.probe``) from running ``arguments`` on libsircl;
-    empty when nothing does."""
+    empty when nothing does.
+
+    When ``engine`` is omitted, ``framework(facts)`` selects ``vllm`` or ``sglang`` and refuses images with neither
+    or both. Passing ``engine="generic"`` validates arbitrary PyTorch/ExLlamaV3/NCCL containers (no vLLM/SGLang
+    package required); passing ``engine="vllm"`` or ``engine="sglang"`` selects that runtime explicitly.
+    """
     packs = architectures() if packs is None else packs
     manifest = api_manifest() if manifest is None else manifest
+    selected_engine = None
+    if engine is not None:
+        from runtime.common import engine_adapter
+        selected_engine = engine_adapter.get_engine_adapter(engine).name
     problems = []
     if image.get("Architecture") != "arm64" or facts.get("machine") != "aarch64":
         problems.append(f"the image is {image.get('Architecture')}/{facts.get('machine')}, not arm64/aarch64")
@@ -570,50 +597,74 @@ def preflight(image, facts, arguments, *, packs=None, manifest=None, size=None, 
             problems.append(f"a GPU of compute capability {capability} runs none of the kernel packs' "
                             f"architectures ({', '.join(packs)})")
     torch = facts.get("torch")
+    if selected_engine == "generic":
+        # Generic containers may link libnccl.so.2 directly (C++/ExLlamaV3) or via dynamic PyTorch.
+        if torch and torch.get("nccl") not in ("dynamic", "absent", None):
+            problems.append(f"the image's torch NCCL is {torch.get('nccl')}: only a torch whose "
+                            "libtorch_cuda.so needs libnccl.so.2 can be pointed at libsircl, and torch's own "
+                            "collectives would otherwise reach another NCCL")
+        problems += _check_generic(image, facts, arguments, size=size, positions=positions, ring_only=ring_only)
+        return problems
     if not torch or torch.get("nccl") != "dynamic":
         problems.append(f"the image's torch NCCL is {(torch or {}).get('nccl', 'missing')}: only a torch whose "
                         "libtorch_cuda.so needs libnccl.so.2 can be pointed at libsircl, and torch's own collectives "
                         "would otherwise reach another NCCL")
-    runtime = framework(facts)
+    runtime = selected_engine if selected_engine is not None else framework(facts)
     if runtime is None:
         problems.append("the image has no vllm or sglang package")
     elif runtime == "both":
         problems.append("the image has both vllm and sglang packages; stock-image plans require one serving runtime")
     elif runtime == "sglang":
-        problems += _check_sglang(image, facts, arguments, library, manifest, size=size, positions=positions,
-                                  ring_only=ring_only)
+        if not (facts or {}).get("sglang"):
+            problems.append("the image has no sglang package")
+        else:
+            problems += _check_sglang(image, facts, arguments, library, manifest, size=size, positions=positions,
+                                      ring_only=ring_only)
     else:
-        problems += _check_vllm(image, facts, arguments, library, manifest, size=size, positions=positions,
-                                ring_only=ring_only)
+        if not (facts or {}).get("vllm"):
+            problems.append("the image has no vllm package")
+        else:
+            problems += _check_vllm(image, facts, arguments, library, manifest, size=size, positions=positions,
+                                    ring_only=ring_only)
     return problems
 
 
-def binding_environment(image, version, facts=None):
-    return {nccl_so_path_variable(facts): library_target(version), "LD_PRELOAD": preloads(image, version),
-            "LIBSIRCL_NCCL_API_VERSION": str(libsircl.NCCL_API_VERSION)}
+def binding_environment(image, version, facts=None, *, engine=None):
+    env = {"LD_PRELOAD": preloads(image, version), "LIBSIRCL_NCCL_API_VERSION": str(libsircl.NCCL_API_VERSION)}
+    variable = nccl_so_path_variable(facts, engine=engine)
+    if variable:
+        env[variable] = library_target(version)
+    return env
 
 
-def binding_problems(found, version, facts=None):
+def binding_problems(found, version, facts=None, *, engine=None):
     """What the binding probe (``stock_image_probe.binding``) found bound to another library than libsircl."""
     target = library_target(version)
-    variable = (nccl_so_path_variable(facts) if facts is not None
-                else ("SGLANG_NCCL_SO_PATH" if found.get("sglang_nccl_so_path") else "VLLM_NCCL_SO_PATH"))
+    if engine is not None:
+        from runtime.common import engine_adapter
+        selected = engine_adapter.get_engine_adapter(engine)
+        variable = selected.nccl_so_path_var
+    else:
+        variable = (nccl_so_path_variable(facts) if facts is not None
+                    else ("SGLANG_NCCL_SO_PATH" if found.get("sglang_nccl_so_path") else "VLLM_NCCL_SO_PATH"))
     problems = []
-    if found.get("pynccl_provider") != target:
+    if variable and found.get("pynccl_provider") != target:
         problems.append(f"PyNccl's load of {variable} resolves ncclGetVersion in "
                         f"{found.get('pynccl_provider') or found.get('pynccl_error')}, not {target}")
     if found.get("global_provider") != target:
         problems.append(f"the process's global scope resolves ncclGetVersion in {found.get('global_provider')}, "
                         f"not {target}")
-    if found.get("torch_error"):
-        problems.append(f"importing torch with libsircl failed: {found['torch_error']}")
-    else:
-        if found.get("torch_provider") != target:
-            problems.append(f"torch's libtorch_cuda.so resolves ncclGetVersion in {found.get('torch_provider')}, "
-                            f"not {target}")
-        if found.get("torch_runtime_nccl_version") != libsircl.NCCL_API_VERSION:
-            problems.append(f"torch's runtime ncclGetVersion reports {found.get('torch_runtime_nccl_version')}, "
-                            f"not libsircl's {libsircl.NCCL_API_VERSION}")
+    has_torch = (facts or {}).get("torch") is not None if (facts is not None and engine == "generic") else True
+    if has_torch:
+        if found.get("torch_error"):
+            problems.append(f"importing torch with libsircl failed: {found['torch_error']}")
+        else:
+            if found.get("torch_provider") != target:
+                problems.append(f"torch's libtorch_cuda.so resolves ncclGetVersion in {found.get('torch_provider')}, "
+                                f"not {target}")
+            if found.get("torch_runtime_nccl_version") != libsircl.NCCL_API_VERSION:
+                problems.append(f"torch's runtime ncclGetVersion reports {found.get('torch_runtime_nccl_version')}, "
+                                f"not libsircl's {libsircl.NCCL_API_VERSION}")
     if found.get("mapped") != [target]:
         problems.append(f"the files mapped with the SONAME libnccl.so.2 are {found.get('mapped')}, not libsircl alone")
     return problems
@@ -651,9 +702,9 @@ def compilation_arguments(arguments, facts):
                                                separators=(",", ":"))]
 
 
-def rank_command(image, facts, arguments, *, rank, size, master, positions=None, ring_only=False):
+def rank_command(image, facts, arguments, *, rank, size, master, positions=None, ring_only=False, engine=None):
     from runtime.common import engine_adapter
-    runtime = framework(facts) or "vllm"
+    runtime = engine if engine is not None else (framework(facts) or "vllm")
     return engine_adapter.get_engine_adapter(runtime).build_rank_command(
         image, facts, arguments, rank=rank, size=size, master=master,
         positions=positions, ring_only=ring_only,
@@ -668,21 +719,24 @@ def loader_policy_needed(facts, arguments):
 
 
 def rank_spec(image, facts, arguments, *, name, reference, rank, row, master, size, routes, host_library, version,
-              model_path, directory, gid=None, gid_index=None, positions=None, ring_only=False):
+              model_path, directory, gid=None, gid_index=None, positions=None, ring_only=False, engine=None,
+              extra_env=None):
     """Rank ``rank``'s container: the image's own entrypoint with libsircl as its NCCL.
 
     ``row`` is the rank's site row (``host``, ``fabric_ip``, ``interface``,
     and optional ``gid`` / ``gid_index``); ``directory`` is the plan's
     directory on every Spark, which holds the receipts and, when the loader
-    needs it, the seccomp policy.
+    needs it, the seccomp policy. ``engine`` selects the ``EngineAdapter``
+    (``vllm``, ``sglang``, ``generic``); when omitted it is inferred from
+    ``facts``.
     """
     from runtime.common import engine_adapter
-    runtime = framework(facts) or "vllm"
+    runtime = engine if engine is not None else (framework(facts) or "vllm")
     return engine_adapter.get_engine_adapter(runtime).build_container_spec(
         image, facts, arguments, name=name, reference=reference, rank=rank, row=row,
         master=master, size=size, routes=routes, host_library=host_library, version=version,
         model_path=model_path, directory=directory, gid=gid, gid_index=gid_index,
-        positions=positions, ring_only=ring_only,
+        positions=positions, ring_only=ring_only, extra_env=extra_env,
     )
 
 
