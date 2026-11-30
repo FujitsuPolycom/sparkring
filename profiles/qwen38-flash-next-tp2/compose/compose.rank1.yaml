@@ -161,7 +161,7 @@ services:
       VLLM_WORKER_MULTIPROC_METHOD: spawn
       XDG_CACHE_HOME: /cache/qwen-flash-next-f625053225d4-dc5b8ab2fa14
     labels:
-      io.sparkring.deployment: 7a1a838530eb91bba096b35a2d86939be4259f28ded018592d931a6460ba297a
+      io.sparkring.deployment: 4817bacdbd5a3e9fbc9f52b097e72beb08a83ffe0b88022a07b7fc0ff90bcece
       io.sparkring.rank: '1'
     network_mode: host
     ipc: host

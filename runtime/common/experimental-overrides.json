@@ -1,0 +1,69 @@
+{
+  "schema": "sparkring-experimental-overrides/v1",
+  "overrides": {
+    "row_owned_prefill": {
+      "switch_env": [
+        "DS41_ROW_SHARD_PREFILL",
+        "1"
+      ],
+      "help": "experimental DeepSeek V4.1-Flash-1017 prefill with token rows split across four Sparks",
+      "profile": "deepseek-v41-flash-tp4",
+      "checkpoint": "1017",
+      "image_name": "dev-20261013-dcp2prefill-status038-sircl-tp6",
+      "image_id": "sha256:3cc9a81fd344fe52fe9cc261b46dc051e3c3f494e51b8142846a5f854835c502",
+      "transport": {
+        "backend": "sircl",
+        "nccl": "never",
+        "group_name": "path-4",
+        "dcp": 1
+      },
+      "max_context_length": 262144,
+      "plugin": "ds41_row_shard",
+      "pythonpath_prefix": "/opt/ds41_row_shard",
+      "mounts": [
+        {
+          "source": "integrations/vllm/ds41_row_shard",
+          "target": "/opt/ds41_row_shard",
+          "read_only": true
+        },
+        {
+          "source": "spark_transport/sircl/sparkring_sircl/vllm/adapter.py",
+          "target": "/usr/local/lib/python3.12/dist-packages/sparkring_sircl/vllm/adapter.py",
+          "read_only": true
+        }
+      ],
+      "json_flag_overrides": {
+        "--compilation-config": {
+          "mode": 0,
+          "cudagraph_mode": "FULL_DECODE_ONLY"
+        },
+        "--engram-config": {
+          "projection_tp": false
+        },
+        "--speculative-config": {
+          "enable_adaptive_verification": true
+        }
+      },
+      "extra_args": [
+        "--disable-custom-all-reduce"
+      ],
+      "extra_env": {
+        "DS41_ROW_SHARD_INDEXER": "1",
+        "DS41_ROW_SHARD_COMPACT_ROUTES": "1",
+        "DS41_ROW_SHARD_LOCAL_QUERIES": "1",
+        "DS41_ROW_SHARD_KV_LATENTS": "1",
+        "DS41_ROW_SHARD_COMPRESSOR_LATENTS": "1"
+      },
+      "companion_switches": {
+        "chain_all_gather": {
+          "switch_env": [
+            "SIRCL_GATHER_SCHEDULE",
+            "chain"
+          ],
+          "help": "use direct-link SIRCL all-gather with --row-owned-prefill",
+          "forbid_tp_tuning_table": true
+        }
+      }
+    }
+  }
+}

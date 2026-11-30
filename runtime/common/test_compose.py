@@ -543,10 +543,87 @@ def test_adding_a_research_profile_changes_no_export(tmp_path, monkeypatch):
     assert "example-research-tp8" in profiles.catalog() and "example-research-tp8" in profiles.relayed_research()
     assert thinking.catalog()["checkpoints"]["example-owner/Example-Model@" + "0" * 40] == "example-template"
     assert rendered_examples() == before
-    # A row in the main catalog, which the labels hash, changes every Compose label.
+    # Editing profiles/catalog.json no longer churns unrelated Compose exports.
     original = compose.source_bytes
     monkeypatch.setattr(compose, "source_bytes", lambda name: original(name) + (
         b" " if name == profiles.CATALOG else b""))
-    changed = rendered_examples()
-    ranks = [path for path in before if "/compose/compose.rank" in path.as_posix()]
-    assert ranks and all(changed[path] != before[path] for path in ranks)
+    assert rendered_examples() == before
+
+
+def test_source_inventory_is_scoped_so_single_profile_edits_never_churn_unrelated_profiles(monkeypatch):
+    before = rendered_examples()
+    target_profile = "mimo-v26-flash-mopd-tp2"
+    target_config = f"profiles/{target_profile}/config.json"
+    # Verify non-Qwen toolchain profiles do not hash unrelated Qwen configs, catalog, or every installer-image.json.
+    mimo_inputs = compose.source_inventory(target_profile)
+    assert target_config in mimo_inputs
+    assert "profiles/catalog.json" not in mimo_inputs
+    assert "profiles/qwen38-flash-next-tp2/config.json" not in mimo_inputs
+    assert "profiles/qwen38-flash-next-tp2/sparkcache.json" not in mimo_inputs
+    assert "profiles/qwen38-flash-next-qad-tp4/config.json" not in mimo_inputs
+    assert "runtime/common/sparkcache-debug-logging.json" not in mimo_inputs
+    lock_entries = [name for name in mimo_inputs if name.endswith("/installer-image.json")]
+    assert len(lock_entries) <= 2, f"expected only active/fallback locks, got {lock_entries}"
+
+    # Mutating one profile's config changes ONLY that profile's Compose outputs and leaves every other profile intact.
+    edit_sources(monkeypatch, {
+        target_config: lambda doc: doc["vllm_args"].__setitem__(doc["vllm_args"].index("--max-num-seqs") + 1, "8"),
+    })
+    after_config_edit = rendered_examples()
+    changed_paths = {path.relative_to(compose.ROOT).as_posix() for path in before if after_config_edit[path] != before[path]}
+    assert changed_paths == {
+        f"profiles/{target_profile}/compose/compose.rank0.yaml",
+        f"profiles/{target_profile}/compose/compose.rank1.yaml",
+        f"profiles/{target_profile}/compose/selection.json",
+    }
+
+    # Mutating one model's entry in profiles/thinking.json changes ONLY that model's profile and leaves others intact.
+    monkeypatch.undo()
+    edit_sources(monkeypatch, {
+        "profiles/thinking.json": lambda doc: doc["behaviours"]["deepseek-v41-encoder"].update(default="off"),
+    })
+    after_thinking_edit = rendered_examples()
+    changed_thinking = {
+        path.relative_to(compose.ROOT).as_posix() for path in before if after_thinking_edit[path] != before[path]
+    }
+    assert changed_thinking and all(path.startswith("profiles/deepseek-v41-flash-") for path in changed_thinking)
+
+
+def test_compose_render_uses_atomic_write_without_write_then_chmod_toctou(site, tmp_path, monkeypatch):
+    from runtime.common import atomic_io
+    events = []
+    real_open = os.open
+    real_replace = os.replace
+    real_fchmod = getattr(os, "fchmod", None)
+
+    def tracked_open(path, flags, mode=0o777):
+        if str(path).endswith(".tmp"):
+            assert flags & os.O_CREAT and flags & os.O_EXCL and flags & os.O_WRONLY
+            assert mode == 0o600
+            events.append(("open", mode))
+        return real_open(path, flags, mode)
+
+    def tracked_replace(src, dst):
+        events.append(("replace", str(src), str(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(atomic_io.os, "open", tracked_open)
+    monkeypatch.setattr(atomic_io.os, "replace", tracked_replace)
+    if real_fchmod is not None:
+        def tracked_fchmod(fd, mode):
+            events.append(("fchmod", mode))
+            return real_fchmod(fd, mode)
+        monkeypatch.setattr(atomic_io.os, "fchmod", tracked_fchmod)
+
+    target = tmp_path / "atomic-export"
+    compose.render(compose.SUPPORTED[0], site, target)
+    assert any(event[0] == "open" for event in events)
+    assert any(event[0] == "replace" and event[2].endswith("deployment.json") for event in events)
+    if real_fchmod is not None:
+        first_open = next(i for i, e in enumerate(events) if e[0] == "open")
+        first_fchmod = next(i for i, e in enumerate(events) if e[0] == "fchmod")
+        first_replace = next(i for i, e in enumerate(events) if e[0] == "replace")
+        assert first_open < first_fchmod < first_replace
+    # No stray temp files remain on disk.
+    assert not list(target.rglob("*.tmp"))
+

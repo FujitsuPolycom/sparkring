@@ -26,13 +26,17 @@ the model's, so applying a choice needs the profile and checkpoint
 (``model``). A request's own values take precedence over these defaults.
 """
 import dataclasses
+import functools
 import ipaddress
 import json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 
 from runtime.common import sparkcache
 from runtime.common.container_spec import Bind
+
+EXPERIMENTAL_OVERRIDES_PATH = Path(__file__).resolve().with_name("experimental-overrides.json")
+EXPERIMENTAL_OVERRIDES_SCHEMA = "sparkring-experimental-overrides/v1"
 
 # name: (vLLM flag, key in the flag's JSON value or None, value multiplier, minimum, help)
 SETTINGS = {
@@ -73,18 +77,10 @@ RESERVED_PORTS = {2222: "the port of SparkRing's administration SSH", 5255: "the
 # value up to a tenth above the profile's, and at least one unit above it, is
 # accepted with a warning, and a larger one is refused.
 ABOVE_PROFILE = frozenset({"kv_cache_gib"})
-# The experiment uses the pinned installer image and the deployment's retained source.
+# Declarative experimental profile overrides live in experimental-overrides.json
+# rather than hardcoding checkpoint/image constants inline in serving logic.
 ROW_OWNED_PREFILL = "row_owned_prefill"
 CHAIN_ALL_GATHER = "chain_all_gather"
-ROW_OWNED_PREFILL_PROFILE = "deepseek-v41-flash-tp4"
-ROW_OWNED_PREFILL_CHECKPOINT = "1017"
-ROW_OWNED_PREFILL_IMAGE = "dev-20261013-dcp2prefill-status038-sircl-tp6"
-ROW_OWNED_PREFILL_IMAGE_ID = "sha256:3cc9a81fd344fe52fe9cc261b46dc051e3c3f494e51b8142846a5f854835c502"
-ROW_OWNED_PREFILL_CONTEXT = 262144
-ROW_OWNED_PREFILL_SOURCE = "integrations/vllm/ds41_row_shard"
-ROW_OWNED_PREFILL_TARGET = "/opt/ds41_row_shard"
-ROW_OWNED_SIRCL_SOURCE = "spark_transport/sircl/sparkring_sircl/vllm/adapter.py"
-ROW_OWNED_SIRCL_TARGET = "/usr/local/lib/python3.12/dist-packages/sparkring_sircl/vllm/adapter.py"
 # Expert parallelism holds each rank's experts whole beside the batch's tokens:
 # every rank keeps a copy of the activations, gathers the rows its experts take
 # and reduce-scatters the result, so its grouped collectives are all-gathers and
@@ -130,6 +126,74 @@ EXPERT_PARALLEL_LINK = {
     "VLLM_MOE_SKIP_PADDING": "1",
     "OMP_NUM_THREADS": "4",
 }
+
+
+@functools.lru_cache(maxsize=8)
+def _load_experimental_overrides(path_str: str, mtime_ns: int, size: int):
+    document = json.loads(Path(path_str).read_text(encoding="utf-8"))
+    if document.get("schema") != EXPERIMENTAL_OVERRIDES_SCHEMA or not isinstance(document.get("overrides"), dict):
+        raise ValueError(f"Expected {EXPERIMENTAL_OVERRIDES_SCHEMA} in {path_str}")
+    return document["overrides"]
+
+
+def experimental_overrides():
+    """Return the declarative map of experimental profile overrides (cached by mtime/size)."""
+    if not EXPERIMENTAL_OVERRIDES_PATH.is_file():
+        return {}
+    stat = EXPERIMENTAL_OVERRIDES_PATH.stat()
+    return _load_experimental_overrides(str(EXPERIMENTAL_OVERRIDES_PATH), stat.st_mtime_ns, stat.st_size)
+
+
+def experimental_override(name):
+    """Return the declarative configuration for experimental override ``name``, or None."""
+    return experimental_overrides().get(name)
+
+
+def engine_adapter(engine_name="vllm"):
+    """Look up the registered ``EngineAdapter`` for ``engine_name``."""
+    from runtime.common import engine_adapter as adapters
+    return adapters.get_engine_adapter(engine_name)
+
+
+def _install_switches():
+    switches = dict(SWITCHES)
+    for name, entry in experimental_overrides().items():
+        var, value = entry["switch_env"]
+        switches[name] = (var, value, entry["help"])
+        for companion_name, companion in (entry.get("companion_switches") or {}).items():
+            c_var, c_value = companion["switch_env"]
+            switches[companion_name] = (c_var, c_value, companion["help"])
+    switches[EXPERT_PARALLEL] = (
+        "SIRCL_B12X_EP_MOE",
+        "1",
+        "experimental DeepSeek V4.1-Flash-1017 expert parallelism over libsircl's all-gather and "
+        "reduce-scatter, with or without --row-owned-prefill",
+    )
+    return switches
+
+
+def __getattr__(name):
+    # Backward-compatible attribute aliases backed by experimental-overrides.json.
+    override = experimental_override(ROW_OWNED_PREFILL)
+    if override is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mounts = override.get("mounts") or ()
+    aliases = {
+        "ROW_OWNED_PREFILL_PROFILE": override["profile"],
+        "ROW_OWNED_PREFILL_CHECKPOINT": override["checkpoint"],
+        "ROW_OWNED_PREFILL_IMAGE": override["image_name"],
+        "ROW_OWNED_PREFILL_IMAGE_ID": override["image_id"],
+        "ROW_OWNED_PREFILL_CONTEXT": override["max_context_length"],
+        "ROW_OWNED_PREFILL_SOURCE": mounts[0]["source"] if len(mounts) > 0 else "",
+        "ROW_OWNED_PREFILL_TARGET": mounts[0]["target"] if len(mounts) > 0 else "",
+        "ROW_OWNED_SIRCL_SOURCE": mounts[1]["source"] if len(mounts) > 1 else "",
+        "ROW_OWNED_SIRCL_TARGET": mounts[1]["target"] if len(mounts) > 1 else "",
+    }
+    if name in aliases:
+        return aliases[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 # name: (container environment variable, value, help). save_cpu shortens the
 # time vLLM's shared-memory readers poll after a read from one second to 2 ms,
 # so between decode steps they sleep until notified instead of keeping CPU
@@ -142,16 +206,7 @@ SWITCHES = {
     "save_cpu": ("SPARKRING_SHM_BUSY_LOOP_S", "0.002",
                  "let vLLM's waiting processes sleep between decode steps: less CPU use, about 1 to 2 percent slower decode"),
 }
-INSTALL_SWITCHES = {
-    **SWITCHES,
-    ROW_OWNED_PREFILL: ("DS41_ROW_SHARD_PREFILL", "1",
-                        "experimental DeepSeek V4.1-Flash-1017 prefill with token rows split across four Sparks"),
-    CHAIN_ALL_GATHER: ("SIRCL_GATHER_SCHEDULE", "chain",
-                       "use direct-link SIRCL all-gather with --row-owned-prefill"),
-    EXPERT_PARALLEL: ("SIRCL_B12X_EP_MOE", "1",
-                      "experimental DeepSeek V4.1-Flash-1017 expert parallelism over libsircl's all-gather and "
-                      "reduce-scatter, with or without --row-owned-prefill"),
-}
+INSTALL_SWITCHES = _install_switches()
 # The installer image capability (installer_image.capabilities) that each
 # switch needs: on an image without it, the switch's variable would change nothing.
 NEEDS = {"save_cpu": "shm_reader_window"}
@@ -304,36 +359,50 @@ def check_image(settings, image, capabilities):
                              f"{image} does not. Leave out {option(name)} or choose another image.")
 
 
+def check_experimental_overrides(settings, model, image, transport):
+    """Validate any active declarative experimental overrides against model, image, and transport."""
+    for name, entry in experimental_overrides().items():
+        companions = entry.get("companion_switches") or {}
+        if not settings.get(name):
+            for companion_name in companions:
+                if settings.get(companion_name):
+                    raise ValueError(f"{option(companion_name)} requires {option(name)}")
+            continue
+        flag = option(name)
+        expected_model = (entry["profile"], entry["checkpoint"])
+        if model != expected_model:
+            raise ValueError(f"{flag} requires --profile {entry['profile']} --checkpoint {entry['checkpoint']}")
+        if not image or image["image_id"] != entry["image_id"]:
+            raise ValueError(f"{flag} requires --image {entry['image_name']}")
+        if name == ROW_OWNED_PREFILL and settings.get(EXPERT_PARALLEL):
+            # Expert parallelism carries the row-owned MoE output's single reduction
+            # on libsircl's all-gather and reduce-scatter; SIRCL's own adapter, and
+            # its schedule and tuning table, run only the tensor-parallel experiment.
+            if (transport or {}).get("backend") != "libsircl":
+                raise ValueError(f"{flag} with {option(EXPERT_PARALLEL)} requires --transport libsircl")
+            if settings.get(CHAIN_ALL_GATHER):
+                raise ValueError(f"{option(CHAIN_ALL_GATHER)} selects SIRCL's own all-gather schedule, which a libsircl "
+                                 f"deployment does not run; leave it out with {option(EXPERT_PARALLEL)}")
+        else:
+            req_transport = entry["transport"]
+            if (not transport or transport.get("backend") != req_transport["backend"]
+                    or transport.get("nccl") != req_transport["nccl"]
+                    or transport["group"]["name"] != req_transport["group_name"]
+                    or transport["group"]["dcp"] != req_transport["dcp"]):
+                raise ValueError(f"{flag} requires --transport {req_transport['backend']} --nccl {req_transport['nccl']} "
+                                 "on a four-Spark path")
+            for companion_name, companion in companions.items():
+                if settings.get(companion_name) and companion.get("forbid_tp_tuning_table"):
+                    if any("tp" in row["sessions"] for row in transport["tuning"]["tables"]):
+                        raise ValueError(f"{option(companion_name)} requires a SIRCL path without a TP tuning table")
+        max_ctx = entry["max_context_length"]
+        if settings.get("context_length", max_ctx) > max_ctx:
+            raise ValueError(f"{flag} supports --context-length up to {max_ctx} tokens")
+
+
 def check_row_owned_prefill(settings, model, image, transport):
-    """Admit the row-owned prefill experiment for the measured image, model and transport."""
-    chain = settings.get(CHAIN_ALL_GATHER)
-    if not settings.get(ROW_OWNED_PREFILL):
-        if chain:
-            raise ValueError(f"{option(CHAIN_ALL_GATHER)} requires {option(ROW_OWNED_PREFILL)}")
-        return
-    flag = option(ROW_OWNED_PREFILL)
-    if model != (ROW_OWNED_PREFILL_PROFILE, ROW_OWNED_PREFILL_CHECKPOINT):
-        raise ValueError(f"{flag} requires --profile {ROW_OWNED_PREFILL_PROFILE} "
-                         f"--checkpoint {ROW_OWNED_PREFILL_CHECKPOINT}")
-    if not image or image["image_id"] != ROW_OWNED_PREFILL_IMAGE_ID:
-        raise ValueError(f"{flag} requires --image {ROW_OWNED_PREFILL_IMAGE}")
-    if settings.get(EXPERT_PARALLEL):
-        # Expert parallelism carries the row-owned MoE output's single reduction
-        # on libsircl's all-gather and reduce-scatter; SIRCL's own adapter, and
-        # its schedule and tuning table, run only the tensor-parallel experiment.
-        if (transport or {}).get("backend") != "libsircl":
-            raise ValueError(f"{flag} with {option(EXPERT_PARALLEL)} requires --transport libsircl")
-        if chain:
-            raise ValueError(f"{option(CHAIN_ALL_GATHER)} selects SIRCL's own all-gather schedule, which a libsircl "
-                             f"deployment does not run; leave it out with {option(EXPERT_PARALLEL)}")
-    else:
-        if (not transport or transport.get("backend") != "sircl" or transport.get("nccl") != "never"
-                or transport["group"]["name"] != "path-4" or transport["group"]["dcp"] != 1):
-            raise ValueError(f"{flag} requires --transport sircl --nccl never on a four-Spark path")
-        if chain and any("tp" in entry["sessions"] for entry in transport["tuning"]["tables"]):
-            raise ValueError(f"{option(CHAIN_ALL_GATHER)} requires a SIRCL path without a TP tuning table")
-    if settings.get("context_length", ROW_OWNED_PREFILL_CONTEXT) > ROW_OWNED_PREFILL_CONTEXT:
-        raise ValueError(f"{flag} supports --context-length up to {ROW_OWNED_PREFILL_CONTEXT} tokens")
+    """Admit declarative experimental overrides (backward-compatible alias for ``check_experimental_overrides``)."""
+    check_experimental_overrides(settings, model, image, transport)
 
 
 def check_expert_parallel(settings, model, image, transport):
@@ -341,11 +410,14 @@ def check_expert_parallel(settings, model, image, transport):
     if not settings.get(EXPERT_PARALLEL):
         return
     flag = option(EXPERT_PARALLEL)
-    if model != (ROW_OWNED_PREFILL_PROFILE, ROW_OWNED_PREFILL_CHECKPOINT):
-        raise ValueError(f"{flag} requires --profile {ROW_OWNED_PREFILL_PROFILE} "
-                         f"--checkpoint {ROW_OWNED_PREFILL_CHECKPOINT}")
-    if not image or image["image_id"] != ROW_OWNED_PREFILL_IMAGE_ID:
-        raise ValueError(f"{flag} requires --image {ROW_OWNED_PREFILL_IMAGE}")
+    override = experimental_override(ROW_OWNED_PREFILL)
+    if override is None:
+        raise ValueError(f"{flag} requires {ROW_OWNED_PREFILL} experimental override metadata")
+    if model != (override["profile"], override["checkpoint"]):
+        raise ValueError(f"{flag} requires --profile {override['profile']} "
+                         f"--checkpoint {override['checkpoint']}")
+    if not image or image["image_id"] != override["image_id"]:
+        raise ValueError(f"{flag} requires --image {override['image_name']}")
     if (transport or {}).get("backend") != "libsircl":
         raise ValueError(f"{flag} requires --transport libsircl: the expert-parallel MoE build runs in libsircl's "
                          "vLLM plugin, and its all-gather and reduce-scatter carry the grouped collectives")
@@ -547,18 +619,26 @@ def container(spec, settings, *, rank, model=None, source_root=None):
                 env["VLLM_PLUGINS"] = ",".join(names)
             else:
                 env.pop("VLLM_PLUGINS", None)
-    if settings.get(ROW_OWNED_PREFILL):
+    for name, entry in experimental_overrides().items():
+        if not settings.get(name):
+            continue
         if source_root is None:
-            raise ValueError(f"{option(ROW_OWNED_PREFILL)} requires the deployment source directory")
-        command = _row_owned_prefill_arguments(command)
-        plugins = env.get("VLLM_PLUGINS")
-        python_path = env.get("PYTHONPATH", "/opt/sparkring/toolchain/python:/opt/sparkring/addons/python")
-        env["VLLM_PLUGINS"] = ",".join(filter(None, (plugins, "ds41_row_shard")))
-        env["PYTHONPATH"] = f"{ROW_OWNED_PREFILL_TARGET}:{python_path}"
+            raise ValueError(f"{option(name)} requires the deployment source directory")
+        command = _apply_experimental_arguments(command, entry)
+        plugin = entry.get("plugin")
+        if plugin:
+            plugins = env.get("VLLM_PLUGINS")
+            env["VLLM_PLUGINS"] = ",".join(filter(None, (plugins, plugin)))
+        pythonpath_prefix = entry.get("pythonpath_prefix")
+        if pythonpath_prefix:
+            python_path = env.get("PYTHONPATH", "/opt/sparkring/toolchain/python:/opt/sparkring/addons/python")
+            env["PYTHONPATH"] = f"{pythonpath_prefix}:{python_path}"
         source = PurePosixPath(source_root)
-        mounts = (*mounts,
-                  Bind(str(source / ROW_OWNED_PREFILL_SOURCE), ROW_OWNED_PREFILL_TARGET, True),
-                  Bind(str(source / ROW_OWNED_SIRCL_SOURCE), ROW_OWNED_SIRCL_TARGET, True))
+        extra_mounts = tuple(
+            Bind(str(source / mount["source"]), mount["target"], bool(mount.get("read_only", True)))
+            for mount in (entry.get("mounts") or ())
+        )
+        mounts = (*mounts, *extra_mounts)
     return dataclasses.replace(spec, command=command, mounts=mounts,
                                environment=env, health_command=health)
 
@@ -585,23 +665,21 @@ def _expert_parallel_arguments(command):
     return tuple(command)
 
 
-def _row_owned_prefill_arguments(command):
-    """Keep prefill eager and capture uniform decode on the pinned profile."""
+def _apply_experimental_arguments(command, entry):
+    """Apply declarative JSON flag overrides, context ceiling, and extra args from ``entry``."""
     command = list(command)
-    for flag, overrides in (
-        ("--compilation-config", {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"}),
-        ("--engram-config", {"projection_tp": False}),
-        ("--speculative-config", {"enable_adaptive_verification": True}),
-    ):
+    for flag, overrides in (entry.get("json_flag_overrides") or {}).items():
         index = command.index(flag) + 1
         config = json.loads(command[index])
         config.update(overrides)
         command[index] = json.dumps(config, separators=(",", ":"))
-    context = command.index("--max-model-len") + 1
-    command[context] = str(min(int(command[context]), ROW_OWNED_PREFILL_CONTEXT))
-    if "--disable-custom-all-reduce" not in command:
-        # The libsircl transport turns vLLM's custom all-reduce off as well.
-        command.append("--disable-custom-all-reduce")
+    max_ctx = entry.get("max_context_length")
+    if max_ctx is not None and "--max-model-len" in command:
+        context = command.index("--max-model-len") + 1
+        command[context] = str(min(int(command[context]), max_ctx))
+    for arg in (entry.get("extra_args") or ()):
+        if arg not in command:
+            command.append(arg)
     return tuple(command)
 
 
@@ -611,14 +689,9 @@ def environment(settings):
               for name in sorted(set(settings) & set(INSTALL_SWITCHES))}
     if settings.get("sparkcache_debug"):
         result["VLLM_LOGGING_CONFIG_PATH"] = sparkcache.DEBUG_TARGET
-    if settings.get(ROW_OWNED_PREFILL):
-        result.update(
-            DS41_ROW_SHARD_INDEXER="1",
-            DS41_ROW_SHARD_COMPACT_ROUTES="1",
-            DS41_ROW_SHARD_LOCAL_QUERIES="1",
-            DS41_ROW_SHARD_KV_LATENTS="1",
-            DS41_ROW_SHARD_COMPRESSOR_LATENTS="1",
-        )
+    for name, entry in experimental_overrides().items():
+        if settings.get(name):
+            result.update(entry.get("extra_env") or {})
     if settings.get(EXPERT_PARALLEL) and settings.get(ROW_OWNED_PREFILL):
         # The link geometry was measured on this pairing only; expert
         # parallelism alone keeps libsircl's defaults until a run measures it.

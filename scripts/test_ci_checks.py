@@ -153,3 +153,126 @@ def test_unicode_git_paths_and_encoded_accents(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["check", str(tmp_path)])
     assert markdown.main() == 0
     assert safety.main(tmp_path) == 0
+
+
+def test_ci_workflow_has_no_orphaned_or_duplicated_python_tests():
+    """Every tracked test_*.py file is either executed once in CI or explicitly ignored for external artifacts."""
+    import re
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    workflow_path = root / ".github/workflows/ci.yml"
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+
+    # Documented external-artifact / upstream-only exclusions that cannot run on stock CPU runners.
+    external_exclusions = (
+        "integrations/vllm/glm53full_speedups/tests",
+        "integrations/vllm/glm_dsa_indexer_split/tests",
+        "runtime/deepseek-v41-gb10/tools/test_engram_packed.py",
+        "runtime/releases/shared-2026.09.0-rc.1/qualification",
+        "integrations/sparkcache/4a17f1f5198e/deploy/deployment_contract/test_release_hardening.py",
+        "integrations/sparkcache/4a17f1f5198e/sparkcache/test_deepseek_v41_topology.py",
+    )
+    for excluded in external_exclusions:
+        assert (root / excluded).exists(), f"stale external exclusion: {excluded}"
+
+    def _matches(path: str, prefix: str) -> bool:
+        return prefix == "." or path == prefix or path.startswith(prefix + "/")
+
+    # Extract every pytest invocation's targets and --ignore flags from workflow steps.
+    invocations: list[tuple[str, list[str], list[str]]] = []
+    all_ignores: set[str] = set()
+    for job_id, job in jobs.items():
+        for idx, step in enumerate(job.get("steps", ())):
+            run_text = step.get("run", "")
+            if not run_text:
+                continue
+            # Collapse backslash line continuations so multi-line pytest commands parse cleanly.
+            collapsed = re.sub(r"\\\r?\n\s*", " ", run_text)
+            step_ignores = re.findall(r"--ignore=([^\s\"')]+)", collapsed)
+            all_ignores.update(step_ignores)
+            for line in collapsed.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("#") or "pytest" not in stripped:
+                    continue
+                match = re.search(r"\bpython\s+-m\s+pytest\s+(.*)$", stripped)
+                if not match:
+                    continue
+                tokens = match.group(1).split()
+                targets = []
+                line_ignores = list(re.findall(r"--ignore=([^\s\"')]+)", match.group(1)))
+                if '"${image_tests[@]}"' in tokens:
+                    line_ignores.extend(step_ignores)
+                skip_next = False
+                for tok in tokens:
+                    if skip_next:
+                        skip_next = False
+                        continue
+                    if tok in ("-n", "--dist", "-k", "-m"):
+                        skip_next = True
+                        continue
+                    if tok.startswith("-") or tok.startswith('"${') or tok.startswith("${"):
+                        continue
+                    targets.append(tok)
+                if targets:
+                    invocations.append((f"{job_id}[{idx}]", targets, line_ignores))
+
+    # Every --ignore= path in ci.yml must point to an existing file or directory.
+    for ignored in sorted(all_ignores):
+        assert (root / ignored).exists(), f"ci.yml ignores missing path: {ignored}"
+
+    # Verify spark_transport/conftest.py ignores libsircl (covered by the libsircl CMake/make check job).
+    assert "libsircl" in (root / "spark_transport/conftest.py").read_text(encoding="utf-8")
+    assert "libsircl" in jobs
+
+    tracked = [
+        f
+        for f in subprocess.check_output(["git", "ls-files", "-z"], cwd=root)
+        .decode("utf-8", "surrogateescape")
+        .split("\0")
+        if f
+    ]
+    test_files = sorted(
+        f
+        for f in tracked
+        if f.endswith(".py")
+        and (Path(f).name.startswith("test_") or Path(f).name.endswith("_test.py"))
+    )
+    assert test_files
+
+    orphaned = []
+    duplicated = []
+    for test_file in test_files:
+        if _matches(test_file, "spark_transport/libsircl"):
+            # Covered by the libsircl job (make check / ctest).
+            continue
+        runners = []
+        for label, targets, ignores in invocations:
+            # spark_transport/conftest.py excludes libsircl from pytest auto-discovery.
+            if any(_matches(test_file, ig) for ig in ignores):
+                continue
+            if any(_matches(test_file, target) for target in targets):
+                runners.append(label)
+        if not runners:
+            if not any(_matches(test_file, ex) for ex in external_exclusions):
+                orphaned.append(test_file)
+        elif len(runners) > 1:
+            duplicated.append((test_file, runners))
+
+    assert orphaned == [], f"Orphaned test files not covered by ci.yml: {orphaned}"
+    assert duplicated == [], f"Test files executed more than once across ci.yml jobs: {duplicated}"
+
+    # Confirm SGLang tests are actively covered (not excluded).
+    assert any(
+        any(_matches("runtime/deepseek-v41-sglang/test_bounded_prefill_patch.py", t) for t in targets)
+        and not any(_matches("runtime/deepseek-v41-sglang/test_bounded_prefill_patch.py", ig) for ig in ignores)
+        for _, targets, ignores in invocations
+    )
+
+    # Confirm pytest-xdist parallelization and shellcheck job are configured.
+    tests_script = "\n".join(s.get("run", "") for s in jobs["tests"]["steps"])
+    assert "pytest-xdist" in tests_script and "-n auto" in tests_script
+    shellcheck_script = "\n".join(s.get("run", "") for s in jobs["shellcheck"]["steps"])
+    assert "shellcheck -S warning" in shellcheck_script
+    assert "install.sh" in shellcheck_script and "bootstrap.sh" in shellcheck_script

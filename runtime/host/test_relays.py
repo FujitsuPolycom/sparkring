@@ -627,3 +627,85 @@ def test_the_agent_keeps_an_adopted_relay_table_and_nothing_else(tmp_path):
     assert result["active"] is True and result["routes"] == [] and result["settings"] == []
     assert {row["state"] for row in result["relays"] if row["kind"] == "neighbour"} == {"restored"}
     assert not [argv for argv in kernel.calls if argv[0] in NETWORK_TOOLS or argv[:3] == ["ip", "route", "add"]]
+
+
+def test_agent_yields_to_active_sircl_fabric_and_resumes_when_stale(tmp_path):
+    config, kernel, facts = adopted_spark(tmp_path)
+    node.save(tmp_path, "/etc/sparkring/node.json", {"schema": "sparkring-node/v1", "node_id": config["node_id"]})
+    node.save(tmp_path, "/etc/sparkring/fabric.json", config)
+    kernel.neighbours.clear()
+    kernel.calls.clear()
+
+    # Active sircl fabric session: relay-state.json + live marker process in /proc.
+    record = {
+        "schema": node.SIRCL_FABRIC_SCHEMA,
+        "spark": "spark0",
+        "position": 0,
+        "layout": "2xTP4",
+        "group": "path:0-1-2-3",
+        "plan": "0123456789abcdef",
+        "marker": "/usr/local/libexec/sparkring/ring8-mesh-marker",
+        "qdiscs": ["enp1s0f0np0"],
+    }
+    record_path = tmp_path / "run/sparkring-fabric/relay-state.json"
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    proc_dir = tmp_path / "proc/4242"
+    proc_dir.mkdir(parents=True)
+    (proc_dir / "cmdline").write_bytes(
+        b"/usr/local/libexec/sparkring/ring8-mesh-marker\x00--device\x00rocep1s0f0\x00--managed\x00"
+    )
+
+    def run(argv, **kwargs):
+        if argv[0] == "systemctl":
+            return SimpleNamespace(returncode=0, stdout="active\n", stderr="")
+        return kernel(argv)
+
+    logs = []
+    result = node.restore_fabric(config, root=tmp_path, run=run, log=logs.append)
+    assert result["active"] is False
+    assert result["yielded_to_sircl_fabric"] is True
+    assert result["sircl_fabric"]["group"] == "path:0-1-2-3"
+    assert result["sircl_fabric"]["marker_pids"] == [4242]
+    assert kernel.calls == []
+    assert any("yielding fabric restoration" in line for line in logs)
+
+    # Snapshot reports yielded_to_sircl_fabric cleanly without overwriting or alarming.
+    snap = node.snapshot(root=tmp_path, collect=lambda req: facts, run=run, repair=True)
+    assert snap["yielded_to_sircl_fabric"] is True
+    assert snap["sircl_fabric"]["group"] == "path:0-1-2-3"
+    assert snap["state"] == "existing-network-verified"
+    assert kernel.calls == []
+
+    # Stale relay-state.json (marker exited): agent does NOT yield and restores normally.
+    (proc_dir / "cmdline").unlink()
+    proc_dir.rmdir()
+    assert node.sircl_fabric_session(root=tmp_path) is None
+    resumed = node.restore_fabric(config, root=tmp_path, run=run, log=lambda line: None)
+    assert resumed["active"] is True
+    assert not resumed.get("yielded_to_sircl_fabric")
+    assert {row["state"] for row in resumed["relays"] if row["kind"] == "neighbour"} == {"restored"}
+
+
+def test_relays_flags_conflicting_proto82_route_instead_of_clobbering(tmp_path):
+    config, kernel, _ = adopted_spark(tmp_path)
+    section = config["relays"]
+    target = section["routes"][0]
+    other_dev = next(p["netdev"] for p in config["interfaces"] if p["netdev"] != target["dev"])
+    kernel.routes = [r for r in kernel.routes if r["dst"] != target["dst"].split("/")[0]]
+    kernel.routes.append({
+        "dst": target["dst"].split("/")[0], "dev": other_dev, "prefsrc": target["src"],
+        "scope": "link", "protocol": "82",
+    })
+    kernel.calls.clear()
+
+    logs = []
+    restored = relays.restore(section, call=kernel, root=tmp_path, log=logs.append)
+    row = next(r for r in restored if r["kind"] == "route" and r["dst"] == target["dst"])
+    assert row["state"] == "conflict" and row.get("owner") == "proto-82"
+    assert not any(argv[:3] == ["ip", "route", "replace"] and argv[3] == target["dst"] for argv in kernel.calls)
+    assert any("conflicting proto 82 route" in line for line in logs)
+
+    observed = relays.observe(section, call=kernel, root=tmp_path)
+    obs_row = next(r for r in observed if r["kind"] == "route" and r["dst"] == target["dst"])
+    assert obs_row["state"] == "conflict" and obs_row.get("owner") == "proto-82"

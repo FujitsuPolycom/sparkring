@@ -494,7 +494,74 @@ def _digest(label: str, relay_egress: str, sparks: Sequence[SparkPlan]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
 
-def build_group_plan(group: Group, facts: Facts, *, relay_egress: str,
+@dataclasses.dataclass(frozen=True)
+class ChainGroup:
+    """An open chain/path group backed directly by its fabric cables (no closing ring cable)."""
+
+    members: tuple[int, ...]
+    fabric: routes.Fabric
+
+    def __post_init__(self) -> None:
+        members = tuple(int(member) for member in self.members)
+        object.__setattr__(self, "members", members)
+        if len(members) < 2 or len(set(members)) != len(members):
+            raise FabricError(f"chain group {members} needs at least two distinct Sparks")
+        if self.fabric.kind == "disconnected":
+            raise FabricError(f"chain group {members} fabric is disconnected")
+        self.layout()
+
+    def layout(self) -> routes.Layout:
+        try:
+            return routes.Layout(self.fabric, self.members)
+        except routes.RouteError as error:
+            raise FabricError(str(error)) from None
+
+    @property
+    def ring_size(self) -> int:
+        return len(self.fabric.positions)
+
+    @property
+    def whole_ring(self) -> bool:
+        return False
+
+    @property
+    def order(self) -> tuple[int, ...]:
+        return self.members
+
+    @property
+    def kind(self) -> str:
+        return "pair" if len(self.members) == 2 else "path"
+
+    @property
+    def label(self) -> str:
+        return f"{self.kind}:{'-'.join(str(position) for position in self.order)}"
+
+    @property
+    def cables(self) -> tuple[str, ...]:
+        return tuple(cable.text for cable in self.fabric.cables)
+
+
+def build_chain_plan(
+    positions: Sequence[int],
+    facts: Facts,
+    *,
+    fabric: routes.Fabric | None = None,
+    relay_egress: str = "sibling",
+    max_relays: int = routes.DEFAULT_MAX_RELAYS,
+) -> GroupPlan:
+    """Build the relay plan of an open chain/path of Sparks without assuming a closed ring."""
+    members = tuple(int(p) for p in positions)
+    if fabric is None:
+        try:
+            fabric = routes.Fabric.path(members)
+        except routes.RouteError as error:
+            raise FabricError(str(error)) from None
+    if fabric.kind != "path":
+        raise FabricError(f"open chain plan requires a connected path fabric, got {fabric.kind}")
+    return build_group_plan(ChainGroup(members, fabric), facts, relay_egress=relay_egress, max_relays=max_relays)
+
+
+def build_group_plan(group: Group | ChainGroup, facts: Facts, *, relay_egress: str,
                      max_relays: int = routes.DEFAULT_MAX_RELAYS) -> GroupPlan:
     """The relay plan of one group (module docstring), checked by :func:`trace` on every origin route."""
     if relay_egress not in RELAY_EGRESS:
@@ -545,7 +612,8 @@ def build_group_plan(group: Group, facts: Facts, *, relay_egress: str,
     by_position = {spark.position: spark for spark in sparks}
     for spark in sparks:
         for route in spark.routes:
-            result = trace(by_position, facts, group.ring_size, spark.position, route.destination)
+            result = trace(by_position, facts, group.ring_size, spark.position, route.destination,
+                           fabric=layout.fabric)
             if result.outcome != "delivered" or result.hops[-1] != (route.peer, route.peer_netdev):
                 raise FabricError(f"group {group.label}: the route from {spark.name} to {route.destination} does "
                                   f"not deliver through the plan's relays ({result.outcome}: {result.detail})")
@@ -591,13 +659,15 @@ class Trace:
     detail: str = ""
 
 
-def trace(sparks: Mapping[int, SparkPlan], facts: Facts, ring_size: int, origin: int, destination: str,
-          *, limit: int = 2 * MAX_TAG) -> Trace:
-    """Follow a frame from ``origin`` to ``destination`` through the plan's objects on the physical ring.
+def trace(sparks: Mapping[int, SparkPlan], facts: Facts, ring_size: int | None, origin: int, destination: str,
+          *, fabric: routes.Fabric | None = None, limit: int = 2 * MAX_TAG) -> Trace:
+    """Follow a frame from ``origin`` to ``destination`` through the plan's objects on the physical fabric.
 
-    Port 0 of position ``i`` is cabled to port 1 of position ``i + 1``. A frame
-    is received by the function whose MAC it carries on the far end of the
-    cable; a tagged frame continues only through a relay filter for its tag.
+    When ``fabric`` is provided, each hop follows its exact cable
+    (``fabric.cross``), so open chains/paths drop frames exiting an uncabled
+    endpoint port and arbitrary port pairings are traced faithfully. Otherwise,
+    falls back to a closed ring of ``ring_size`` Sparks where port 0 of
+    position ``i`` is cabled to port 1 of position ``(i + 1) % ring_size``.
     """
     spark = sparks.get(origin)
     route = spark.route_to(destination) if spark is not None else None
@@ -607,11 +677,21 @@ def trace(sparks: Mapping[int, SparkPlan], facts: Facts, ring_size: int, origin:
     hops: list[tuple[int, str]] = []
     for _ in range(limit):
         port = role_of_netdev(out_netdev).port
-        there = (here + 1) % ring_size if port == 0 else (here - 1) % ring_size
+        if fabric is not None:
+            step = fabric.cross(here, port)
+            if step is None:
+                return Trace("dropped", tuple(hops),
+                             f"position {here} port {port} has no cable on this fabric")
+            there, expected_port = step.dst, step.dst_port
+        else:
+            if ring_size is None:
+                raise FabricError("trace requires either fabric or ring_size")
+            there = (here + 1) % ring_size if port == 0 else (here - 1) % ring_size
+            expected_port = 1 - port
         receiver = facts.find_mac(mac)
-        if receiver is None or receiver[0] != there or role_of_netdev(receiver[1]).port != 1 - port:
+        if receiver is None or receiver[0] != there or role_of_netdev(receiver[1]).port != expected_port:
             return Trace("misdelivered", tuple(hops), f"a frame for {mac} leaves position {here} port {port}; "
-                         f"the cable ends at position {there} port {1 - port}")
+                         f"the cable ends at position {there} port {expected_port}")
         hops.append(receiver)
         netdev = receiver[1]
         k = relays_left(ethertype)

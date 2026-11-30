@@ -1,17 +1,20 @@
 # SparkRing
 
-SparkRing's profiles run three models created by Local Inference Lab, Inc. and
-licensed under the Local Inference Lab License, Version 1.0:
-[GLM-5.3-Flash-NVFP4-MXFP8-CSF-QAD](https://huggingface.co/local-inference-lab/GLM-5.3-Flash-NVFP4-MXFP8-CSF-QAD)
-(`glm53-flash-tp2`, `glm53-flash-tp4`, `glm53-flash-tp2-dcp2`),
-[GLM-5.3-NVFP4-CSF](https://huggingface.co/local-inference-lab/GLM-5.3-NVFP4-CSF)
-(`glm53-nvfp4-csf-tp6`, `glm53-nvfp4-csf-tp8`) and
-[Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD](https://huggingface.co/local-inference-lab/Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD)
-(`qwen38-flash-next-tp2`). https://local-inference-lab.ai/
+SparkRing is a switchless ring and chain RDMA collective transport (`libsircl`,
+a drop-in `libnccl.so.2` library) and ConnectX-7 host fabric + launcher layer
+for accelerating **vLLM, SGLang, and custom PyTorch/NCCL workloads** across two
+to eight directly cabled NVIDIA DGX Sparks with no switch.
 
-SparkRing serves large language models on two to eight NVIDIA DGX Sparks
-cabled directly over ConnectX-7, with no switch. One command installs a model
-on all of them, or several models on separate groups of them.
+> **Using [Hyperflare](https://github.com/NVIDIA/hyperflare-inference) (Flare)?**
+> SparkRing owns the switchless ring/chain RDMA transport (`libsircl`) and
+> multi-Spark host/launcher support for vLLM, SGLang, and custom NCCL
+> containers. Hyperflare owns the custom native inference engine — if you do
+> not need vLLM, SGLang, or custom NCCL ring support, start with
+> [Hyperflare](https://github.com/NVIDIA/hyperflare-inference).
+
+One command cables, enrolls, and configures a pair, line, or ring of two to
+eight DGX Sparks over ConnectX-7, then deploys one model across all of them or
+several models on separate groups.
 
 ## Quick start
 
@@ -42,11 +45,17 @@ More: [documentation](docs/README.md) · [commands](docs/operations/commands.md)
 
 ## SIRCL
 
-SIRCL, the Switchless Inference RDMA Collective Layer, carries the model's
-collectives between Sparks, including Sparks reached through another Spark's
-ConnectX-7 relay ([architecture](docs/architecture/sircl.md)).
-[net-sircl](https://github.com/FujitsuPolycom/net-sircl) brings it to any NCCL
-application as a network plugin (research-only).
+SIRCL (the Switchless Inference RDMA Collective Layer) carries collectives and
+point-to-point exchanges between directly cabled Sparks, including peers
+reached through another Spark's ConnectX-7 hardware relay
+([architecture](docs/architecture/sircl.md)).
+
+- **[`libsircl`](spark_transport/libsircl/README.md)** is SparkRing's primary
+  drop-in `libnccl.so.2` implementation: preload it into stock vLLM, SGLang, or
+  PyTorch `ProcessGroupNCCL` containers to run switchless pair, chain, and ring
+  RDMA collectives over ConnectX-7.
+- **[net-sircl](https://github.com/FujitsuPolycom/net-sircl)** exposes SIRCL as
+  an NCCL network plugin for custom NCCL applications (research-only).
 
 ## Profiles
 
@@ -72,11 +81,16 @@ research-only; the other rows are implemented. The six-Spark GLM-5.3 profile
 
 ## Speed
 
-Output tok/s, measured with llm-inference-bench 0.7.6 at temperature 1 on
-release 2026.10.2's image, one start per profile installed without research
-options; decode and prefill at 32K context. The default image, release
-2026.10.5's, has no speed record of its own, nor has its parent, release
-2026.10.4's. Records:
+> **Historical baseline (release `2026.10.2` only):** The table below records
+> output tok/s measured with `llm-inference-bench 0.7.6` at temperature 1 and
+> 32K context on release `2026.10.2`'s image (one start per profile without
+> research options). Releases `2026.10.4` and `2026.10.5` do not have a
+> matching full-matrix speed sweep yet; treat these numbers as a historical
+> reference for `2026.10.2`, not current release benchmarks. See
+> [Benchmarks and test results](performance/benchmarks.md) for methodology and
+> per-profile receipts.
+
+Records:
 [every cell's raw source](performance/records/images/release-2026.10.2-speed-32k-20261012.md),
 [rings of four](performance/records/images/dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036-release-2026.10.3-plain-ring4-20261012.md),
 [ring of eight](performance/records/images/dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036-release-2026.10.3-plain-ring8-20261012.md),
@@ -102,7 +116,17 @@ options; decode and prefill at 32K context. The default image, release
 - [Contributing](CONTRIBUTING.md) and [repository layout](docs/development/layout.md)
 - [Community discussions](https://github.com/FujitsuPolycom/sparkring/discussions)
 
-## Acknowledgements
+## Attribution & Licenses
+
+SparkRing's profiles reference three models created by Local Inference Lab, Inc.
+and licensed under the Local Inference Lab License, Version 1.0
+(https://local-inference-lab.ai/):
+[GLM-5.3-Flash-NVFP4-MXFP8-CSF-QAD](https://huggingface.co/local-inference-lab/GLM-5.3-Flash-NVFP4-MXFP8-CSF-QAD)
+(`glm53-flash-tp2`, `glm53-flash-tp4`, `glm53-flash-tp2-dcp2`),
+[GLM-5.3-NVFP4-CSF](https://huggingface.co/local-inference-lab/GLM-5.3-NVFP4-CSF)
+(`glm53-nvfp4-csf-tp6`, `glm53-nvfp4-csf-tp8`), and
+[Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD](https://huggingface.co/local-inference-lab/Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD)
+(`qwen38-flash-next-tp2`).
 
 SparkRing builds on [Local Inference Lab](https://local-inference-lab.ai/)
 ([GitHub](https://github.com/local-inference-lab) ·
@@ -126,10 +150,10 @@ licensed under Apache-2.0; b12x now lives in FlashInfer at
 SparkRing's NCCL patches follow Joseph Rose's
 [nccl-spark-switchless](https://github.com/josephdrose/nccl-spark-switchless).
 Thanks to Eugene Rakhmatulin for the `eugr/spark-vllm-b12x` base image, and to
-the vLLM, NVIDIA NCCL and ExLlamaV3 contributors. The
+the vLLM, SGLang, NVIDIA NCCL and ExLlamaV3 contributors. The
 [third-party notices](THIRD_PARTY_NOTICES.md) give origins and licenses.
 
-## License
+### License
 
 SparkRing code is [Apache-2.0](LICENSE). Model weights and bundled components
 keep their own terms; check the model cards and

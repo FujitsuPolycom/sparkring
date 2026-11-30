@@ -183,16 +183,21 @@ def _marker_changes(diff: SparkDiff, script: _Script, state: HostState, spark: S
         if process.pid not in handled:
             script.marker_stop.extend(commands.marker_stop(marker, process.pid))
             diff.changes.append(Change("marker", "remove", f"pid {process.pid}", process.text()))
-    if script.marker_start and state.marker_binary is None:
-        diff.blockers.append(f"the marker executable {marker.path} is missing; build it with the `marker` command")
+    if script.marker_start or (spark is not None and spark.markers):
+        diff.blockers.extend(state.marker_problems(marker.path, expected_sha256=marker.expected_sha256))
 
 
 def _record(spark: SparkPlan, plan: GroupPlan, layout_name: str, marker: commands.MarkerConfig,
-            qdiscs: Sequence[str]) -> dict[str, object]:
-    return {"schema": commands.RECORD_SCHEMA, "spark": spark.name, "position": spark.position,
-            "layout": layout_name, "group": plan.group.label, "members": list(plan.group.members),
-            "relay_egress": plan.relay_egress, "plan": plan.digest, "marker": marker.path,
-            "qdiscs": sorted(qdiscs)}
+            qdiscs: Sequence[str], *, marker_sha256: str | None = None) -> dict[str, object]:
+    record: dict[str, object] = {
+        "schema": commands.RECORD_SCHEMA, "spark": spark.name, "position": spark.position,
+        "layout": layout_name, "group": plan.group.label, "members": list(plan.group.members),
+        "relay_egress": plan.relay_egress, "plan": plan.digest, "marker": marker.path,
+        "qdiscs": sorted(qdiscs),
+    }
+    if marker_sha256 is not None:
+        record["marker_sha256"] = marker_sha256
+    return record
 
 
 def compare_up(state: HostState, spark: SparkPlan, plan: GroupPlan, *, layout_name: str,
@@ -305,7 +310,8 @@ def compare_up(state: HostState, spark: SparkPlan, plan: GroupPlan, *, layout_na
             script.qdisc_del.append(commands.qdisc_del(netdev))
             kept.discard(netdev)
             diff.changes.append(Change("qdisc", "remove", netdev, "ingress qdisc added by the installer"))
-    wanted_record = _record(spark, plan, layout_name, marker, sorted(kept))
+    wanted_record = _record(spark, plan, layout_name, marker, sorted(kept),
+                            marker_sha256=state.marker_binary if spark.markers else None)
     if state.record != wanted_record:
         script.record.extend(commands.record_write(wanted_record))
         before = (f"group {state.record.get('group')}, plan {state.record.get('plan')}" if state.record

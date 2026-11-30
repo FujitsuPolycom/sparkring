@@ -3,5 +3,5 @@
   "profile": "mimo-v26-flash-mopd-tp2",
   "checkpoint": null,
   "image_lock": "runtime/releases/dev-20261016-sparkcache-4a17f1f5198e-status038/installer-image.json",
-  "deployment": "be78213baf7b635bc7239436d0695e52da10523afb08d087567ca8b15e52d3a5"
+  "deployment": "e8247dd424caebc4cdb5631c62de72f494f0a042d9d162ab1934bd7d22193e01"
 }

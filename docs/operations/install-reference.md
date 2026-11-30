@@ -189,6 +189,20 @@ starts:
   NVIDIA's `nvidia-cdi-refresh.service`, which DGX OS ships disabled, so the
   specification is written at every boot, and starts it when the
   specification is missing.
+
+  If startup reports `Unit file nvidia-cdi-refresh.service does not exist`,
+  use the `Stopped: Node N: Start model` line to identify the failing rank
+  and match it to its Spark in the deployment. On that host, run
+  `nvidia-ctk --version` and
+  `systemctl show -p LoadState nvidia-cdi-refresh.service`.
+  `LoadState=not-found` means the unit is missing. Install or update the host
+  NVIDIA Container Toolkit to a release with automatic CDI refresh, which
+  NVIDIA introduced in Toolkit 1.18.0. Follow the
+  [NVIDIA CDI guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html).
+  Before retrying, confirm that the unit reports `LoadState=loaded`,
+  `/var/run/cdi/nvidia.yaml` exists, and `nvidia-ctk cdi list` includes
+  `nvidia.com/gpu=all`.
+
 - **Memory.** A GB10's GPU allocates from the same memory as the CPU, so the
   page cache that checkpoint reads and the previous model leave behind counts
   against the free memory vLLM checks at startup (`--gpu-memory-utilization`

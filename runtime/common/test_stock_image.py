@@ -516,3 +516,69 @@ def test_shadow_mounts_cover_discovered_image_nccl_libraries_in_probe_and_rank_s
                for item in rendered["services"]["model"]["volumes"]}
     assert targets[wheel] == (LIBRARY, True) and targets[system] == (LIBRARY, True)
 
+
+def test_parallel_groups_is_exercised_end_to_end_through_stock_image():
+    # TP-only and TP+EP at group width compute real parallel_groups plans and pass ring closure.
+    tp_plan = stock_image.sglang_parallel_plan([], 4)
+    assert tp_plan.tp == 4 and tp_plan.pp == 1 and tp_plan.ep == 1
+    assert tp_plan.ring_problems == () and tp_plan.ring_assignment is not None
+    ep_plan = stock_image.sglang_parallel_plan(["--enable-ep-moe", "--ep-size", "4"], 4)
+    assert ep_plan.tp == 4 and ep_plan.ep == 4 and ep_plan.ring_problems == ()
+    assert any(g.name == "moe_ep" and g.ranks == (0, 1, 2, 3) for g in ep_plan.groups)
+    # TP+PP planning derives tp = size // pp consistently (no hardcoded --tp-size str(size)).
+    pp_plan = stock_image.sglang_parallel_plan(["--pp-size", "2", "--ep-size", "2"], 4, positions=[0, 1, 3, 2])
+    assert pp_plan.tp == 2 and pp_plan.pp == 2 and pp_plan.ep == 2 and pp_plan.ring_problems == ()
+    pp_cmd = stock_image.rank_command(image(), sglang_facts(), ["--pp-size", "2", "--ep-size", "2"],
+                                      rank=0, size=4, master="192.0.2.20")
+    assert pp_cmd[pp_cmd.index("--tp-size") + 1] == "2"
+    assert pp_cmd[pp_cmd.index("--pp-size") + 1] == "2"
+    assert pp_cmd[pp_cmd.index("--ep-size") + 1] == "2"
+    # Unordered [0, 1, 2, 3] exposes PP ring problems through parallel_groups.arc_problems.
+    pp_bad = stock_image.sglang_parallel_plan(["--pp-size", "2"], 4, positions=[0, 1, 2, 3])
+    assert len(pp_bad.ring_problems) == 2 and all("pp" in p for p in pp_bad.ring_problems)
+    # Single authoritative refusal when --pp-size > 1 is passed to preflight (no contradictory EP error).
+    pp_refusals = stock_image.preflight(image(), sglang_facts(), ["--pp-size", "2", "--ep-size", "4"], size=4)
+    assert len(pp_refusals) == 1 and "pipeline parallelism 2" in pp_refusals[0]
+    # Non-aliased MoE DP / attention CP groups are caught by parallel_groups.arc_problems.
+    moe_dp_refusals = stock_image.preflight(image(), sglang_facts(), ["--moe-dp-size", "2"], size=4, ring_only=True)
+    assert any("moe_dp" in p for p in moe_dp_refusals), moe_dp_refusals
+    attn_cp_refusals = stock_image.preflight(image(), sglang_facts(), ["--attn-cp-size", "2"], size=4, ring_only=True)
+    assert any("attn_cp" in p for p in attn_cp_refusals), attn_cp_refusals
+
+
+def test_sircl_gid_index_is_configurable_with_documented_fallback(monkeypatch):
+    monkeypatch.delenv("SIRCL_GID_INDEX", raising=False)
+    assert stock_image.resolve_gid_index() == stock_image.DEFAULT_GID_INDEX == 3
+    # Site row config overrides default
+    assert stock_image.resolve_gid_index(row={"gid": 5}) == 5
+    assert stock_image.resolve_gid_index(row={"gid_index": 7, "gid": 5}) == 7
+    # Env override applies when neither explicit arg nor row supplies a GID
+    monkeypatch.setenv("SIRCL_GID_INDEX", "6")
+    assert stock_image.resolve_gid_index() == 6
+    assert stock_image.resolve_gid_index(row={"gid": 4}) == 4
+    # Explicit gid_index overrides both row and env
+    assert stock_image.resolve_gid_index(gid_index=2, row={"gid": 4}) == 2
+    assert stock_image.resolve_gid_index(gid=1, row={"gid": 4}) == 1
+    with pytest.raises(stock_image.StockImageError, match="conflicting"):
+        stock_image.resolve_gid_index(gid_index=2, gid=3)
+    for bad in (-1, 256, True, "not-a-number"):
+        with pytest.raises(stock_image.StockImageError, match="integer from 0 to 255"):
+            stock_image.resolve_gid_index(gid_index=bad)
+    # Propagates into rank_spec for both vLLM and SGLang
+    _, _, routes, _ = libsircl.group(document("pair", 2), [0, 1])
+    row = {"host": "spark0", "fabric_ip": "192.0.2.20", "interface": "enP7s7", "gid_index": 4}
+    spec_from_row = stock_image.rank_spec(
+        image(), sglang_facts(), [], name="sr-stock-gid", reference=SGLANG_REFERENCE,
+        rank=0, row=row, master="192.0.2.20", size=2, routes=routes[0], host_library=LIBRARY,
+        version="0.6.0", model_path="/srv/models/m", directory="/var/lib/sparkring/stock/sr-stock-gid",
+    )
+    assert spec_from_row.environment["SIRCL_GID_INDEX"] == "4"
+    spec_explicit = stock_image.rank_spec(
+        image(), sglang_facts(), [], name="sr-stock-gid", reference=SGLANG_REFERENCE,
+        rank=0, row=row, master="192.0.2.20", size=2, routes=routes[0], host_library=LIBRARY,
+        version="0.6.0", model_path="/srv/models/m", directory="/var/lib/sparkring/stock/sr-stock-gid",
+        gid_index=1,
+    )
+    assert spec_explicit.environment["SIRCL_GID_INDEX"] == "1"
+
+

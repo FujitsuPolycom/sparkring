@@ -454,6 +454,11 @@ def test_administration_access_starts_whenever_the_administration_interface_exis
     assert unit[("Unit", "ConditionPathExists")] == ["/etc/sparkring/sshd_config", "/sys/class/net/sr-control"]
     refresh = unit_settings((PACKAGING / "sparkring-control-refresh.service").read_text())
     assert "sparkring-access.service" in refresh[("Service", "ExecStartPost")]
+    for name in ("sparkring-access.service", "sparkring-seed.service"):
+        text = (PACKAGING / name).read_text(encoding="utf-8")
+        assert "-o AllowTcpForwarding=no" in text
+        assert "ProtectKernelModules=yes" in text
+        assert "LockPersonality=yes" in text
 
 
 def test_package_enables_the_hairpin_service_only_for_the_next_boot():

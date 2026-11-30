@@ -57,6 +57,7 @@ import json
 import os
 import shlex
 import subprocess
+import re
 import sys
 import time
 from pathlib import Path, PurePosixPath
@@ -127,6 +128,17 @@ def require_head(cluster=None, *, command="install"):
     return identity
 
 
+def sudoers_filename(user: str) -> str:
+    """Return a valid ``/etc/sudoers.d/`` filename for ``user``.
+
+    ``sudo`` silently ignores files in ``/etc/sudoers.d/`` containing ``.`` or
+    ending in ``~``, so both characters (and any other unsafe characters) are
+    replaced with ``_``.
+    """
+    sanitized = re.sub(r"[^A-Za-z0-9_-]", "_", user.replace(".", "_").replace("~", "_")).strip("_")
+    return f"sparkring-{sanitized or 'user'}"
+
+
 def check_access(cluster, *, invoke=None):
     """Confirm noninteractive SSH and sudo on every enrolled Spark before any change.
 
@@ -140,9 +152,10 @@ def check_access(cluster, *, invoke=None):
             invoke(row["host"], ["sudo", "-n", "true"])
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             user = row["host"].split("@", 1)[0] if "@" in row["host"] else "USER"
+            filename = sudoers_filename(user)
             missing.append({"rank": rank, "host": row["host"], "error": str(error).splitlines()[-1][:200],
-                            "fix": f"ssh -t {row['host']} \"echo '{user} ALL=(ALL) NOPASSWD:ALL' | sudo tee /etc/sudoers.d/{user} "
-                                   f"&& sudo chmod 440 /etc/sudoers.d/{user} && sudo visudo -cf /etc/sudoers.d/{user}\""})
+                            "fix": f"ssh -t {row['host']} \"echo '{user} ALL=(ALL) NOPASSWD:ALL' | sudo tee /etc/sudoers.d/{filename} "
+                                   f"&& sudo chmod 440 /etc/sudoers.d/{filename} && sudo visudo -cf /etc/sudoers.d/{filename}\""})
     if missing:
         raise NeedsInput("Some Sparks need noninteractive SSH and sudo for the installer. Run each listed fix once "
                          "(it asks for that Spark's password), then repeat the install. Nothing has been changed.",

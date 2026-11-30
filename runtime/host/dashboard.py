@@ -88,6 +88,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import gzip
 import hashlib
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
@@ -2014,7 +2015,8 @@ def make_handler(collector: Collector, page: bytes, csp: str, names=frozenset(),
                  manager=None):
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
                "X-Frame-Options": "DENY"}
-    expected = None if password is None else "Basic " + base64.b64encode(f"sparkring:{password}".encode()).decode()
+    expected = (None if password is None
+                else ("Basic " + base64.b64encode(f"sparkring:{password}".encode("utf-8")).decode("ascii")).encode("utf-8"))
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "sparkring-dashboard"
@@ -2023,7 +2025,10 @@ def make_handler(collector: Collector, page: bytes, csp: str, names=frozenset(),
             if not host_allowed(self.headers.get("Host"), names):
                 return self._send(421, b"This dashboard answers to its IP address or a name given with --name.\n",
                                   "text/plain; charset=utf-8")
-            if (expected is not None and self.headers.get("Authorization") != expected
+            auth_header = self.headers.get("Authorization")
+            auth_ok = (auth_header is not None
+                       and hmac.compare_digest(auth_header.encode("utf-8", "replace"), expected)) if expected is not None else True
+            if (expected is not None and not auth_ok
                     and not (manager and manager.authenticated(self.headers))):
                 self.send_response(401)
                 self.send_header("WWW-Authenticate", 'Basic realm="SparkRing dashboard", charset="UTF-8"')
@@ -2110,22 +2115,39 @@ def make_handler(collector: Collector, page: bytes, csp: str, names=frozenset(),
     return Handler
 
 
-def default_bind(source: Source) -> str:
-    """On Node A, its LAN address from the fabric document (where its model API serves; else its
-    management address); on any other host, loopback. ``listen_addresses`` adds loopback to it."""
+def is_loopback_bind(bind: str) -> bool:
+    """Whether ``bind`` names a loopback interface (``127.0.0.0/8``, ``::1``, or ``localhost``)."""
+    text = bind.strip()
+    if text.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(text).is_loopback
+    except ValueError:
+        return False
+
+
+def default_bind(source: Source, *, authenticated: bool = False,
+                 allow_unauthenticated_lan: bool = False) -> str:
+    """Default listen address: ``127.0.0.1`` unless authentication (``--password-file``) or
+    ``--allow-unauthenticated-lan`` is enabled, in which case Node A uses its LAN address
+    from the fabric document (else its management address)."""
+    if not authenticated and not allow_unauthenticated_lan:
+        return "127.0.0.1"
     rows = (source.fabric or {}).get("positions") or []
     if rows and socket.gethostname() == rows[0]["hostname"]:
         return rows[0].get("lan_address") or rows[0].get("address") or "127.0.0.1"
     return "127.0.0.1"
 
 
-def service_url(fabric_path: Path = FABRIC_PATH) -> str:
+def service_url(fabric_path: Path = FABRIC_PATH, *, authenticated: bool = False,
+                allow_unauthenticated_lan: bool = False) -> str:
     """The address of the dashboard service on this Spark, by the service's default bind rule
-    (``default_bind``): Node A's LAN address, else loopback. A ``--bind`` given to the service
-    is not visible here."""
+    (``default_bind``): loopback by default, or Node A's LAN address when authenticated or
+    explicitly opted in."""
     source = Source(fabric_path, SITE_PATH)
     source.refresh()
-    bind = default_bind(source)
+    bind = default_bind(source, authenticated=authenticated,
+                        allow_unauthenticated_lan=allow_unauthenticated_lan)
     literal = f"[{bind}]" if ":" in bind else bind
     return f"http://{literal}:{DEFAULT_PORT}"
 
@@ -2201,7 +2223,18 @@ def serve(args) -> int:
         password = Path(args.password_file).read_text(encoding="utf-8").strip()
         if not password:
             raise ValueError(f"{args.password_file} is empty")
-    bind = args.bind or default_bind(sources[0])
+    allow_unauthenticated_lan = bool(getattr(args, "allow_unauthenticated_lan", False))
+    requested_bind = getattr(args, "bind", None) or getattr(args, "host", None)
+    if requested_bind:
+        if not is_loopback_bind(requested_bind) and password is None and not allow_unauthenticated_lan:
+            raise ValueError(
+                f"Refusing to bind unauthenticated dashboard to non-loopback address {requested_bind!r}; "
+                "configure --password-file PATH or opt in explicitly with --allow-unauthenticated-lan"
+            )
+        bind = requested_bind
+    else:
+        bind = default_bind(sources[0], authenticated=password is not None,
+                            allow_unauthenticated_lan=allow_unauthenticated_lan)
     page, csp = page_bytes()
     names = frozenset(name.lower() for name in args.name or ())
     servers = open_servers(listen_addresses(bind), args.port, make_handler(collector, page, csp, names, password, manager))
@@ -2318,13 +2351,16 @@ def main(argv=None) -> int:
         "no SSH."))
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("serve", help="collect and serve the page")
-    run.add_argument("--bind", help="listen address (default: Node A's LAN address, else 127.0.0.1); 127.0.0.1 "
-                                    "is added unless the address is loopback or a wildcard")
+    run.add_argument("--bind", "--host", dest="bind",
+                     help="listen address (default: 127.0.0.1; with --password-file or --allow-unauthenticated-lan, "
+                          "Node A's LAN address); 127.0.0.1 is added unless the address is loopback or a wildcard")
     run.add_argument("--port", type=int, default=DEFAULT_PORT)
     run.add_argument("--fabric", action="append", type=Path, help="fabric document (repeat with --site per fabric)")
     run.add_argument("--site", action="append", type=Path, help="site file written by export")
     run.add_argument("--name", action="append", help="a host name browsers may use for this page")
     run.add_argument("--password-file", help="require HTTP Basic authentication (user sparkring) with this password")
+    run.add_argument("--allow-unauthenticated-lan", action="store_true",
+                     help="opt in to binding the dashboard on a non-loopback address without --password-file")
     run.add_argument("--manage", action="store_true", help="opt in to authenticated actions through the privileged helper")
     run.add_argument("--manage-token-file", help="file containing the management bearer token (at least 32 characters)")
     run.add_argument("--cpus", help="CPU list to run on, such as 0-4,10-14 (default: the efficiency cores)")

@@ -282,3 +282,92 @@ def test_checksum_files_survive_github_release_asset_renaming(tmp_path, monkeypa
         asset_hash, asset_filename = asset_checksum_content.split("  ")
         assert asset_filename == asset_path.name
         assert "~" not in asset_filename, "Relay marker filename should not contain ~"
+
+
+def test_default_build_stages_slim_runtime_manifest_and_excludes_performance_and_bundle(tmp_path, monkeypatch):
+    import io
+    import tarfile
+
+    source = tmp_path / "source.tar"
+    with tarfile.open(source, "w") as tar:
+        tar.add(ROOT / "packaging/debian", arcname="packaging/debian")
+        for name, data in (
+            ("runtime/common/example.py", b"# runtime code\n"),
+            ("spark_transport/libsircl/README.md", b"# libsircl\n"),
+            ("profiles/catalog.json", b"{}\n"),
+            ("runtime/releases/installer-releases.json", b"{}\n"),
+            ("runtime/releases/dev-20261016/installer-image.json", b"{}\n"),
+            ("runtime/releases/shared-2026.09.3/sources/vllm.patch", b"historical patch\n"),
+            ("runtime/releases/glm53-dflash-sircl-overlay/overlay.tar.gz", b"gzblob"),
+            ("runtime/sparkring/sbom.spdx.json.gz", b"sbomblob"),
+            ("performance/records/big-dump.json", b"benchmark dump\n"),
+            ("docs/architecture/overview.md", b"# doc\n"),
+        ):
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+    def run_build(include_bundle, out_dir):
+        seen = {"bundle_called": False}
+
+        def run(argv, **kwargs):
+            if argv[:2] == ["git", "archive"]:
+                shutil.copyfile(source, argv[argv.index("-o") + 1])
+            elif "bundle" in argv:
+                seen["bundle_called"] = True
+                Path(argv[argv.index("create") + 1]).write_bytes(b"git-bundle-bytes")
+            elif argv[0] == "dpkg-deb":
+                payload = Path(argv[-2]) / "usr/lib/sparkring"
+                seen["record"] = json.loads((payload / "distribution.json").read_text(encoding="utf-8"))
+                seen["has_bundle"] = (payload / "source.bundle").exists()
+                seen["verified"] = build_deb.distribution.installed(payload)
+                Path(argv[-1]).write_bytes(b"deb")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(build_deb.distribution, "identity", lambda root: "a" * 40)
+        monkeypatch.setattr(build_deb, "subprocess", SimpleNamespace(run=run, check_output=lambda *a, **k: "1790000000\n"))
+        build_deb.build(tmp_path, out_dir, version="1.0", marker="skip", include_source_bundle=include_bundle)
+        return seen
+
+    # Default slim build: excludes performance/, historical release payloads, .gz archives, and source.bundle.
+    slim = run_build(False, tmp_path / "dist-slim")
+    assert slim["bundle_called"] is False
+    assert slim["has_bundle"] is False
+    assert "bundle_sha256" not in slim["record"]
+    assert slim["verified"]["revision"] == "a" * 40
+    slim_files = set(slim["record"]["files"])
+    assert "runtime/common/example.py" in slim_files
+    assert "spark_transport/libsircl/README.md" in slim_files
+    assert "profiles/catalog.json" in slim_files
+    assert "runtime/releases/installer-releases.json" in slim_files
+    assert "runtime/releases/dev-20261016/installer-image.json" in slim_files
+    assert "performance/records/big-dump.json" not in slim_files
+    assert "runtime/releases/shared-2026.09.3/sources/vllm.patch" not in slim_files
+    assert "runtime/releases/glm53-dflash-sircl-overlay/overlay.tar.gz" not in slim_files
+    assert "runtime/sparkring/sbom.spdx.json.gz" not in slim_files
+    assert "docs/architecture/overview.md" not in slim_files
+
+    # Opt-in --include-source-bundle: retains full archive (including performance/) and source.bundle.
+    full = run_build(True, tmp_path / "dist-full")
+    assert full["bundle_called"] is True
+    assert full["has_bundle"] is True
+    assert full["record"]["bundle_sha256"] == sha(b"git-bundle-bytes")
+    assert full["verified"]["revision"] == "a" * 40
+    full_files = set(full["record"]["files"])
+    assert "performance/records/big-dump.json" in full_files
+    assert "runtime/releases/shared-2026.09.3/sources/vllm.patch" in full_files
+
+
+def test_cli_include_source_bundle_flag_forwards_to_build(tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_build(root, output, *, version=None, marker="prebuilt", marker_binary=None,
+                   include_source_bundle=False):
+        captured["include_source_bundle"] = include_source_bundle
+        return {"path": str(output / "fake.deb")}
+
+    monkeypatch.setattr(build_deb, "build", fake_build)
+    assert build_deb.main(["--output", str(tmp_path), "--relay-marker", "skip"]) == 0
+    assert captured["include_source_bundle"] is False
+    assert build_deb.main(["--output", str(tmp_path), "--relay-marker", "skip", "--include-source-bundle"]) == 0
+    assert captured["include_source_bundle"] is True

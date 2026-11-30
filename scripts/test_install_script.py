@@ -80,6 +80,8 @@ def test_install_script_parses():
     text = SCRIPT.read_text(encoding="utf-8")
     assert text.startswith("#!/usr/bin/env bash\n")
     assert "set -euo pipefail" in text
+    assert '"${SUDO[@]}" apt-get update >&2' in text
+    assert 'packages=("$WORK"/dist/sparkring_*_arm64.deb)' in text
     result = subprocess.run([_bash(), "-n"], input=text.encode("utf-8"), capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
 
@@ -200,7 +202,8 @@ def test_json_output_is_one_document_and_progress_goes_to_stderr(tmp_path):
     assert result.returncode == 0, result.stderr
     assert only_document(result.stdout)["schema"] == "sparkring-install-result/v1"
     assert "Reading package lists..." in result.stderr and "Fetching SparkRing" in result.stderr
-    assert calls == [f"apt-get install --yes --allow-downgrades {calls[0].split()[-1]}",
+    assert calls == ["apt-get update",
+                     f"apt-get install --yes --allow-downgrades {calls[1].split()[-1]}",
                      "sparkring install --profile qwen38-flash-next-tp2 --yes --json"]
 
 
@@ -306,7 +309,7 @@ def test_package_only_stops_before_sparkring_install(tmp_path, installed):
     assert document["state"] == "package-installed"
     assert (document["version"], document["previous"], document["changed"]) == (BUILT, installed, installed != BUILT)
     assert document["source_revision"] == "a" * 40
-    assert [call.split()[0] for call in calls] == ([] if installed == BUILT else ["apt-get"])
+    assert [call.split()[0] for call in calls] == ([] if installed == BUILT else ["apt-get", "apt-get"])
 
 
 def test_package_only_still_needs_approval(tmp_path):
@@ -342,7 +345,8 @@ def test_yes_can_upgrade_an_ancestor_revision(tmp_path):
     result, calls = run_script(tmp_path, "--yes", "--json", installed="0.1.0~dev.1+gitbbbb",
                                revision="b" * 40, ancestor=True)
     assert result.returncode == 0, result.stderr
-    assert calls[0].startswith("apt-get install ")
+    assert calls[0] == "apt-get update"
+    assert calls[1].startswith("apt-get install ")
     assert calls[-1] == "sparkring install --yes --json"
 
 

@@ -443,3 +443,22 @@ def test_expert_parallel_is_an_install_option_and_not_a_compose_setting():
     serving.add_arguments(rendered)
     with pytest.raises(SystemExit):
         rendered.parse_args(["--expert-parallel"])
+
+
+def test_experimental_overrides_are_loaded_declaratively_with_backward_compatible_aliases():
+    overrides = serving.experimental_overrides()
+    assert serving.ROW_OWNED_PREFILL in overrides
+    entry = serving.experimental_override(serving.ROW_OWNED_PREFILL)
+    assert entry["profile"] == "deepseek-v41-flash-tp4" and entry["checkpoint"] == "1017"
+    assert serving.ROW_OWNED_PREFILL_PROFILE == entry["profile"]
+    assert serving.ROW_OWNED_PREFILL_CHECKPOINT == entry["checkpoint"]
+    assert serving.ROW_OWNED_PREFILL_IMAGE == entry["image_name"]
+    assert serving.ROW_OWNED_PREFILL_IMAGE_ID == entry["image_id"]
+    assert serving.ROW_OWNED_PREFILL_CONTEXT == entry["max_context_length"]
+    assert serving.ROW_OWNED_PREFILL in serving.INSTALL_SWITCHES
+    assert serving.CHAIN_ALL_GATHER in serving.INSTALL_SWITCHES
+    with pytest.raises(ValueError, match="requires --row-owned-prefill"):
+        serving.check_experimental_overrides({serving.CHAIN_ALL_GATHER: True}, None, None, None)
+    assert serving.engine_adapter("vllm").name == "vllm"
+    assert serving.engine_adapter("sglang").name == "sglang"
+    assert serving.engine_adapter("generic").name == "generic"
