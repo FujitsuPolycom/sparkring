@@ -656,8 +656,12 @@ def container_name(lock, rank):
 
 
 def container_labels(lock, rank):
-    """Labels on a Compose deployment's containers: its lock ID, rank, and engine adapter name."""
-    return {compose.LABEL: lock["id"], "io.sparkring.rank": str(rank), engine_adapter.ENGINE_LABEL: engine_of(lock)}
+    """Labels on a Compose deployment's containers: its lock ID, rank, and (when non-default) engine adapter."""
+    labels = {compose.LABEL: lock["id"], "io.sparkring.rank": str(rank)}
+    engine = engine_of(lock)
+    if "engine" in lock or engine != "vllm":
+        labels[engine_adapter.ENGINE_LABEL] = engine
+    return labels
 
 
 def containers(lock):
@@ -700,7 +704,9 @@ def _command_connection(args, lock, *, environment=None):
         if port is None:
             port = stock_image.API_PORT
         api_url = f"http://{host_ip}:{port}/v1"
-    result = {"api_url": api_url, "model": model, "port": port, "engine": adapter.name}
+    result = {"api_url": api_url, "model": model, "port": port}
+    if "engine" in lock or adapter.name != "vllm":
+        result["engine"] = adapter.name
     if health_url:
         result["health_url"] = health_url
     return result
@@ -724,7 +730,11 @@ def connection(lock):
         model = "GLM-5.3-Flash-NVFP4-" + ("QAD" if lock["selection"]["target_variant"] == "nvfp4-qad" else "Spark") + "-TP4"
         host_ip = ((lock.get("serving") or {}).get("api_bind")
                    or lock["site"].get("api_address", lock["site"]["ranks"][0]["management_ip"]))
-        return {"api_url": f"http://{host_ip}:{port}/v1", "model": model, "port": port, "engine": engine_of(lock)}
+        result = {"api_url": f"http://{host_ip}:{port}/v1", "model": model, "port": port}
+        engine = engine_of(lock)
+        if "engine" in lock or engine != "vllm":
+            result["engine"] = engine
+        return result
     spec = specifications(lock, only_rank=0)[0]
     return _command_connection(spec.command, lock, environment=spec.environment)
 

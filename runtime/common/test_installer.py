@@ -694,11 +694,12 @@ def test_make_lock_records_optional_engine_and_preserves_legacy_locks():
     assert "engine" not in legacy
     assert installer.engine_of(legacy) == "vllm"
     assert installer.validate(legacy) == legacy
-    assert installer.container_labels(legacy, 0)["io.sparkring.engine"] == "vllm"
+    assert "io.sparkring.engine" not in installer.container_labels(legacy, 0)
 
     explicit = installer.make_lock(QWEN, site(), "1" * 40, "2" * 64, engine="vllm")
     assert explicit["engine"] == "vllm"
     assert installer.validate(explicit) == explicit
+    assert installer.container_labels(explicit, 0)["io.sparkring.engine"] == "vllm"
 
 
 def test_make_stock_lock_renders_sglang_and_generic_specs_connections_and_status(tmp_path):
