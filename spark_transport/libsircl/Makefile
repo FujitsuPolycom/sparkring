@@ -161,12 +161,13 @@ $(BUILD)/libsircl.so: $(BUILD)/libsircl.so.$(VERSION)
 $(filter $(BUILD)/transport/%.o,$(OBJECTS)): Makefile
 $(BUILD)/libsircl.so.$(VERSION): $(OBJECTS) exports.map $(BUILD)/entries.ok Makefile
 	$(CC) -shared -pthread $(LDFLAGS) $(HARDENING_LDFLAGS) -Wl,-soname,libnccl.so.2 -Wl,-Bsymbolic-functions -Wl,--version-script=exports.map -o $@ $(OBJECTS) -ldl
-# Companion SIRCL-EP shared library: strictly isolated from libnccl.so.2, linked against libnccl.so.2 via
-# the generic sirclP2pChannelExec bridge and exporting only sirclEp* symbols (exports_ep.map).
+# Companion SIRCL-EP shared library: strictly isolated from libnccl.so.2, resolving the
+# generic sirclP2pChannelExec bridge dynamically (no DT_NEEDED libnccl.so.2 edge that could
+# collide with NVIDIA's stock libnccl.so.2) and exporting only sirclEp* symbols (exports_ep.map).
 $(BUILD)/libsircl_ep.so: $(BUILD)/libsircl_ep.so.$(VERSION)
 	ln -sf libsircl_ep.so.$(VERSION) $@
 $(BUILD)/libsircl_ep.so.$(VERSION): $(EP_OBJECTS) $(BUILD)/libsircl.so.$(VERSION) exports_ep.map $(BUILD)/entries.ok Makefile
-	$(CC) -shared -pthread $(LDFLAGS) $(HARDENING_LDFLAGS) -Wl,-soname,libsircl_ep.so.0 -Wl,-Bsymbolic-functions -Wl,--version-script=exports_ep.map -Wl,-rpath,'$$ORIGIN' -o $@ $(EP_OBJECTS) $(BUILD)/libsircl.so.$(VERSION) -ldl
+	$(CC) -shared -pthread $(LDFLAGS) $(HARDENING_LDFLAGS) -Wl,-soname,libsircl_ep.so.0 -Wl,-Bsymbolic-functions -Wl,--version-script=exports_ep.map -Wl,-rpath,'$$ORIGIN' -o $@ $(EP_OBJECTS) -ldl
 
 # The kernel-entry check (tests/check_entries.c): the library's pack loader runs on the embedded fatbins
 # through a stand-in CUDA driver (tests/fake_cuda.c) that reads their cubins offline, so every entry the
