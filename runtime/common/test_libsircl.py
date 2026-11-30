@@ -332,7 +332,7 @@ def test_the_lane_runs_in_the_startup_wait_regime_at_the_librarys_limit():
     assert not {"LIBSIRCL_WAIT_REGIME", "SIRCL_STARTUP_WAIT_S", "SIRCL_SERVING_WAIT_S",
                 "LIBSIRCL_SETUP_TIMEOUT_MS"} & set(environment)
     root = Path(__file__).resolve().parents[2]
-    engine = (root / "spark_transport/libsircl/src/engine.c").read_text(encoding="utf-8")
+    engine = (root / "spark_transport/libsircl/src/engine_internal.h").read_text(encoding="utf-8")
     limit = re.search(r"#define DEFAULT_STARTUP_WAIT_S (\d+)\.0", engine).group(1)
     text = (root / "docs/architecture/libsircl.md").read_text(encoding="utf-8")
     fail_stop = text[text.index("### Fail-stop"):text.index("### Container settings")]
