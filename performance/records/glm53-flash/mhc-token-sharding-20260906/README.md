@@ -86,7 +86,7 @@ serving validation.
 
 Set `BENCH_API_BASE`, `BENCH_MODEL`, and `BENCH_RANK0_SSH` for an explicitly
 authorized idle deployment, verify all-rank startup separately, then use the
-[portable harness](../../../harnesses/vllm/prefill_checks/mhc_precise_checks.py):
+portable harness (`mhc_precise_checks.py`):
 
 ```bash
 python performance/harnesses/vllm/prefill_checks/mhc_precise_checks.py prefill \

@@ -284,27 +284,3 @@ def test_crc32_variant_preserves_prior_settings_except_integrity_root_and_restor
     assert settings == previous
     variant["vllm_args"][index] = prior["vllm_args"][index]
     assert variant == prior
-
-
-def test_deepseek_identity_matches_checkpoint_manifest_and_embedded_draft():
-    import hashlib
-    value = json.loads((installer_image.ROOT / "profiles" / DEEPSEEK / "config.json").read_text())
-    vendor = installer_image.ROOT / "integrations/sparkcache/4a17f1f5198e/deploy/deepseek_v41"
-    receipt = json.loads((vendor / "checkpoint-identity-receipt.json").read_text())
-    inputs = receipt["inputs"]
-    assert inputs == json.loads((vendor / "checkpoint-identity-inputs.json").read_text())
-    sums = (installer_image.ROOT / "profiles" / DEEPSEEK / "SHA256SUMS").read_bytes()
-    assert sums == (vendor / "checkpoint-sha256sums.txt").read_bytes()
-    assert hashlib.sha256(sums).hexdigest() == inputs["artifacts"]["manifest_sha256"]
-    assert (inputs["repository"], inputs["revision"]) == (value["model"]["repository"], value["model"]["revision"])
-    assert inputs["model_config"]["sha256"] == value["model"]["config_sha256"]
-    args = value["vllm_args"]
-    draft = json.loads(args[args.index("--speculative-config") + 1])
-    for backend in ("attention_backend", "moe_backend"):
-        draft[backend] = args[args.index("--" + backend.replace("_", "-")) + 1]
-    assert inputs["draft"] == {"mode": "embedded", "config": draft}
-    envelope = {"schema": receipt["schema"], "inputs": inputs}
-    digest = hashlib.sha256(json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")).hexdigest()
-    assert digest == receipt["checkpoint_sha256"] == checkpoint_identity(DEEPSEEK)
-    assert DEEPSEEK not in installer_image.QWEN4_EXP
-    assert not (installer_image.ROOT / "profiles" / DEEPSEEK / "compose").exists()

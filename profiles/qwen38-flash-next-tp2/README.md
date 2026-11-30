@@ -70,7 +70,7 @@ The CSF checkpoint with this profile's settings, on one pair of a ring of
 eight with release 2026.10.2's image and GPU clocks locked at 2,418 MHz,
 decoded 71.4 / 110.2 / 164.8 / 229.3 tokens/s at 32K and 1 / 2 / 4 / 8
 streams, temperature 1.0, with 32K prefill at 3,920 tokens/s (one start,
-research-only; [release 2026.10.3's record](../../runtime/releases/2026.10.3/README.md#serving-defaults)).
+research-only; [release 2026.10.3's record](../../runtime/releases/dev-20261010-kraken-csf-sircl032-libsircl060cd-plugins-status036/README.md)).
 
 One pair, step 5500 ([record](../../performance/records/images/dev-20260925-qwendecode-qwen-step5500-20260926.md)). Throughput matrix ([llm-inference-bench](https://github.com/local-inference-lab/llm-inference-bench), temperature 1.0), total
 tokens/s across streams:

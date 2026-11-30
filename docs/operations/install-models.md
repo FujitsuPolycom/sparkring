@@ -494,7 +494,7 @@ installer-supported; family names such as `qwen` are ambiguous and rejected:
 - `glm53-nvfp4-tp8` loads the vLLM plugins `glm_dsa_indexer_split`,
   `glm53full_speedups` and `glm_dcp_decode_comm` (the last with its items
   off), which the GLM-5.3 plugin layer
-  ([derive_glm53_plugins.py](../../runtime/images/derive_glm53_plugins.py))
+  (`derive_glm53_plugins.py`)
   adds; it needs an image whose lock lists all three in `vllm_plugins`, and
   the installer refuses it on any other image.
 - `glm53-nvfp4-csf-tp8` keeps every setting of `glm53-nvfp4-tp8` and serves

@@ -4,7 +4,7 @@ Status: **research-only; serving A/B runner measurements on image `27e9f75c0d09`
 arm; not an installer run; not serving-qualified**.
 
 The vLLM general plugin `glm_dcp_decode_comm` 2.0.0
-([README](../../../integrations/vllm/glm_dcp_decode_comm/README.md)) changes how GLM-5.3's decode steps carry
+(`glm_dcp_decode_comm`) changes how GLM-5.3's decode steps carry
 their decode-context-parallel (DCP) collectives. Five switches select its items, each `0` by default in
 profile `glm53-nvfp4-tp8` ([guide](../../../profiles/glm53-nvfp4-tp8/README.md)):
 `GLM_DCP_DECODE_QUERY_PACK`, `GLM_DCP_DECODE_OVERLAP`, `GLM_DCP_DECODE_WK_OVERLAP`,

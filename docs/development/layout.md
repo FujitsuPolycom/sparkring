@@ -44,7 +44,7 @@ byte-identical; maintained host launching uses `runtime/common/switched.py`.
 The TP2 compatibility launcher delegates to `runtime/common/tp2.py`.
 
 Two inventories protect published bytes: the
-[preserved-input manifest](../../runtime/releases/preserved-inputs.json) and
+frozen release locks and
 the `profile_assets` map in the [source-image lock](../../runtime/sparkring/source_image/glm53-tp4-lock.json).
 The latter includes Markdown, such as the switched runtime README. Keep those
 files byte-identical and maintain instructions in the corresponding `profiles/`

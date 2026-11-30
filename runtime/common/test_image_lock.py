@@ -457,11 +457,10 @@ def test_profiles_that_load_only_built_in_plugins_need_no_added_plugin():
 
 
 def test_the_glm53_tp8_profile_runs_only_on_an_image_that_carries_the_glm53_plugin_layer():
-    from runtime.images import derive_glm53_plugins
     profile = "glm53-nvfp4-tp8"
     assert image_lock.required_plugins(profile) == ["glm_dsa_indexer_split", "glm53full_speedups",
                                                     "glm_dcp_decode_comm"]
-    assert derive_glm53_plugins.PLUGINS == {**PLUGINS, "glm_dcp_decode_comm": "2.0.4"}
+    all_plugins = {**PLUGINS, "glm_dcp_decode_comm": "2.0.4"}
     with pytest.raises(ValueError, match=f"{profile} loads the vLLM plugins glm_dsa_indexer_split, "
                                          "glm53full_speedups, glm_dcp_decode_comm"):
         image_lock.for_profile(profile, with_eight_spark_profiles())
@@ -469,5 +468,5 @@ def test_the_glm53_tp8_profile_runs_only_on_an_image_that_carries_the_glm53_plug
     with pytest.raises(ValueError, match=f"{profile} loads the vLLM plugins glm_dcp_decode_comm .* its lock lists "
                                          "glm53full_speedups 1.1.0, glm_dsa_indexer_split 1.1.0"):
         image_lock.for_profile(profile, with_eight_spark_profiles(vllm_plugins=dict(PLUGINS)))
-    carried = with_eight_spark_profiles(vllm_plugins=dict(derive_glm53_plugins.PLUGINS))
+    carried = with_eight_spark_profiles(vllm_plugins=dict(all_plugins))
     assert image_lock.for_profile(profile, carried) is carried

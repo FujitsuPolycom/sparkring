@@ -358,7 +358,7 @@ CUDA control arrays, compilation and transport buffers, and allocator overhead.
 The report lists KV separately. A passing offline plan does not qualify a CUDA
 allocation or a serving performance result.
 
-The [published shared image](../sparkring/source_image/publication.json) uses
+The published shared image (`source_image`) uses
 its own frozen startup component with six nonstreaming single-request (C1) sampler cases.
 The canonical helper described below implements streaming and concurrent
 filter coverage; adopting it in the shared image requires a matching source

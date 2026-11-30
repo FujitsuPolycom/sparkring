@@ -3,7 +3,7 @@
 Live benchmark of the `deepseek-v41-flash-cycle` recipe on four directly cabled GB10 DGX Sparks
 (`0-1-2-3-0`, two RoCE devices per rank, MTU 9000) with SparkRing's patched NCCL 2.30.7, a locally built
 image (`sha256:af86a3d2bb0d267faa7f31777cdbe855addc1348f0b9f8323016ebf17d3dae3c`, see
-[`runtime/deepseek-v41-gb10/image-receipt.json`](../../../runtime/deepseek-v41-gb10/image-receipt.json)) and the stock
+`runtime/deepseek-v41-gb10/image-receipt.json`) and the stock
 checkpoint `deepseek-ai/DeepSeek-V4.1-Flash @ dba1be0a` on every rank's local NVMe. The benchmark tables below are
 from the first serving boot: 300,000-token context, 8 sequences, 8,192 batched tokens, `gpu-memory-utilization 0.80`,
 `block-size 128`, Engram tables on NVMe (32 reader threads), DSpark k=5 (probabilistic draft, block rejection, adaptive

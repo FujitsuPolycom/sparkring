@@ -35,7 +35,7 @@ A four-Spark GLM-5.3 Flash image for retired catalog profiles
 
 ### GLM-5.2 EXL3 R7 builder
 
-The [builder](exl3-r7/README.md) of the retired GLM-5.2 EXL3 3.5-bpw profile.
+The historical EXL3 R7 builder of the retired GLM-5.2 EXL3 3.5-bpw profile.
 
 ### Faststart lock
 
@@ -44,7 +44,7 @@ model identity of that builder.
 
 ### Qwen3.8-27B builder
 
-The [builder](qwen38/README.md) of the Qwen3.8-27B EXL3 K5/K6 pair and
+The historical Qwen3.8-27B builder of the Qwen3.8-27B EXL3 K5/K6 pair and
 four-Spark catalog profiles.
 
 ### Public overlay

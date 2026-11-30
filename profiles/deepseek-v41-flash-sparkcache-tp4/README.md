@@ -18,7 +18,7 @@ Engram tables on disk, 1,048,576-token context, 16 sequences and GPU memory
 utilization 0.83. The added connector uses `deepseek-v41-b12x-hma`, embedded
 draft policy `colocated_target`, and checkpoint identity
 `0b447c086ca74be5e7ed9e98c424637f1f8015ee38fd1e767370415377ed401e`.
-The [identity inputs and verifier](../../integrations/sparkcache/4a17f1f5198e/deploy/deepseek_v41/README.md)
+The upstream SparkCache identity inputs and verifier
 bind the checkpoint files and draft settings. Verify local weights before use.
 
 `--checkpoint 1017` serves DeepSeek's 2026-10-17 weights instead,

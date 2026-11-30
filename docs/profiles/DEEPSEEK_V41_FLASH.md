@@ -15,7 +15,7 @@ seven runtime patch files are bind-mounted over it. Deploy with the
 
 | Setting | Value |
 |---|---|
-| Image | built by `runtime/deepseek-v41-gb10/build-image.sh`; recorded build `sha256:af86a3d2bb0d267faa7f31777cdbe855addc1348f0b9f8323016ebf17d3dae3c` ([receipt](../../runtime/deepseek-v41-gb10/image-receipt.json)) |
+| Image | built by `runtime/deepseek-v41-gb10/build-image.sh`; recorded build `sha256:af86a3d2bb0d267faa7f31777cdbe855addc1348f0b9f8323016ebf17d3dae3c` (historical image receipt) |
 | vLLM / FlashInfer | vLLM `dsv41-feat` and FlashInfer 0.7.0rc1; [exact source and parent-image pins](../../profiles/deepseek-v41-flash-cycle/recipe.json) |
 | Checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash` @ `dba1be0a40aa45a94ad051997016db3960a90277`, stock, on every rank's NVMe |
 | Parallelism | TP4 across a four-Spark cycle; the pinned vLLM fork extends its `mp` executor with `--nnodes 4`, `--node-rank`, and rendezvous arguments |

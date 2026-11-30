@@ -32,9 +32,9 @@ full weight checksums, a fresh registry pull and 1M-token output quality were
 not verified. Profile status remains Development.
 
 The machine-readable serving contracts are
-[`recipes/deepseek-v4-flash-0731-pair.json`](../../recipes/deepseek-v4-flash-0731-pair.json)
+[`profiles/deepseek-v4-flash-0731-pair/recipe.json`](../../profiles/deepseek-v4-flash-0731-pair/recipe.json)
 for the pair and
-[`recipes/deepseek-v4-flash-0731.json`](../../recipes/deepseek-v4-flash-0731.json)
+[`profiles/deepseek-v4-flash-0731/recipe.json`](../../profiles/deepseek-v4-flash-0731/recipe.json)
 for the cycle.
 
 Both public recipes use the plain 0731 package and configure a
@@ -266,7 +266,7 @@ scripts/deepseek_v4_pair_serve.sh --run /path/to/rank-0.env
 
 The pair environment exposes these operator-facing settings. Serving defaults
 match
-[`recipes/deepseek-v4-flash-0731-pair.json`](../../recipes/deepseek-v4-flash-0731-pair.json);
+[`profiles/deepseek-v4-flash-0731-pair/recipe.json`](../../profiles/deepseek-v4-flash-0731-pair/recipe.json);
 the warmup settings default to the values below and are optional in the rank
 env file:
 

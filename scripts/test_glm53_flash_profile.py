@@ -30,9 +30,9 @@ CACHE_PROFILE_PATH = (
 BASE_PROFILE_PATH = (
     ROOT / "scripts" / "config" / "glm53-flash-dflash2-bf16-tp4-dcp1.example.json"
 )
-BASE_RECIPE_PATH = ROOT / "recipes" / "glm53-flash-nvfp4-dflash2-bf16-tp4.json"
+BASE_RECIPE_PATH = ROOT / "profiles" / "glm53-flash-nvfp4-dflash2-bf16-tp4" / "recipe.json"
 CACHE_RECIPE_PATH = (
-    ROOT / "recipes" / "sparkcache" / "glm53-flash-nvfp4-dflash2-bf16-tp4.json"
+    ROOT / "profiles" / "sparkcache-glm53-flash-nvfp4-dflash2-bf16-sparkcache-tp4" / "recipe.json"
 )
 CACHE_QUICKSTART_PATH = (
     ROOT / "docs" / "GLM53_FLASH_DFLASH2_BF16_SPARKCACHE_TP4_QUICKSTART.md"
@@ -466,7 +466,6 @@ def test_ci_runs_glm53_runtime_contracts() -> None:
     assert "python -m pytest . " in workflow
     ignored = set(re.findall(r"--ignore=([^\s\"')]+)", workflow))
     for path in (
-        "runtime/exl3-r7",
         "runtime/glm53-flash-jj-r8-gb10",
     ):
         assert not any(path == ig or path.startswith(ig + "/") for ig in ignored), path

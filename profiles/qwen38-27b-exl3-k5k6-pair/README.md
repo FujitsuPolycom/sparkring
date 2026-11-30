@@ -17,7 +17,7 @@ This profile serves
 with Qwen's official static-YaRN 1M configuration, probabilistic MTP depth 3,
 and the scheduler envelope chosen for the two-Spark comparison. The
 machine-readable contract is
-[`recipes/qwen38-27b-exl3-k5k6-pair.json`](../../recipes/qwen38-27b-exl3-k5k6-pair.json).
+[`recipe.json`](recipe.json).
 
 ## Serving contract
 
@@ -68,7 +68,7 @@ check link state and IPv4 configuration before choosing a GID.
 ## 2. Build and distribute the runtime
 
 Follow the build and receipt procedure in
-[`runtime/qwen38/README.md`](../../runtime/qwen38/README.md). Build once on one
+`runtime/qwen38/README.md`. Build once on one
 ARM64 Spark from a clean checkout:
 
 ```bash

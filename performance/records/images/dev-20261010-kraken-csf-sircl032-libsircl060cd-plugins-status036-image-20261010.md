@@ -21,7 +21,7 @@ measurement**. This is the installer image of release 2026.10.2
 |---|---|---|
 | Parent | SIRCL layer of image `1a8c10354eb0`, reused | image `sha256:eb1d8935…`, the CSF sources of 2026.10.1 with SIRCL 0.3.2 (native ABI 9) |
 | libsircl | [libsircl_layer.py](../../../runtime/images/libsircl_layer.py) | libsircl 0.6.0 built from tree `030419b8` with its kernel packs and fail-stop mode, library SHA-256 `ffdba5b2…`; image `sha256:941b8d2b…`, lock `libsircl-lock-d3d33158.json` (archived in `sparkring-pre-diet-20261129.bundle`) (`7d473e6e…`) |
-| GLM-5.3 plugins | [derive_glm53_plugins.py](../../../runtime/images/derive_glm53_plugins.py) | `glm_dsa_indexer_split` 1.1.0, `glm53full_speedups` 1.1.0 and `glm_dcp_decode_comm` 2.0.1; image `sha256:467bf63f…`, lock `plugins-lock-d3d33158.json` (archived in `sparkring-pre-diet-20261129.bundle`) (`c22c941e…`) |
+| GLM-5.3 plugins | `derive_glm53_plugins.py` | `glm_dsa_indexer_split` 1.1.0, `glm53full_speedups` 1.1.0 and `glm_dcp_decode_comm` 2.0.1; image `sha256:467bf63f…`, lock `plugins-lock-d3d33158.json` (archived in `sparkring-pre-diet-20261129.bundle`) (`c22c941e…`) |
 | runtime-status 0.3.6 | [derived_layer.py](../../../runtime/images/derived_layer.py) with `the descriptor` (archived in `sparkring-pre-diet-20261129.bundle`) | runtime-status 0.3.6 replaces 0.3.4: the wheel and source archive built from `integrations/vllm/runtime_status` tree `de6358a8` (commit `0520de9f`); the dashboard names the collective transport and the SIRCL version of the tensor-parallel group |
 
 ## Result

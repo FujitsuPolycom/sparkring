@@ -15,14 +15,14 @@ metadata checks.
 
 - [Source lock](../../runtime/images/sparkring-r35/source-lock.json): authoritative
   parent image, upstream commits, integrated trees and patch hashes.
-- [Compatibility manifest](../../runtime/images/sparkring-r35/compatibility.json):
+- Compatibility manifest (`compatibility.json`):
   platform, framework, foundation, recorded native libraries and ABI evidence.
   Null values mean unmeasured, never a wildcard match. The library inventory
   covers five integration libraries, not the entire native dependency closure.
-  [Runtime ABI evidence](../../runtime/images/sparkring-r35/contracts/runtime-abi.json)
+  Runtime ABI evidence (`contracts/runtime-abi.json`)
   records Python/Torch measurements from the identified R35 application image,
   not from its distinct parent image. GPU target coverage remains unmeasured.
-- [Patch ledger](../../runtime/images/sparkring-r35/patch-ledger.json): patch
+- Patch ledger (`patch-ledger.json`): patch
   purpose, every changed path, preserved integrations and regression-test paths.
   Component tests live in the patched upstream checkouts; packaging tests live
   in this repository. Listing a test is not evidence that it passed.

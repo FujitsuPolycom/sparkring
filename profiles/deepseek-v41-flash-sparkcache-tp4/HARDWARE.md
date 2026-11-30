@@ -194,8 +194,8 @@ inventory has 54 layers in 17 groups:
 | 8 | `transient` | 8 | 32,768 | Compressor rings of layers 2, 8 and 14 |
 | 9-16 | `replay` | 128 | 67,584 | Decoder/draft SWA layers 20-42, distributed by `(layer-20) % 8` |
 
-The [CPU fixture](../../integrations/sparkcache/4a17f1f5198e/sparkcache/test_deepseek_v41_topology.py)
-and [recorded topology](../../integrations/sparkcache/4a17f1f5198e/sparkcache/deepseek_v41_topology.json)
+The upstream SparkCache CPU fixture (`test_deepseek_v41_topology.py`)
+and upstream recorded topology (`deepseek_v41_topology.json`)
 bind this packing. Per-layer latent/indexer page bytes differ within group 7;
 the table reports its scheduler representative, not the sum of worker pages.
 Confirm equal scheduler/worker topology digests and context identities. Both

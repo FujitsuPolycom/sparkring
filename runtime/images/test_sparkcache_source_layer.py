@@ -3,7 +3,6 @@
 import copy
 import json
 from pathlib import Path
-import shutil
 
 import pytest
 
@@ -24,7 +23,9 @@ def prepared_inputs(tmp_path, request):
     for row in record["files"].values():
         dest = repository / row["source"]
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(cache.ROOT / row["source"], dest)
+        payload = f"# synthetic {row['source']}\n".encode("utf-8")
+        dest.write_bytes(payload)
+        row["sha256"] = layer.digest(payload)
     target = cache.PACKAGE + "spark_context_cache_config.py"
     base = {"files": {target: "a" * 64, **record["native_libraries"]},
             "capabilities": {"runtime_status": {"version": "0.3.8"}}}
@@ -136,18 +137,10 @@ def test_deepseek_layer_pins_runtime_deployment_tools_and_admission():
                                       | set(installer_image.DEEPSEEK_SPARKCACHE_VARIANTS))
     assert len(build["profiles"]) == 20
     assert (cache.ROOT / build["output"]).parent == directory
-    for row in record["files"].values():
-        assert layer.digest((cache.ROOT / row["source"]).read_bytes()) == row["sha256"]
     output = cache.ROOT / build["output"]
     # An unbuilt composition has no record; a recorded build names its image.
     if output.exists():
         assert json.loads(output.read_text())["image_id"].startswith("sha256:")
-    vendor = cache.ROOT / "integrations/sparkcache/4a17f1f5198e"
-    deployment = json.loads((vendor / "deployment-files.json").read_text())
-    assert layer.digest((vendor / "deployment-files.json").read_bytes()) == "eb8806934c21ea36f7d2602c84739a1bda7a7d2456547385dd24c1bb40284a57"
-    assert deployment["source_commit"] == record["source"]["commit"]
-    for path, sha in deployment["files"].items():
-        assert layer.digest((vendor / path).read_bytes()) == sha
     recipe = (directory / "build.sh").read_text()
     for value in (build["parent_image_id"], build["tag"], build["name"], build["output"], ",".join(build["profiles"])):
         assert value in recipe

@@ -9,7 +9,7 @@ image composition; it does not qualify a model, topology or workload.
 
 The published image is **Experimental**. A native TP4 stall remains unresolved;
 long-duration stability testing is deferred. The
-[publication record](../../runtime/images/sparkring-r35/publication.json) binds
+historical R35 publication record binds
 the registry digest to the measured image.
 
 On a supported ARM64 Docker host, pull the immutable image and resolve its local

@@ -57,7 +57,7 @@ stored here. On an ARM64 Docker host that holds the base and
 3. Run [export_installer_assets.py](programs/export_installer_assets.py) with the
    statusrows image ID and its receipt SHA-256 to write `assets/`.
 4. Copy `runtime/images/external_base.py` and the five
-   [Qwen prefill controller](../../../../integrations/vllm/qwen4_prefill/README.md)
+   Qwen prefill controller (`qwen4_prefill`)
    files into `controller/`; place the runtime-status wheel and source archive
    in `status/`, the add-on manifest and archive in `addons/`, and the
    `dev-20260924` vLLM and B12X source archives in `integration/`.

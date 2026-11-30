@@ -105,7 +105,7 @@ request, along with its image, environment and mounts.
 The receipt file and matching source checkout must be available on every node.
 Automatic restart remains disabled.
 
-The [startup wrapper](../../runtime/sparkring/source_image/startup/serve_with_warmup.py)
+The startup wrapper (`serve_with_warmup.py`)
 performs bounded warmup and six sampler requests before rank-zero readiness.
 On rank zero, wait for Docker health, then check API `/health`
 on port 8000 and `/liveness` on port 8001. The source verifier, admission

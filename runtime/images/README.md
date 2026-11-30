@@ -22,7 +22,7 @@ A successful local build is not a published or hardware-qualified image.
 See the [release procedure](../../docs/development/releases.md).
 
 For isolated upstream catch-up trials, use the
-[bounded upgrade runner](upgrades/README.md). It discovers source changes,
+historical bounded upgrade runner. It discovers source changes,
 reconciles approved patches and can build explicitly authorized candidates.
 It does not change published image selections or serving deployments.
 
@@ -56,10 +56,10 @@ GHCR Packages stores the image. The candidate guide owns its digest, scope and l
 |---|---|---|
 | SparkRing shared ARM64 `shared-2026.09.3` | Bounded Qwen TP2/TP4 text/cache and GLM SparkCache checks | [Digest pull, source records and qualification](../releases/shared-2026.09.3/README.md) |
 | Local SparkRing vLLM + SGLang composition | DeepSeek-V4.1-Flash SGLang passed bounded TP4 checks; Qwen vLLM payload preserved | [Runtime isolation, build inputs and validation scope](../deepseek-v41-sglang/combined-image/README.md) |
-| Published SparkRing R37 ARM64 | GLM-5.3-Flash TP4/DCP1 cache-on bounded checks; other selections experimental | [Published composition and quickstarts](compositions/lil-r37-glm-spark/README.md) |
+| Published SparkRing R37 ARM64 | GLM-5.3-Flash TP4/DCP1 cache-on bounded checks; other selections experimental | `compositions/lil-r37-glm-spark/descriptor.json` |
 | Published SparkRing R35 ARM64 | GLM-5.3-Flash TP2/TP4 fallback; bounded checks do not establish long-duration stability | [Pull and launch instructions](../../docs/operations/r35-local-launch.md) |
 | Locally built SGLang / Mia adapter | DeepSeek-V4.1-Flash TP4/EP4; no public image | [Source-pinned build](../deepseek-v41-sglang/README.md#build-and-prepare) |
-| SparkRing R33 ARM64 | Exact profiles select TP2/TP4 topology and optional components | [Source build and profile verification](../../runtime/sparkring/jovian-r33/image/README.md) |
+| SparkRing R33 ARM64 | Exact profiles select TP2/TP4 topology and optional components | `runtime/sparkring/jovian-r33/` contract |
 | `gb10-vllm-serving` | Profile-specific images, including DeepSeek | [Packages](https://github.com/users/FujitsuPolycom/packages/container/package/gb10-vllm-serving) |
 | Anemll `dspark-vllm-gx10` | DeepSeek-V4-Flash-Vision-Exp with the MiaAI-Lab recipe | [Image, recipe, and transport provenance](../../runtime/deepseek-vision-exp/profile.json) |
 

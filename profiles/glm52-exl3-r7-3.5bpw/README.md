@@ -14,7 +14,7 @@ Inspect its selected defaults with `python scripts/profiles.py resolve glm52-exl
 
 This procedure reproduces the tested 1,048,576-token, 16-sequence GLM-5.2 EXL3
 profile on four directly cabled NVIDIA DGX Sparks. The machine-readable settings are in
-[`recipes/glm52-exl3-r7-3.5bpw.json`](../../recipes/glm52-exl3-r7-3.5bpw.json).
+[`recipe.json`](recipe.json).
 
 ## Serving contract
 

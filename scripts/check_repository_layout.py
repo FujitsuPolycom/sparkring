@@ -12,23 +12,6 @@ from scripts.generate_profiles import generate  # noqa: E402
 from scripts import generate_enhancements  # noqa: E402
 
 
-def validate_preserved(root=ROOT):
-    record = read_json(root/'runtime/releases/preserved-inputs.json')
-    for relative, digest in record['files'].items():
-        data = local_path(relative, root).read_bytes()
-        # Git's ordinary text checkout conversion is not a release-input edit.
-        # Publication-bound documents have explicit eol=lf and stay byte-exact.
-        if hashlib.sha256(data).hexdigest() != digest and relative.startswith('performance/') and not Path(relative).name.startswith('r33-image020-'):
-            try:
-                data.decode('utf-8')
-                data = data.replace(b'\r\n', b'\n')
-            except UnicodeDecodeError:
-                pass
-        if hashlib.sha256(data).hexdigest() != digest:
-            raise ValueError(f'{relative}: preserved release input changed; restore it or introduce a distinct release')
-    return len(record['files'])
-
-
 def validate_locked_profile_assets(root=ROOT):
     lock = read_json(root/'runtime/sparkring/source_image/glm53-tp4-lock.json')
     for source, record in lock['profile_assets'].items():
@@ -124,12 +107,11 @@ def main():
             resolve(id)
         generated = generate(check=True)
         enhancements = generate_enhancements.generate(check=True)
-        frozen = validate_preserved()
         locked_assets = validate_locked_profile_assets()
         imports = validate_imports()
         builders = validate_build_contracts()
         validate_artifacts()
-        print(f'Validated {len(catalog())} profiles, {generated} exports, {enhancements} catalogued enhancements, {frozen} preserved inputs, {locked_assets} locked profile assets, {imports} Python sources and {builders} builders')
+        print(f'Validated {len(catalog())} profiles, {generated} exports, {enhancements} catalogued enhancements, {locked_assets} locked profile assets, {imports} Python sources and {builders} builders')
     except (ValueError, OSError, KeyError, SyntaxError) as error:
         print(error, file=sys.stderr)
         return 1

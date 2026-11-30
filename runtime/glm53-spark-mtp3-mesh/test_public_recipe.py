@@ -11,7 +11,7 @@ ROOT = HERE.parents[1]
 
 
 def test_recipe_matches_canonical_inputs():
-    recipe = json.loads((ROOT / 'recipes/glm53-spark-mtp3-managed-mesh-tp4.json').read_text())
+    recipe = json.loads((ROOT / 'profiles/glm53-spark-mtp3-managed-mesh-tp4/recipe.json').read_text())
     pins = json.loads((HERE / 'pins.json').read_text())
     public = json.loads((HERE / 'public-image.json').read_text())
     assert recipe['model']['repository'] == pins['target']['repository']

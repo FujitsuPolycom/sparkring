@@ -164,42 +164,6 @@
       ]
     },
     {
-      "id": "sparkring-source",
-      "path": "runtime/sparkring/source_image/prepare_context.py",
-      "kind": "python",
-      "reason": "Offline assembly of the pinned shared source-image context; does not run Docker."
-    },
-    {
-      "id": "sparkring-r33",
-      "path": "runtime/sparkring/jovian-r33/image/prepare_context.py",
-      "kind": "python",
-      "reason": "Published R33 composition; retain the exact construction inputs and installed paths."
-    },
-    {
-      "id": "sparkring-r35",
-      "path": "runtime/images/sparkring-r35/prepare_context.py",
-      "kind": "python",
-      "reason": "Offline assembly of pinned R35 sources with SparkRing checkpoint, cache and transport integration; does not run Docker."
-    },
-    {
-      "id": "glm52-exl3",
-      "path": "runtime/exl3-r7/build-image.sh",
-      "kind": "bash",
-      "reason": "ExLlamaV3 engine and model format require their own pinned image."
-    },
-    {
-      "id": "deepseek-v41",
-      "path": "runtime/deepseek-v41-gb10/build-image.sh",
-      "kind": "bash",
-      "reason": "DeepSeek-V4.1 uses Engram and separately pinned stock-vLLM kernel patches."
-    },
-    {
-      "id": "qwen38-exl3",
-      "path": "runtime/qwen38/build-image.sh",
-      "kind": "bash",
-      "reason": "Qwen EXL3 engine and checkpoint pins are separate from GLM EXL3."
-    },
-    {
       "id": "installer-spin-wait",
       "path": "runtime/images/derive_spin_wait.py",
       "kind": "python",

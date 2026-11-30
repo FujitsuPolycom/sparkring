@@ -17,10 +17,10 @@ SparkRing supplies the four-rank cycle configuration and patched NVIDIA NCCL.
 There is no SparkCache or external KV connector in this profile.
 
 The [runtime contract](../../runtime/deepseek-vision-exp/profile.json) records
-artifact identities. The [serving recipe](../../recipes/deepseek-v4-flash-vision-exp-tp4.json)
+artifact identities. The [serving recipe](recipe.json)
 summarizes model, topology, and serving settings. Use the
-[rank environment template](../../runtime/deepseek-vision-exp/cycle.env.example)
-and [Compose overlay](../../runtime/deepseek-vision-exp/compose.override.yml)
+historical rank environment template
+and historical Compose overlay
 with the exact upstream recipe revision below.
 
 ## Prepare the four hosts

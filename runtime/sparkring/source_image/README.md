@@ -18,7 +18,7 @@ resulting Git tree, installed package inventory, retained native library,
 startup helper, and runtime profile. Full hashes in that file are authoritative.
 
 The default lock and frozen `startup/` files reproduce the inputs in
-[publication.json](publication.json), including six nonstreaming single-request
+`publication.json`, including six nonstreaming single-request
 (C1) sampler cases. Default builds and published-image verification use this
 frozen composition. The [canonical helper](../../glm53-flash-jj-r8-gb10/serve_with_warmup.py)
 also implements streaming validation and two concurrent filtered requests (C2); selecting that
@@ -130,7 +130,7 @@ They do not enable SparkCache serving.
 
 ## Download the published image
 
-The [publication record](publication.json) binds the generic `sparkring`
+The publication record (`publication.json`) binds the generic `sparkring`
 repository, immutable image digest, source lock and five CPU profile checks.
 Status: **research-only**; these checks do not establish GPU serving results.
 

@@ -7,9 +7,14 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE_RECIPE_DIR = ROOT / "recipes"
-RECIPE_DIR = ROOT / "recipes" / "sparkcache"
-RECIPE_PATHS = sorted(RECIPE_DIR.glob("*.json"))
+PROFILES_DIR = ROOT / "profiles"
+RECIPE_MAP = {
+    "deepseek-v4-flash-0731-tp2-dcp1.json": PROFILES_DIR / "sparkcache-deepseek-v4-flash-0731-sparkcache-tp2-dcp1" / "recipe.json",
+    "deepseek-v4-flash-0731-tp4-dcp1.json": PROFILES_DIR / "sparkcache-deepseek-v4-flash-0731-sparkcache-tp4-dcp1" / "recipe.json",
+    "glm52-exl3-r7-3.5bpw-tp4-dcp4.json": PROFILES_DIR / "sparkcache-glm52-exl3-r7-3.5bpw-sparkcache-tp4-dcp4" / "recipe.json",
+    "glm53-flash-nvfp4-dflash2-bf16-tp4.json": PROFILES_DIR / "sparkcache-glm53-flash-nvfp4-dflash2-bf16-sparkcache-tp4" / "recipe.json",
+}
+RECIPE_PATHS = [(name, path) for name, path in RECIPE_MAP.items()]
 ARTIFACTS = {
     "deepseek-v4-flash-0731-tp2-dcp1.json": (
         "0.1.0a1",
@@ -35,55 +40,46 @@ def _load(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def test_recipe_indexes_expose_every_compatibility_export() -> None:
-    base_index = (BASE_RECIPE_DIR / "README.md").read_text(encoding="utf-8")
-    composition_index = (RECIPE_DIR / "README.md").read_text(encoding="utf-8")
-
-    assert "../profiles/compatibility.json" in base_index
-    exports = {row["destination"]: row["source"] for row in
-               _load(ROOT / "profiles/compatibility.json")["mirrors"] if row["kind"] == "recipe"}
-    for path in sorted(BASE_RECIPE_DIR.glob("*.json")):
-        relative = path.relative_to(ROOT).as_posix()
-        assert relative in exports, relative
-        assert (ROOT / exports[relative]).is_file()
-    for path in RECIPE_PATHS:
-        assert f"]({path.name})" in composition_index, path.name
+def _base_recipe_path(path: Path, recipe: dict) -> Path:
+    return ROOT / recipe["base_recipe"]
 
 
 def test_composition_registry_has_all_profiles() -> None:
-    assert [path.name for path in RECIPE_PATHS] == [
+    assert [name for name, _ in RECIPE_PATHS] == [
         "deepseek-v4-flash-0731-tp2-dcp1.json",
         "deepseek-v4-flash-0731-tp4-dcp1.json",
         "glm52-exl3-r7-3.5bpw-tp4-dcp4.json",
         "glm53-flash-nvfp4-dflash2-bf16-tp4.json",
     ]
+    for _, path in RECIPE_PATHS:
+        assert path.is_file(), path
 
 
 def test_compositions_pin_artifact_and_fail_closed_policy() -> None:
-    for path in RECIPE_PATHS:
+    for name, path in RECIPE_PATHS:
         recipe = _load(path)
         assert recipe["schema"] == "sparkring-sparkcache-composition/v1"
         assert recipe["status"] in {"implemented", "qualified"}
-        assert (path.parent / recipe["base_recipe"]).resolve().is_file()
+        assert _base_recipe_path(path, recipe).is_file()
         artifact = recipe["runtime"]["sparkcache"]
-        if path.name in ARTIFACTS:
-            version, wheel_sha256 = ARTIFACTS[path.name]
+        if name in ARTIFACTS:
+            version, wheel_sha256 = ARTIFACTS[name]
             assert artifact["version"] == version
             assert artifact["wheel_sha256"] == wheel_sha256
             assert recipe["serving"]["max_num_batched_tokens"] == 4096
         else:
-            assert path.name in SOURCE_ARTIFACTS
+            assert name in SOURCE_ARTIFACTS
             assert artifact["artifact_kind"] == "source-pinned OCI image"
-            assert artifact["source_sha256"] == SOURCE_ARTIFACTS[path.name]
+            assert artifact["source_sha256"] == SOURCE_ARTIFACTS[name]
             assert artifact["source_commit"] == (
                 "66057174301a4759ca3a45207ea41016689449cb"
             )
             assert recipe["runtime"]["image"].startswith("ghcr.io/fujitsupolycom/")
             assert recipe["serving_common"]["max_num_batched_tokens"] == 8192
-        if "deepseek" in path.name:
+        if "deepseek" in name:
             assert recipe["serving"]["async_scheduling"] is True
             assert recipe["serving"]["scheduler_reserve_full_isl"] is True
-        if "glm53" in path.name:
+        if "glm53" in name:
             assert recipe["serving_common"]["async_scheduling"] is True
             assert recipe["serving_common"]["native_prefix_caching"] is True
             assert recipe["serving_common"]["chunked_prefill"] is True
@@ -92,15 +88,15 @@ def test_compositions_pin_artifact_and_fail_closed_policy() -> None:
             assert recipe["serving"]["scheduler_budget_status"] == "qualified"
         assert recipe["sparkcache"]["kv_load_failure_policy"] == "recompute"
         assert recipe["sparkcache"]["streaming_snapshots"] is False
-        if "glm53" in path.name:
+        if "glm53" in name:
             assert recipe["sparkcache"]["cuda_restore"] is True
         else:
             assert recipe["sparkcache"]["native_restore"] is False
 
 
 def test_scheduler_budget_records_evidence_without_an_operator_ceiling() -> None:
-    for path in RECIPE_PATHS:
-        if path.name in SOURCE_ARTIFACTS:
+    for name, path in RECIPE_PATHS:
+        if name in SOURCE_ARTIFACTS:
             continue
         recipe = _load(path)
         limitations = " ".join(recipe["evidence"]["limitations"])
@@ -111,7 +107,7 @@ def test_scheduler_budget_records_evidence_without_an_operator_ceiling() -> None
 
 
 def test_parallelism_matches_physical_rank_count() -> None:
-    for path in RECIPE_PATHS:
+    for _, path in RECIPE_PATHS:
         recipe = _load(path)
         serving = recipe.get("serving", recipe.get("serving_common"))
         assert serving is not None
@@ -129,13 +125,13 @@ def test_parallelism_matches_physical_rank_count() -> None:
 def test_composition_evidence_has_claim_shape_and_valid_base() -> None:
     """Each composition states a full claim and names its actual base recipe."""
     required = {"status", "conditions", "result", "conclusion", "limitations", "record"}
-    for path in RECIPE_PATHS:
+    for name, path in RECIPE_PATHS:
         recipe = _load(path)
-        base = _load((path.parent / recipe["base_recipe"]).resolve())
+        base = _load(_base_recipe_path(path, recipe))
         evidence = recipe["evidence"]
-        assert required <= set(evidence), path.name
+        assert required <= set(evidence), name
         assert evidence["status"] == "qualified"
-        if path.name in SOURCE_ARTIFACTS:
+        if name in SOURCE_ARTIFACTS:
             assert recipe["status"] == "qualified"
             assert "four directly connected" in evidence["conditions"].lower()
         else:
@@ -154,8 +150,8 @@ def test_composition_evidence_has_claim_shape_and_valid_base() -> None:
 
 
 def test_glm53_composition_matches_the_operator_contract() -> None:
-    recipe = _load(RECIPE_DIR / "glm53-flash-nvfp4-dflash2-bf16-tp4.json")
-    base = _load(ROOT / "recipes" / "glm53-flash-nvfp4-dflash2-bf16-tp4.json")
+    recipe = _load(RECIPE_MAP["glm53-flash-nvfp4-dflash2-bf16-tp4.json"])
+    base = _load(PROFILES_DIR / "glm53-flash-nvfp4-dflash2-bf16-tp4" / "recipe.json")
     pins = _load(ROOT / "runtime" / "glm53-flash-jj-r8-gb10" / "pins.json")
     receipt = _load(
         ROOT
@@ -164,7 +160,7 @@ def test_glm53_composition_matches_the_operator_contract() -> None:
         / "glm53-dcp4-sircl-public-image-receipt.json"
     )
 
-    assert recipe["base_recipe"] == "../glm53-flash-nvfp4-dflash2-bf16-tp4.json"
+    assert recipe["base_recipe"] == "profiles/glm53-flash-nvfp4-dflash2-bf16-tp4/recipe.json"
     assert recipe["preferred_profile"] == base["preferred_profile"] == "dcp4"
     assert (
         set(recipe["profiles"])

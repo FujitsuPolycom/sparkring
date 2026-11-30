@@ -6,7 +6,7 @@ GB10 nodes using local image
 The `measurement record` (archived in `sparkring-pre-diet-20261129.bundle`) contains the source artifact
 hash, configuration and per-cell values. This is not a long-duration stability
 or completed 1M-request qualification. The measured image is available through
-the [R35 publication record](../../../runtime/images/sparkring-r35/publication.json).
+the R35 publication record.
 
 The configuration uses TP2/DCP1, MTP3, FP8 KV, SparkCache, continuation-prefill
 coalescing and mHC prefill sharding. It permits 1M context, with a computed 1.1M
@@ -47,7 +47,7 @@ The tested R35 arguments omit `--gdn-decode-kernel b12x` and retain
 `--kda-prefill-backend b12x`. Under R35, the former option selects GDN prefill
 metadata that rejects GLM's geometry. The published R33 launcher is unchanged;
 its arguments cannot be assumed compatible merely by replacing its image.
-The [R35 image recipe](../../../runtime/images/sparkring-r35/README.md) records
+The R35 image recipe records
 the pinned composition.
 
 ## Retained failed fixture
