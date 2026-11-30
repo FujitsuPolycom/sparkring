@@ -44,6 +44,11 @@ while (($#)); do
   esac
 done
 
+if [[ $(uname -m) != aarch64 ]]; then
+  echo "SparkRing installs on DGX Spark (ARM64) hosts; this host is $(uname -m)." >&2
+  exit 1
+fi
+
 for command_name in git python3 ssh ssh-keygen ssh-keyscan ssh-copy-id; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     echo "missing required command: $command_name" >&2
@@ -54,7 +59,12 @@ done
 if ! python3 -c 'import yaml' >/dev/null 2>&1; then
   echo "PyYAML is required (Ubuntu package: python3-yaml)."
   if ((ASSUME_YES == 0)); then
-    read -r -p "Install python3-yaml with apt? Type yes: " answer
+    if ! { : </dev/tty; } 2>/dev/null; then
+      echo "Cannot prompt for confirmation without a terminal; re-run with --yes or install python3-yaml first." >&2
+      exit 1
+    fi
+    answer=""
+    read -r -p "Install python3-yaml with apt? Type yes: " answer </dev/tty || true
     if [[ ${answer,,} != yes ]]; then
       echo "installation cancelled" >&2
       exit 1
@@ -99,34 +109,52 @@ fi
 
 mkdir -p "$BIN_DIR"
 launcher="$BIN_DIR/sparkring"
-if [[ -L "$launcher" ]]; then
-  if [[ $(readlink "$launcher") == "$INSTALL_DIR/scripts/sparkring.py" ]]; then
-    rm "$launcher"
-  else
+if [[ -x /usr/bin/sparkring ]]; then
+  echo "Warning: /usr/bin/sparkring (installed Debian package) is already present." >&2
+  if [[ -L "$launcher" ]] && [[ $(readlink "$launcher") == "$INSTALL_DIR/scripts/sparkring.py" ]]; then
+    rm -f "$launcher"
+    echo "Removed $launcher so it does not shadow /usr/bin/sparkring." >&2
+  elif [[ -f "$launcher" ]] && grep -Fq "$INSTALL_DIR/scripts/sparkring.py" "$launcher" 2>/dev/null; then
+    rm -f "$launcher"
+    echo "Removed $launcher so it does not shadow /usr/bin/sparkring." >&2
+  elif [[ -e "$launcher" || -L "$launcher" ]]; then
+    echo "Warning: $launcher exists and may shadow /usr/bin/sparkring when $BIN_DIR precedes /usr/bin in PATH." >&2
+  fi
+  echo "Skipping $launcher creation; use /usr/bin/sparkring (or 'sparkring') for the installed package." >&2
+else
+  if [[ -L "$launcher" ]]; then
+    if [[ $(readlink "$launcher") == "$INSTALL_DIR/scripts/sparkring.py" ]]; then
+      rm "$launcher"
+    else
+      backup="$launcher.before-sparkring-bootstrap-$(date -u +%Y%m%dT%H%M%SZ)"
+      mv "$launcher" "$backup"
+      echo "backed up existing launcher symlink to $backup"
+    fi
+  elif [[ -e "$launcher" ]]; then
     backup="$launcher.before-sparkring-bootstrap-$(date -u +%Y%m%dT%H%M%SZ)"
     mv "$launcher" "$backup"
-    echo "backed up existing launcher symlink to $backup"
+    echo "backed up existing launcher to $backup"
   fi
-elif [[ -e "$launcher" ]]; then
-  backup="$launcher.before-sparkring-bootstrap-$(date -u +%Y%m%dT%H%M%SZ)"
-  mv "$launcher" "$backup"
-  echo "backed up existing launcher to $backup"
+  # The launcher runs the tracked script through python3, so the checkout keeps
+  # its committed file modes and stays clean for later --ref updates.
+  printf '#!/usr/bin/env bash\nexec python3 %q "$@"\n' \
+    "$INSTALL_DIR/scripts/sparkring.py" > "$launcher"
+  chmod 0755 "$launcher"
 fi
-# The launcher runs the tracked script through python3, so the checkout keeps
-# its committed file modes and stays clean for later --ref updates.
-printf '#!/usr/bin/env bash\nexec python3 %q "$@"\n' \
-  "$INSTALL_DIR/scripts/sparkring.py" > "$launcher"
-chmod 0755 "$launcher"
 
 echo
 echo "SparkRing installed at $INSTALL_DIR"
 echo "Checkout revision: $(git -C "$INSTALL_DIR" rev-parse HEAD)"
 echo "Run repository commands from: cd $INSTALL_DIR"
-echo "Command installed at $launcher"
-case ":${PATH}:" in
-  *":${BIN_DIR}:"*) ;;
-  *) echo "Add this to your shell profile: export PATH=\"${BIN_DIR}:\$PATH\"" ;;
-esac
+if [[ -x /usr/bin/sparkring ]]; then
+  echo "Packaged command in use: /usr/bin/sparkring"
+else
+  echo "Command installed at $launcher"
+  case ":${PATH}:" in
+    *":${BIN_DIR}:"*) ;;
+    *) echo "Add this to your shell profile: export PATH=\"${BIN_DIR}:\$PATH\"" ;;
+  esac
+fi
 echo
 echo "Check this Spark first:"
 echo "  sparkring host check"

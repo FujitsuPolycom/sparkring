@@ -252,14 +252,36 @@ class Fabric:
     def positions(self) -> tuple[int, ...]:
         return tuple(sorted({end[0] for cable in self.cables for end in cable.ends()}))
 
+    def connected(self) -> bool:
+        """Whether every position of the fabric is reachable from every other over its cables."""
+        nodes = self.positions
+        if not nodes:
+            return False
+        adjacency: dict[int, list[int]] = {node: [] for node in nodes}
+        for cable in self.cables:
+            adjacency[cable.a].append(cable.b)
+            adjacency[cable.b].append(cable.a)
+        seen = {nodes[0]}
+        queue = deque([nodes[0]])
+        while queue:
+            here = queue.popleft()
+            for nxt in adjacency[here]:
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append(nxt)
+        return len(seen) == len(nodes)
+
     @property
     def kind(self) -> str:
-        """``cycle`` when every Spark has two cables and they close one loop, else ``path``."""
+        """``cycle`` when every Spark has two cables closing one connected loop,
+        ``path`` for one connected open chain, else ``disconnected``."""
         degree: dict[int, int] = {}
         for cable in self.cables:
             for position, _ in cable.ends():
                 degree[position] = degree.get(position, 0) + 1
-        if degree and all(count == 2 for count in degree.values()) and len(self.cables) == len(degree):
+        if not degree or not self.connected():
+            return "disconnected"
+        if all(count == 2 for count in degree.values()) and len(self.cables) == len(degree):
             return "cycle"
         return "path"
 
@@ -484,12 +506,34 @@ class GroupRoutes:
                    default=0)
 
 
-def derive_routes(layout: Layout, lanes: int = 2) -> GroupRoutes:
-    """Route maps of every rank of a session on ``layout``."""
+def _required_ring_peers(rank: int, world: int, layout: Layout | None) -> list[int]:
+    """The immediate neighbor peer ranks required for a sparse ``--ring-only`` route map."""
+    if layout is not None:
+        rank_of = {pos: idx for idx, pos in enumerate(layout.positions)}
+        start = layout.positions[rank]
+        neighbors = sorted({
+            rank_of[step.dst]
+            for port in (0, 1)
+            if (step := layout.fabric.cross(start, port)) is not None and step.dst in rank_of
+        } - {rank})
+        if neighbors:
+            return neighbors
+    return sorted({(rank - 1) % world, (rank + 1) % world} - {rank})
+
+
+def derive_routes(layout: Layout, lanes: int = 2, *, ring_only: bool = False) -> GroupRoutes:
+    """Route maps of every rank of a session on ``layout``.
+
+    With ``ring_only=True``, each rank includes only its immediate ring/chain neighbors.
+    """
     ranks = []
+    world = layout.world
     for rank, here in enumerate(layout.positions):
-        ranks.append({peer: derive_lanes(layout.fabric, here, there, lanes)
-                      for peer, there in enumerate(layout.positions) if peer != rank})
+        peers = _required_ring_peers(rank, world, layout) if ring_only else [
+            peer for peer in range(world) if peer != rank
+        ]
+        ranks.append({peer: derive_lanes(layout.fabric, here, layout.positions[peer], lanes)
+                      for peer in peers})
     return GroupRoutes(layout, lanes, tuple(ranks))
 
 
@@ -534,22 +578,31 @@ def validate_route_map(
     max_relays: int = DEFAULT_MAX_RELAYS,
     available_devices: Iterable[str] | None = None,
     roles: Mapping[str, Role] | None = None,
+    ring_only: bool = False,
 ) -> int:
     """Check one rank's route map; return its lane count ``L``.
 
-    Rules: every other rank named exactly once and the own rank not at all;
-    every entry with the same lane count, 1 or 2, of distinct non-empty device
-    names; 1 to 4 devices in all, each available when ``available_devices``
-    is given; with a layout, every lane stays inside the fabric and crosses at
-    most ``max_relays`` relays. Errors name the rank, the entry and the rule.
+    Rules: every required peer named exactly once (every other rank by default,
+    or immediate ring/chain neighbors when ``ring_only=True``) and the own rank
+    not at all; every entry with the same lane count, 1 or 2, of distinct
+    non-empty device names; 1 to 4 devices in all, each available when
+    ``available_devices`` is given; with a layout, every lane stays inside the
+    fabric and crosses at most ``max_relays`` relays. Errors name the rank, the
+    entry and the rule.
     """
     if not 0 <= rank < world:
         raise RouteError(f"rank {rank} is outside a session of {world}")
     if rank in routes:
         raise RouteError(f"rank {rank}'s route map names its own rank")
-    missing = [peer for peer in range(world) if peer != rank and peer not in routes]
+    if layout is not None and layout.world != world:
+        raise RouteError(f"layout has {layout.world} ranks, the session {world}")
+    required = (_required_ring_peers(rank, world, layout) if ring_only
+                else [peer for peer in range(world) if peer != rank])
+    missing = [peer for peer in required if peer not in routes]
     if missing:
         raise RouteError(f"rank {rank}'s route map has no entry for rank {missing[0]}")
+    if not routes:
+        raise RouteError(f"rank {rank}'s route map is empty")
     extra = sorted(peer for peer in routes if not 0 <= peer < world)
     if extra:
         raise RouteError(f"rank {rank}'s route map names rank {extra[0]}, outside the session")
@@ -574,8 +627,6 @@ def validate_route_map(
                 raise RouteError(f"rank {rank}'s route map names device {device}, which is not an active "
                                  "RDMA device of this host")
     if layout is not None:
-        if layout.world != world:
-            raise RouteError(f"layout has {layout.world} ranks, the session {world}")
         start = layout.positions[rank]
         for peer, devices in sorted(routes.items()):
             for lane, device in enumerate(devices):
@@ -820,6 +871,8 @@ def chain_order(
     (no relay).
     """
     fabric = layout.fabric
+    if fabric.kind == "disconnected":
+        return None
     if sorted(layout.positions) != list(fabric.positions):
         if not subset_ring:
             return None

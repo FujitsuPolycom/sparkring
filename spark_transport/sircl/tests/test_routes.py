@@ -233,3 +233,52 @@ def test_the_ring_over_a_path_closes_through_one_lane_per_relay_queue():
     shared[3][0] = (maps[3][0][0], maps[3][0][0])
     window, problems = r.ring_window(path, shared, order)
     assert problems and "carries ring lanes [(3, 0, 0), (3, 0, 1)]" in problems[0]
+
+
+def test_disjoint_cycles_are_not_classified_as_a_single_cycle():
+    two_pairs = r.Fabric.parse(["0.port0-1.port1", "1.port0-0.port1", "2.port0-3.port1", "3.port0-2.port1"])
+    assert not two_pairs.connected()
+    assert two_pairs.kind == "disconnected"
+    two_triangles = r.Fabric.parse([
+        "0.port0-1.port1", "1.port0-2.port1", "2.port0-0.port1",
+        "3.port0-4.port1", "4.port0-5.port1", "5.port0-3.port1",
+    ])
+    assert not two_triangles.connected()
+    assert two_triangles.kind == "disconnected"
+    layout = r.Layout(two_pairs, (0, 1, 2, 3))
+    assert r.chain_order(layout, [{}, {}, {}, {}]) is None
+    assert r.Fabric.ring(4).connected() and r.Fabric.ring(4).kind == "cycle"
+    assert r.Fabric.path((0, 1, 2, 3)).connected() and r.Fabric.path((0, 1, 2, 3)).kind == "path"
+
+
+def test_validate_route_map_accepts_sparse_ring_only_neighbor_maps():
+    known = [role.device for role in r.ROLES]
+    ring8 = r.Layout.parse("ring:8")
+    sparse_ring = r.derive_routes(ring8, 2, ring_only=True)
+    maps = [sparse_ring.route_map(rank) for rank in range(8)]
+    assert set(maps[0]) == {1, 7}
+    assert set(maps[3]) == {2, 4}
+    for rank, route_map in enumerate(maps):
+        assert r.validate_route_map(rank, 8, route_map, layout=ring8, available_devices=known, ring_only=True) == 2
+        with pytest.raises(r.RouteError, match="has no entry for rank"):
+            r.validate_route_map(rank, 8, route_map, layout=ring8, available_devices=known)
+    assert r.check_complementary(ring8, maps) == []
+    assert r.chain_order(ring8, maps) == tuple(range(8))
+
+    # Missing a ring neighbor is still rejected in ring_only mode.
+    with pytest.raises(r.RouteError, match="has no entry for rank 7"):
+        r.validate_route_map(0, 8, {1: maps[0][1]}, layout=ring8, ring_only=True)
+
+    # Without a layout, ring_only requires immediate ring neighbors (rank +/- 1 mod world).
+    ring4_sparse = r.parse_peer_routes("1=rocep1s0f0/roceP2p1s0f0,3=rocep1s0f1/roceP2p1s0f1")
+    assert r.validate_route_map(0, 4, ring4_sparse, available_devices=known, ring_only=True) == 2
+
+    # Open chain (path) in ring_only mode: endpoints only require their single cable neighbor.
+    chain4 = r.Layout.parse("path:0-3")
+    sparse_chain = r.derive_routes(chain4, 2, ring_only=True)
+    chain_maps = [sparse_chain.route_map(rank) for rank in range(4)]
+    assert [set(m) for m in chain_maps] == [{1}, {0, 2}, {1, 3}, {2}]
+    for rank, route_map in enumerate(chain_maps):
+        assert r.validate_route_map(rank, 4, route_map, layout=chain4, available_devices=known, ring_only=True) == 2
+    assert r.check_complementary(chain4, chain_maps) == []
+    assert r.chain_order(chain4, chain_maps) == (0, 1, 2, 3)

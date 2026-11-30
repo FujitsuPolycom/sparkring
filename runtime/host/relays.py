@@ -337,11 +337,14 @@ def _route_present(rows, route):
                and row.get("prefsrc") == route["src"] and not row.get("gateway") for row in rows)
 
 
+def _is_proto82(row):
+    return str(row.get("protocol")) in (str(ROUTE_PROTOCOL), "sparkring")
+
+
 def _route_conflict(rows, route):
-    """Another route to the destination that SparkRing does not own (protocol 82)."""
+    """Another route to the destination that differs from the planned route, including proto 82 from another owner."""
     destination = route["dst"].split("/")[0]
-    return [row for row in rows if row.get("dst") in (destination, route["dst"]) and not _route_present([row], route)
-            and str(row.get("protocol")) not in (str(ROUTE_PROTOCOL), "sparkring")]
+    return [row for row in rows if row.get("dst") in (destination, route["dst"]) and not _route_present([row], route)]
 
 
 def _neighbour_present(rows, neighbour):
@@ -398,10 +401,17 @@ def restore(value, *, call, root="/", log=None):
             rows.append({"kind": "filter", "dev": netdev, "pref": rule["pref"], "state": "restored"})
     routes = _route_rows(call)
     for route in value["routes"]:
+        conflicts = _route_conflict(routes, route)
+        extra = {}
         if _route_present(routes, route):
             state = "present"
-        elif _route_conflict(routes, route):
+        elif conflicts:
             state = "conflict"
+            if any(_is_proto82(row) for row in conflicts):
+                extra["owner"] = "proto-82"
+                if log:
+                    log(f"leaving conflicting proto {ROUTE_PROTOCOL} route for {route['dst']} untouched "
+                        "(owned by another fabric session)")
         elif not _link_up(route["dev"], root):
             state = "no-link"
         else:
@@ -412,7 +422,7 @@ def restore(value, *, call, root="/", log=None):
                 state = "failed"
                 if log:
                     log(f"could not restore relay route {route['dst']} dev {route['dev']}: {error}")
-        rows.append({"kind": "route", "dst": route["dst"], "dev": route["dev"], "state": state})
+        rows.append({"kind": "route", "dst": route["dst"], "dev": route["dev"], "state": state, **extra})
     neighbours = _json(call, ["ip", "-j", "-4", "neigh", "show", "nud", "permanent"])
     for neighbour in value["neighbours"]:
         if _neighbour_present(neighbours, neighbour):
@@ -464,9 +474,17 @@ def observe(value, *, call, root="/"):
             rows.append({"kind": "filter", "dev": netdev, "pref": rule["pref"], "state": state})
     routes = _route_rows(call)
     for route in value["routes"]:
-        state = "present" if _route_present(routes, route) else "conflict" if _route_conflict(routes, route) else (
-            "missing" if _link_up(route["dev"], root) else "no-link")
-        rows.append({"kind": "route", "dst": route["dst"], "dev": route["dev"], "state": state})
+        conflicts = _route_conflict(routes, route)
+        extra = {}
+        if _route_present(routes, route):
+            state = "present"
+        elif conflicts:
+            state = "conflict"
+            if any(_is_proto82(row) for row in conflicts):
+                extra["owner"] = "proto-82"
+        else:
+            state = "missing" if _link_up(route["dev"], root) else "no-link"
+        rows.append({"kind": "route", "dst": route["dst"], "dev": route["dev"], "state": state, **extra})
     neighbours = _json(call, ["ip", "-j", "-4", "neigh", "show", "nud", "permanent"])
     for neighbour in value["neighbours"]:
         state = "present" if _neighbour_present(neighbours, neighbour) else (

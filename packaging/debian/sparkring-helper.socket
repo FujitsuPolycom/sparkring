@@ -11,6 +11,8 @@ ListenStream=/run/sparkring/helper.sock
 SocketGroup=sparkring
 SocketMode=0660
 Accept=yes
+MaxConnections=16
+MaxConnectionsPerSource=4
 RemoveOnStop=yes
 
 [Install]

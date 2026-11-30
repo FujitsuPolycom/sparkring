@@ -166,18 +166,30 @@ def load(*, repair=False):
 
 
 def _write(document):
-    """Replace the recovery file atomically; its content and the rename reach the disk before this returns."""
+    """Replace the recovery file atomically (mode 0640); its content and the rename reach disk before this returns."""
+    from runtime.host import privilege
     file = path()
     if any(item.is_symlink() for item in (file, *file.parents)):
         raise ValueError("Recovery state path contains a symlink: " + str(file))
     file.parent.mkdir(parents=True, exist_ok=True)
-    temporary = file.with_name(file.name + ".writing")
-    with open(temporary, "w", encoding="utf-8", newline="\n") as stream:
-        stream.write(json.dumps(document, indent=2) + "\n")
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.chmod(temporary, 0o644)
+    temporary = file.with_name(f"{file.name}.{os.getpid()}.{time.time_ns()}.writing")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(temporary, flags, 0o640)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(descriptor, 0o640)
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            descriptor = None
+            stream.write(json.dumps(document, indent=2) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        if descriptor is not None:
+            os.close(descriptor)
+        temporary.unlink(missing_ok=True)
+        raise
     os.replace(temporary, file)
+    privilege.share(file, 0o640)
     try:
         descriptor = os.open(file.parent, os.O_RDONLY)
     except OSError:
@@ -906,9 +918,9 @@ def attempt(directory, lock, state, finding, *, now=time.time, apply=None, invok
         if finding["action"] is None:
             update(directory, finding=shown, pending=None)
             return _outcome("changed", "Observed again before acting: " + finding["summary"], directory, finding=shown)
-        if len(lock["site"]["ranks"]) == 4:
-            # retained_source.apply does not check the hairpin setting; up does, for the Sparks that relay
-            # the group's lanes (every relaying Spark for a model on the whole fabric).
+        if len(lock["site"]["ranks"]) >= 3:
+            # retained_source.apply does not check the hairpin setting; up does, for every
+            # relaying Spark on multi-rank ring/path layouts (3-, 4-, 6-, and 8-Spark clusters).
             from runtime.host import placement
             problem = controller._hairpin_problem(placement.from_lock(lock))
             if problem:

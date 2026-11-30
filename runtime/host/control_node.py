@@ -21,10 +21,8 @@ PROBE_TIMEOUT = 3
 def write(path, text, *, root="/", mode=0o600):
     destination = node.location(root, path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = node.location(root, str(destination.relative_to(root)) + ".writing")
-    temporary.write_text(text, encoding="utf-8", newline="\n")
-    temporary.chmod(mode)
-    temporary.replace(destination)
+    node.write_text_atomic(destination, text, mode=mode)
+    return destination
 
 
 def public_key(*, root="/", run=subprocess.run):
@@ -327,7 +325,10 @@ AuthenticationMethods publickey
 AllowUsers root
 UsePAM yes
 AllowAgentForwarding no
-AllowTcpForwarding yes
+AllowTcpForwarding no
+AllowStreamLocalForwarding no
+GatewayPorts no
+PermitTunnel no
 X11Forwarding no
 PermitUserRC no
 Subsystem sftp internal-sftp
@@ -354,19 +355,13 @@ PARTIAL_CONFIG = "/run/sparkring-control/" + control.INTERFACE + ".conf"
 def _write_private(name, text, *, root):
     """Write a root-only file (0600) below a root-only directory (0700); return its path.
 
-    The file is created with its final mode, so the private key it carries is
-    never readable by another user.
+    The file is created with its final mode before any secret byte is written,
+    so the private key it carries is never readable by another user.
     """
     destination = node.location(root, name)
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(destination.parent, 0o700)
-    temporary = node.location(root, name + ".writing")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
-        stream.write(text)
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, destination)
-    return destination
+    return node.write_text_atomic(destination, text, mode=0o600)
 
 
 def up(*, root="/", run=subprocess.run, now=time.time, contact=probe, say=None):
@@ -467,8 +462,7 @@ def ssh_config(configs, keys, identity_file, *, home=None):
     for path, text in ((include, "\n".join(rows) + "\nHost *\n"), (known, "\n".join(hosts) + "\n")):
         if path.is_symlink() or path.exists() and path.read_text() != text:
             raise ValueError("Another controller SSH configuration exists: " + str(path))
-        path.write_text(text)
-        path.chmod(0o600)
+        node.write_text_atomic(path, text, mode=0o600)
     settings = directory / "config"
     if settings.is_symlink():
         raise ValueError("SSH config is a symlink; add the SparkRing include explicitly")
@@ -477,8 +471,10 @@ def ssh_config(configs, keys, identity_file, *, home=None):
     if not text.startswith(line):
         if settings.exists():
             backup = directory / ("config.before-sparkring-" + str(os.getpid()))
-            with backup.open("x") as stream:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(backup, flags, 0o600)
+            if hasattr(os, "fchmod"):
+                os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
                 stream.write(text)
-            backup.chmod(0o600)
-        settings.write_text(line + text)
-        settings.chmod(0o600)
+        node.write_text_atomic(settings, line + text, mode=0o600)

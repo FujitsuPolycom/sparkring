@@ -42,7 +42,8 @@ ROUTE_PROTOCOL = 82
 STATE_DIR = "/run/sparkring-fabric"
 RECORD_PATH = f"{STATE_DIR}/relay-state.json"
 RECORD_SCHEMA = "sparkring-fabric-relay-record/v1"
-DEFAULT_MARKER = "/var/tmp/ring8-mesh-marker"
+DEFAULT_MARKER_DIR = "/usr/local/libexec/sparkring"
+DEFAULT_MARKER = f"{DEFAULT_MARKER_DIR}/ring8-mesh-marker"
 SECTION = "@@"
 HEADER = "set -euo pipefail"
 SETTLE = "sleep 1.5"
@@ -61,15 +62,22 @@ class MarkerConfig:
 
     path: str = DEFAULT_MARKER
     log_dir: str = "/tmp"
+    expected_sha256: str | None = None
 
     def __post_init__(self) -> None:
         for label, value in (("marker path", self.path), ("marker log directory", self.log_dir)):
             if not _PATH.match(value) or "/../" in f"{value}/":
                 raise FabricError(f"{label} {value!r} must be an absolute path of letters, digits and _./+-")
+        if self.expected_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", self.expected_sha256.lower()):
+            raise FabricError(f"expected marker sha256 {self.expected_sha256!r} must be 64 hex characters")
 
     @property
     def name(self) -> str:
         return posixpath.basename(self.path)
+
+    @property
+    def digest_path(self) -> str:
+        return f"{self.path}.sha256"
 
     @property
     def comm(self) -> str:
@@ -128,6 +136,8 @@ def read_script(marker: MarkerConfig) -> str:
         section(f"filters:{netdev}", f"tc -j filter show dev {netdev} ingress 2>/dev/null || true")
     section("markers", f"pgrep -a -x {q(marker.comm)} || true")
     section("marker-binary", f"sha256sum {q(marker.path)} 2>/dev/null || true")
+    section("marker-stat", f"stat -c '%u %g %a' {q(marker.path)} 2>/dev/null || true")
+    section("marker-sha256", f"cat {q(marker.digest_path)} 2>/dev/null || true")
     for device in RDMA_DEVICES:
         section(f"marker-log:{device}", f"head -c 4096 {q(marker.log(device))} 2>/dev/null || true")
     section("record", f"cat {RECORD_PATH} 2>/dev/null || true")
@@ -245,18 +255,24 @@ MARKER_SOURCE_END = "SPARKRING_MARKER_SOURCE_END"
 
 
 def marker_build_script(hostname: str, marker: MarkerConfig, source: str) -> str:
-    """Compile the marker source on a Spark (rdma-core headers needed) and install it at the marker path."""
+    """Compile the marker source on a Spark (rdma-core headers needed) and install it root-owned."""
     if any(line.strip() == MARKER_SOURCE_END for line in source.splitlines()):
         raise FabricError("the marker source contains the here-document delimiter")
+    marker_dir = posixpath.dirname(marker.path)
+    digest_path = marker.digest_path
     return "\n".join([
         HEADER,
         guard(hostname),
-        "work=$(mktemp -d)",
+        "work=$(mktemp -d /var/tmp/sparkring-marker.XXXXXX)",
         "trap 'rm -rf \"$work\"' EXIT",
         f"cat > \"$work/mesh_marker.c\" <<'{MARKER_SOURCE_END}'",
         source.rstrip("\n"),
         MARKER_SOURCE_END,
         "cc -O2 -Wall -Wextra \"$work/mesh_marker.c\" -o \"$work/marker\" -libverbs -lmlx5",
-        f"install -m 0755 \"$work/marker\" {q(marker.path)}",
-        f"sha256sum {q(marker.path)}",
+        f"sudo -n install -d -o root -g root -m 0755 {q(marker_dir)}",
+        f"sudo -n install -o root -g root -m 0755 \"$work/marker\" {q(marker.path)}",
+        "rm -f \"$work/marker\"",
+        f"sha256sum {q(marker.path)} > \"$work/marker.sha256\"",
+        f"sudo -n install -o root -g root -m 0644 \"$work/marker.sha256\" {q(digest_path)}",
+        f"cat {q(digest_path)}",
     ]) + "\n"

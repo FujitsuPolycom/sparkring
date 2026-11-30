@@ -864,6 +864,22 @@ def test_missing_sudo_returns_access_input_with_fix_before_any_change(monkeypatc
     assert all(argv == ["sudo", "-n", "true"] for _, argv in calls)
 
 
+def test_check_access_sanitizes_sudoers_filename_for_dots_and_tildes():
+    assert flow.sudoers_filename("jane.doe") == "sparkring-jane_doe"
+    assert flow.sudoers_filename("ops.admin~") == "sparkring-ops_admin"
+    assert flow.sudoers_filename("user~1.test") == "sparkring-user_1_test"
+    assert "." not in flow.sudoers_filename("a.b.c~") and "~" not in flow.sudoers_filename("a.b.c~")
+    cluster = {"plan": {"spec": {"hosts": [{"host": "jane.doe@192.0.2.10"}, {"host": "ops~@192.0.2.11"}]}}}
+    from runtime.host.install_errors import NeedsInput
+    with pytest.raises(NeedsInput) as caught:
+        flow.check_access(cluster, invoke=lambda host, argv: (_ for _ in ()).throw(RuntimeError("sudo: password required")))
+    fixes = [row["fix"] for row in caught.value.document()["details"]["hosts"]]
+    assert "/etc/sudoers.d/sparkring-jane_doe" in fixes[0]
+    assert "/etc/sudoers.d/jane.doe" not in fixes[0]
+    assert "/etc/sudoers.d/sparkring-ops" in fixes[1]
+    assert "/etc/sudoers.d/ops~" not in fixes[1]
+
+
 @pytest.mark.parametrize("approved", [False, True])
 def test_unrelated_gpu_containers_are_stopped_only_with_approval(monkeypatch, tmp_path, approved):
     from scripts import installer_runner

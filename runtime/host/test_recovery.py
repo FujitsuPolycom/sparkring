@@ -944,3 +944,50 @@ def test_a_terminal_down_without_execute_refuses_another_operators_hold(pair, mo
     assert len(answers) == 1 and pair.operations
     [entry] = [json.loads(line) for line in (controller.STATE / hold.OVERRIDES).read_text().splitlines()]
     assert entry["operator"] == "bob" and entry["operation"] == "down"
+
+
+@pytest.mark.parametrize("size", [6, 8])
+def test_six_and_eight_spark_clusters_enforce_hairpin_check_during_recovery(tmp_path, monkeypatch, size):
+    from runtime.host import discovery, placement
+    from runtime.host.test_fabric_groups import ring_cluster
+
+    monkeypatch.setattr(controller, "STATE", tmp_path / "state")
+    value = ring_cluster(size)
+    node.save(controller.STATE, "cluster.json", value)
+    hosts = [host["host"] for host in value["plan"]["spec"]["hosts"]]
+    directory = tmp_path / "state" / "deployments" / f"ring{size}"
+    lock = {
+        "id": "e" * 64, "backend": "compose", "selection": {"profile": f"test-tp{size}"},
+        "site": {"name": f"ring{size}", "ranks": [{"rank": r, "host": h} for r, h in enumerate(hosts)]},
+    }
+    lock["selection"].update(target_variant=None, model_repository="local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
+                             model_revision="0" * 40, release="dev-image")
+    installer.write(directory / "deployment.lock.json", lock)
+    installer.write(directory / "state.json", {"generation": 1, "operation": "up", "complete": True})
+    placement.record(controller.STATE, None, directory)
+    sparks = Sparks(hosts)
+    sparks.directory = directory.resolve()
+    for rank, host in enumerate(hosts):
+        sparks.documents[host] = {"state": "network-configured", "hostname": f"spark{rank}", "boot_id": BOOT}
+    sparks.running.update({rank: True for rank in range(size)})
+    sparks.running[1] = False
+    monkeypatch.setattr(discovery, "ssh", sparks.ssh)
+    recovery.update(directory, api_url="http://192.0.2.10:8000/v1")
+
+    checked = []
+
+    def hairpin_problem(slot=None):
+        checked.append(slot)
+        return f"rank {size - 1} (spark{size - 1}): the ConnectX hairpin setting is not in effect"
+
+    monkeypatch.setattr(controller, "_hairpin_problem", hairpin_problem)
+    clock = Clock()
+    applied = []
+    for _ in range(recovery.CONFIRMATIONS):
+        clock.advance(60)
+        result = run(clock, apply=applied.append)
+    assert applied == []
+    assert checked == [None]
+    assert result["state"] == "report"
+    assert result["finding"]["state"] == "hairpin"
+    assert result["finding"]["next_action"] == "on Node A: sudo sparkring hairpin"

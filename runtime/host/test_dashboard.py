@@ -752,12 +752,77 @@ def test_localhost_is_an_accepted_host_name():
     assert dashboard.host_allowed("localhost:8090", frozenset())
     assert not dashboard.host_allowed("localhost.attacker.example:8090", frozenset())
 
-def test_a_password_file_requires_basic_authentication(server):
+def test_a_password_file_requires_basic_authentication(server, monkeypatch):
     port, _ = server(password="correct horse")
+    calls = []
+    real_compare = dashboard.hmac.compare_digest
+
+    def spy_compare(a, b):
+        calls.append((a, b))
+        return real_compare(a, b)
+
+    monkeypatch.setattr(dashboard.hmac, "compare_digest", spy_compare)
     response, _ = call(port, "GET", "/api/status")
     assert response.status == 401 and "Basic" in response.getheader("WWW-Authenticate")
+    wrong = base64.b64encode(b"sparkring:wrong horse").decode()
+    assert call(port, "GET", "/api/status", headers={"Authorization": "Basic " + wrong})[0].status == 401
     token = base64.b64encode(b"sparkring:correct horse").decode()
     assert call(port, "GET", "/api/status", headers={"Authorization": "Basic " + token})[0].status == 200
+    assert len(calls) == 2
+
+
+def test_dashboard_defaults_to_loopback_and_fails_closed_for_unauthenticated_lan(tmp_path, monkeypatch):
+    import socket
+    quiet = tmp_path / "dashboard.quiet"
+    quiet.write_text("no requests\n")
+    monkeypatch.setattr(socket, "gethostname", lambda: "spark0")
+    source = dashboard.Source(fabric_file(tmp_path), site_file(tmp_path))
+    source.refresh()
+    assert dashboard.default_bind(source) == "127.0.0.1"
+    assert dashboard.default_bind(source, authenticated=True) == NODE_A_LAN
+    assert dashboard.default_bind(source, allow_unauthenticated_lan=True) == NODE_A_LAN
+
+    # Non-loopback --bind / --host without --password-file or --allow-unauthenticated-lan fails closed.
+    for bad_bind in ("0.0.0.0", "::", NODE_A_LAN, "dashboard.example"):
+        args = dashboard.argparse.Namespace(
+            fabric=[fabric_file(tmp_path)], site=[site_file(tmp_path)], quiet_file=str(quiet),
+            no_node_status=True, password_file=None, bind=bad_bind, port=0, name=None, cpus=None,
+            allow_unauthenticated_lan=False)
+        with pytest.raises(ValueError, match="Refusing to bind unauthenticated dashboard"):
+            dashboard.serve(args)
+
+    # Non-loopback bind is allowed with --password-file or --allow-unauthenticated-lan.
+    opened = []
+
+    class DummyServer:
+        server_address = ("127.0.0.1", 8090)
+
+        def serve_forever(self):
+            pass
+
+    monkeypatch.setattr(dashboard, "lower_priority", lambda cpus: [])
+    monkeypatch.setattr(dashboard, "reload_on_hangup", lambda found: False)
+    monkeypatch.setattr(dashboard, "open_servers", lambda addrs, port, handler, log=None: opened.append(addrs) or [DummyServer()])
+
+    pw = tmp_path / "dashboard.pw"
+    pw.write_text("s3cr3t\n", encoding="utf-8")
+    args_auth = dashboard.argparse.Namespace(
+        fabric=[fabric_file(tmp_path)], site=[site_file(tmp_path)], quiet_file=str(quiet),
+        no_node_status=True, password_file=str(pw), bind=NODE_A_LAN, port=0, name=None, cpus=None,
+        allow_unauthenticated_lan=False)
+    assert dashboard.serve(args_auth) == 0
+    assert opened[-1] == [NODE_A_LAN, "127.0.0.1"]
+
+    args_opt_in = dashboard.argparse.Namespace(
+        fabric=[fabric_file(tmp_path)], site=[site_file(tmp_path)], quiet_file=str(quiet),
+        no_node_status=True, password_file=None, bind=NODE_A_LAN, port=0, name=None, cpus=None,
+        allow_unauthenticated_lan=True)
+    assert dashboard.serve(args_opt_in) == 0
+    assert opened[-1] == [NODE_A_LAN, "127.0.0.1"]
+
+    unit = (ROOT / "packaging" / "debian" / "sparkring-dashboard.service").read_text(encoding="utf-8")
+    assert "ExecStart=/usr/bin/sparkring dashboard serve --bind 127.0.0.1" in unit
+    assert "SupplementaryGroups=sparkring" in unit
 
 
 def test_settings_reads_are_requested_through_a_rate_limited_route(server):

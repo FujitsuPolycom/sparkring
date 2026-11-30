@@ -4,7 +4,7 @@ The serving collector (``runtime.host.dashboard``) starts no process and needs n
 The actions here run as root, in the operator's commands:
 
 - ``write_site`` turns the controller's deployment records (root only) into the site file
-  (``sparkring-dashboard-site/v1``, 0644) that the collector reads.
+  (``sparkring-dashboard-site/v1``, 0640, group ``sparkring``) that the collector reads.
 - ``refresh_site`` is called by ``sparkring install``, ``up``, ``down``, setup and automatic
   recovery when they finish, so the page follows every change of deployment records. It writes
   the site file, then asks the running service to re-read it (``reload_service``). It never
@@ -66,7 +66,9 @@ def refresh_nodes(*, state_root=None, output=None, invoke=None, quiet_path=None,
         with process_lock.hold(output.with_suffix(".lock")):
             documents = recovery.node_documents(hosts, invoke=invoke)
             public = cached_node_rows(state_root, output, documents, now())
-            node.save(output.parent, output.name, {"schema": "sparkring-dashboard-nodes/v1", "written_at": now(), "nodes": public})
+            node.save(output.parent, output.name, {"schema": "sparkring-dashboard-nodes/v1", "written_at": now(), "nodes": public}, mode=0o640)
+            from runtime.host import privilege
+            privilege.share(output, 0o640)
         return documents
     except (OSError, ValueError, KeyError, TypeError) as error:
         _stderr(f"Dashboard: agent facts could not be cached ({type(error).__name__})")
@@ -288,11 +290,12 @@ def external(args) -> int:
 
 
 def write_site(output: Path | None = None) -> dict:
-    """Write the site file from this controller's records; returns the document."""
-    from runtime.host import controller, node
+    """Write the site file from this controller's records (mode 0640, group sparkring); returns the document."""
+    from runtime.host import controller, node, privilege
     site = site_from_records(controller.STATE)
     output = Path(output or SITE_PATH)
-    node.save(output.parent, output.name, site, mode=0o644)
+    node.save(output.parent, output.name, site, mode=0o640)
+    privilege.share(output, 0o640)
     return site
 
 

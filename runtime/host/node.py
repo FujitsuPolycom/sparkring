@@ -45,6 +45,9 @@ ERROR_TEXT = 300
 FABRIC_UNIT = "sparkring-fabric.service"
 # The service that runs the relay table's marker processes (runtime/host/relays.py).
 MARKER_UNIT = relay_table.MARKER_UNIT
+# State record written by `sparkring-sircl fabric up --apply` while it owns proto 82 objects.
+SIRCL_FABRIC_RECORD = "/run/sparkring-fabric/relay-state.json"
+SIRCL_FABRIC_SCHEMA = "sparkring-fabric-relay-record/v1"
 # Fields of a fabric record that a setup of the same Sparks may replace in place.
 REFRESHED_FIELDS = ("layout", "relays")
 # Setup hashes change with observations; the saved ID also owns firewall rules.
@@ -76,15 +79,34 @@ def read(root, name):
     return json.loads(location(root, name).read_text(encoding="utf-8"))
 
 
-def save(root, name, value, mode=0o644):
-    path = location(root, name)
+def write_text_atomic(path, text, *, mode=0o644):
+    """Write ``text`` to ``path`` atomically, creating the temporary file with ``mode`` before any byte is written."""
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".writing")
-    location(root, temporary.relative_to(Path(root)))
-    with temporary.open("w", encoding="utf-8", newline="\n") as stream:
-        stream.write(json.dumps(value, indent=2) + "\n")
-    temporary.chmod(mode)
-    temporary.replace(path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(temporary, flags, mode)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(descriptor, mode)
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            descriptor = None
+            stream.write(text)
+    except BaseException:
+        if descriptor is not None:
+            os.close(descriptor)
+        temporary.unlink(missing_ok=True)
+        raise
+    os.replace(temporary, path)
+    return path
+
+
+def save(root, name, value, mode=0o640):
+    path = location(root, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_check = path.with_name(path.name + ".writing")
+    location(root, temporary_check.relative_to(Path(root)))
+    write_text_atomic(path, json.dumps(value, indent=2) + "\n", mode=mode)
 
 
 def call(argv, *, run=subprocess.run, accepted=(0,)):
@@ -395,6 +417,86 @@ def apply_settings(config, *, root="/", run=subprocess.run, log=_log):
     return rows
 
 
+def _sircl_marker_pids(marker_path, *, root="/", explicit_pids=()):
+    """Live PIDs under ``root/proc`` matching a ``sparkring-sircl fabric`` marker or explicit PIDs."""
+    proc = Path(root) / "proc"
+    if not proc.is_dir():
+        return []
+    found = set()
+    for pid in explicit_pids:
+        if type(pid) is int and pid > 0 and (proc / str(pid)).is_dir():
+            found.add(pid)
+    marker_name = PurePosixPath(str(marker_path or "ring8-mesh-marker")).name
+    marker_comm = marker_name[:15]
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return sorted(found)
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            raw_cmd = (entry / "cmdline").read_bytes()
+        except OSError:
+            raw_cmd = b""
+        argv = [part.decode(errors="replace") for part in raw_cmd.split(b"\0") if part]
+        if argv and PurePosixPath(argv[0]).name == marker_name and "--managed" in argv:
+            found.add(pid)
+            continue
+        try:
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            comm = ""
+        if comm and comm == marker_comm:
+            found.add(pid)
+    return sorted(found)
+
+
+def sircl_fabric_session(*, root="/"):
+    """Return active ``sparkring-sircl fabric`` ownership details from ``/run/sparkring-fabric/relay-state.json``, or None.
+
+    A record is considered active when it has schema ``sparkring-fabric-relay-record/v1``
+    (and is not explicitly marked ``active: false``) AND either:
+    - at least one matching marker process (or listed PID) is alive under ``/proc``; or
+    - the record explicitly declares active ownership (``ownership == "active"`` or ``active is True``).
+
+    A leftover record whose marker processes are all gone is treated as stale
+    (returns None) so ``sparkring-agent`` resumes normal upkeep instead of staying yielded.
+    """
+    try:
+        record_path = location(root, SIRCL_FABRIC_RECORD)
+        if not record_path.exists():
+            return None
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("schema") != SIRCL_FABRIC_SCHEMA:
+        return None
+    if record.get("active") is False:
+        return None
+    explicit = []
+    if type(record.get("pid")) is int:
+        explicit.append(record["pid"])
+    if isinstance(record.get("marker_pids"), list):
+        explicit.extend(p for p in record["marker_pids"] if type(p) is int)
+    pids = _sircl_marker_pids(record.get("marker"), root=root, explicit_pids=explicit)
+    if pids:
+        reason = "live-marker"
+    elif record.get("ownership") == "active" or record.get("active") is True:
+        reason = "active-ownership"
+    else:
+        return None
+    return {
+        "group": record.get("group"),
+        "layout": record.get("layout"),
+        "plan": record.get("plan"),
+        "marker": record.get("marker"),
+        "marker_pids": pids,
+        "reason": reason,
+    }
+
+
 def restore_fabric(config, *, root="/", run=subprocess.run, log=_log):
     """Add the approved fabric routes of ``config`` that are missing and set its per-interface settings that differ.
 
@@ -426,18 +528,29 @@ def restore_fabric(config, *, root="/", run=subprocess.run, log=_log):
     - Relay table (``relays.restore``): a function's relay routes leave with
       its address, and a driver restart removes its ingress queue and
       filters; the record's objects are added again once the link is up.
+    - SIRCL fabric ownership: when ``/run/sparkring-fabric/relay-state.json``
+      indicates an active ``sparkring-sircl fabric`` session, restoration
+      yields cleanly instead of overwriting proto 82 objects.
 
     Returns None for a record without routes, forwarding and relays (a
-    pair, or an adopted fabric); ``{"active": False, "routes": [],
-    "settings": []}`` while the service is not active; else ``{"active":
-    True, "routes": add_routes(...), "settings": apply_settings(...)}``,
-    with ``relays`` (``relays.restore`` rows) for a record with a relay table.
+    pair, or an adopted fabric); ``{"active": False, "yielded_to_sircl_fabric":
+    True, ...}`` while ``sparkring-sircl fabric`` owns the host; ``{"active":
+    False, "routes": [], "settings": []}`` while the service is not active;
+    else ``{"active": True, "routes": add_routes(...), "settings":
+    apply_settings(...)}``, with ``relays`` (``relays.restore`` rows) for a
+    record with a relay table.
     """
     validate(config)
     table = config.get("relays")
     observed = config.get("ownership") == "observed"
     if observed and not table or not (config["routes"] or config["forwarding"] or table):
         return None
+    sircl = sircl_fabric_session(root=root)
+    if sircl is not None:
+        log(f"yielding fabric restoration to active sparkring-sircl fabric session "
+            f"({sircl.get('group') or sircl.get('layout') or 'active'})")
+        return {"active": False, "yielded_to_sircl_fabric": True, "sircl_fabric": sircl,
+                "routes": [], "settings": []}
     if call(["systemctl", "is-active", FABRIC_UNIT], run=run, accepted=(0, 3)).returncode:
         return {"active": False, "routes": [], "settings": []}
     # An adopted fabric (observed) has no routes or settings of its own; only its relay table returns.
@@ -1134,6 +1247,10 @@ def snapshot(*, root="/", collect=_collect_local, run=subprocess.run, now=time.t
             warnings.append("hairpin approval on a Spark that does not relay between its cables: "
                             "sudo sparkring node hairpin revoke")
         validate(config)
+        sircl = sircl_fabric_session(root=root)
+        if sircl is not None:
+            result["yielded_to_sircl_fabric"] = True
+            result["sircl_fabric"] = sircl
         restoration = None
         if repair:
             try:
@@ -1153,7 +1270,8 @@ def snapshot(*, root="/", collect=_collect_local, run=subprocess.run, now=time.t
             check_hairpin(config, facts, warnings, root=root, run=run)
         active = config.get("ownership") == "observed" or not call(
             ["systemctl", "is-active", FABRIC_UNIT], run=run, accepted=(0, 3)).returncode
-        verify_persistence(config, facts, run=run, restoration=restoration, active=active, root=root)
+        if sircl is None:
+            verify_persistence(config, facts, run=run, restoration=restoration, active=active, root=root)
         if config.get("ownership") == "observed" and config.get("native_mesh"):
             from runtime.common import qwen_mesh
             from runtime.host import native_mesh
@@ -1162,7 +1280,7 @@ def snapshot(*, root="/", collect=_collect_local, run=subprocess.run, now=time.t
             if not parked_mesh(mesh.get("reference"), native_mesh.parked_units(root=root),
                                (result.get("mesh") or {}).get("active") or ()):
                 qwen_mesh.check(mesh["reference"], config["rank"], mesh["hcas"], 3, mesh["host_ip"])
-        elif not active:
+        elif not active and sircl is None:
             raise ValueError("Fabric service is not active; inspect journalctl -u sparkring-fabric")
         result.update(state="network-configured", next_action="sparkring models",
                       containers=[{"name": c.get("name"), "state": c.get("state")} for c in (facts["docker"].get("containers") or [])],
@@ -1217,7 +1335,9 @@ def agent(*, root="/", once=False, sleep=time.sleep):
         interval = host_load.agent_interval(document, root=root)
         if interval != AGENT_INTERVAL:
             document = {**document, "interval_seconds": interval}
-        save(root, "/run/sparkring/status.json", document)
+        save(root, "/run/sparkring/status.json", document, mode=0o640)
+        from runtime.host import privilege
+        privilege.share(location(root, "/run/sparkring/status.json"), 0o640)
         if once:
             return
         waited = 0
