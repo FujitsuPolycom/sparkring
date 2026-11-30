@@ -10,7 +10,7 @@ import subprocess
 
 import yaml
 
-from runtime.common import profiles, toolchain_profiles
+from runtime.common import atomic_io, profiles, toolchain_profiles
 from runtime.common import serving as serving_settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -174,11 +174,60 @@ def installer_image_lock_path():
     return image_lock.default_row()["path"].relative_to(ROOT).as_posix()
 
 
-def source_inventory(profile_id, *, local_source_extension=None):
-    """Bind controller and host code plus release inputs using LF-normalized text."""
+def _profile_checkpoint_ids(profile):
+    """All ``repository@revision`` identifiers referenced by a profile and its checkpoints table."""
+    ids = set()
+    model = profile.get("model")
+    if isinstance(model, dict) and model.get("repository") and model.get("revision"):
+        ids.add(f"{model['repository']}@{model['revision']}")
+    for entry in (profile.get("checkpoints") or {}).values():
+        entry_model = entry.get("model") if isinstance(entry, dict) else None
+        if isinstance(entry_model, dict) and entry_model.get("repository") and entry_model.get("revision"):
+            ids.add(f"{entry_model['repository']}@{entry_model['revision']}")
+    return ids
+
+
+def _is_sparkcache_profile(profile_id, profile):
+    return (
+        "sparkcache" in profile_id
+        or (profile.get("environment") or {}).get("SPARKCACHE_ENABLED") == "1"
+        or "--kv-transfer-config" in (profile.get("vllm_args") or ())
+    )
+
+
+def _profile_thinking_view(document, profile_id):
+    """Project ``profiles/thinking.json`` down to only the checkpoints and behaviours ``profile_id`` references."""
+    if not isinstance(document, dict) or "checkpoints" not in document or "behaviours" not in document:
+        return document
+    metadata, _ = profiles.load(profile_id)
+    profile = toolchain_profiles.read(ROOT / metadata["configuration"]["path"])
+    checkpoint_ids = _profile_checkpoint_ids(profile)
+    selected_checkpoints = {
+        key: value for key, value in document["checkpoints"].items() if key in checkpoint_ids
+    }
+    referenced_behaviours = set(selected_checkpoints.values())
+    selected_behaviours = {
+        key: value for key, value in document["behaviours"].items() if key in referenced_behaviours
+    }
+    return {
+        "schema": document.get("schema"),
+        "behaviours": selected_behaviours,
+        "checkpoints": selected_checkpoints,
+    }
+
+
+def source_inventory(profile_id, *, local_source_extension=None, image_runtime=None):
+    """Bind host-verified code and only the release/profile inputs actually referenced by ``profile_id``.
+
+    Scoping the inventory to ``profile_id``'s own configuration, selected image
+    metadata, and referenced transport/composition files prevents edits to
+    unrelated profiles, catalogs, or other releases' ``installer-image.json``
+    locks from churning this profile's deployment identity.
+    """
     paths = {
-        "runtime/common/compose.py",
         "runtime/common/__init__.py",
+        "runtime/common/atomic_io.py",
+        "runtime/common/compose.py",
         "runtime/common/container_spec.py",
         "runtime/common/ports.py",
         "runtime/common/process_lock.py",
@@ -189,56 +238,65 @@ def source_inventory(profile_id, *, local_source_extension=None):
         "runtime/common/cache_candidate.py",
         "runtime/common/serving.py",
         "runtime/common/sparkcache.py",
-        "runtime/common/sparkcache-debug-logging.json",
         "runtime/common/thinking.py",
         "scripts/sparkring_compose.py",
         "scripts/deploy_engine.py",
-        "profiles/catalog.json",
-        "profiles/thinking.json",
         f"profiles/{profile_id}/profile.json",
-        "profiles/qwen38-flash-next-tp2/config.json",
-        "profiles/qwen38-flash-next-tp2/sparkcache.json",
     }
     metadata, release = profiles.load(profile_id)
+    paths.add(metadata["release"])
     paths.update(item["path"] for item in release["inputs"])
     paths.add(metadata["configuration"]["path"])
     profile = toolchain_profiles.read(ROOT / metadata["configuration"]["path"])
+    if _is_sparkcache_profile(profile_id, profile):
+        paths.add("runtime/common/sparkcache-debug-logging.json")
+    thinking_path = ROOT / "profiles/thinking.json"
+    if thinking_path.is_file():
+        thinking_doc = json.loads(source_bytes("profiles/thinking.json"))
+        if _profile_checkpoint_ids(profile) & set(thinking_doc.get("checkpoints") or ()):
+            paths.add("profiles/thinking.json")
     policy = toolchain_profiles.image_policy(profile, local_source_extension=local_source_extension)
     if policy["kind"] == "native":
         paths.add("runtime/common/native_candidate.py")
         paths.add(f"runtime/releases/{policy['native_release']}/publication.json")
     if policy["kind"] == "toolchain":
-        from runtime.common import loader_policy
+        from runtime.common import image_lock, installer_image, loader_policy
         # Compose reads the seccomp file named by security_opt on each host,
         # from that host's repository checkout; its hash is checked there.
         paths.update(("runtime/common/installer_image.py", "runtime/common/image_lock.py", "runtime/common/setup.py",
-                      "runtime/releases/installer-releases.json", installer_image_lock_path(),
+                      "runtime/releases/installer-releases.json",
                       "runtime/common/loader_policy.py", loader_policy.RELATIVE))
-        # Default selection examines the packaged image catalog; retain it in staged checkouts.
-        paths.update(path.relative_to(ROOT).as_posix()
-                     for path in (ROOT / "runtime/releases").glob("*/installer-image.json"))
+        # Scope image-lock metadata to this profile's selected lock (plus the frozen fallback lock
+        # that installer_image.default_lock() reads), rather than hashing every release's lock.
+        selected_lock = None
+        if isinstance(image_runtime, dict) and image_runtime.get("name"):
+            lock_candidate = image_lock.lock_path(image_runtime["name"])
+            if lock_candidate is not None and lock_candidate.is_relative_to(ROOT):
+                selected_lock = lock_candidate.relative_to(ROOT).as_posix()
+        paths.add(selected_lock or installer_image_lock_path())
+        if installer_image.DEFAULT_LOCK.is_relative_to(ROOT):
+            paths.add(installer_image.DEFAULT_LOCK.relative_to(ROOT).as_posix())
     if profile_id in TP4_PROFILES:
         from runtime.common import qwen_mesh
-        paths.add("runtime/common/feature_candidate.py")
-        paths.update(("profiles/qwen38-flash-next-qad-tp4/config.json",
-                      "profiles/qwen38-flash-next-qad-tp4/sparkcache.json"))
         paths.update(qwen_mesh.SOURCE_FILES)
-    folders = ["lil-r37-glm-spark", "lil-r37-cache64"]
-    if profile_id in TP4_PROFILES:
+    folders = []
+    if policy["kind"] in ("base", "cache", "feature", "source"):
+        folders.append("lil-r37-glm-spark")
+    if policy["kind"] in ("cache", "feature", "source"):
+        folders.append("lil-r37-cache64")
+    if policy["kind"] in ("feature", "source"):
+        paths.add("runtime/common/feature_candidate.py")
         folders.append("lil-r37-shared")
     if policy["source_extension"] is not None:
         from runtime.common import source_candidate
         source_candidate.descriptor(policy["source_extension"])
         paths.update(("runtime/common/source_candidate.py", "runtime/common/feature_candidate.py"))
-        if "lil-r37-shared" not in folders:
-            folders.append("lil-r37-shared")
         folders.append(policy["source_extension"])
     for folder in folders:
         paths.update(
             p.relative_to(ROOT).as_posix()
             for p in (ROOT / "runtime/images/compositions" / folder).glob("*.json")
         )
-    paths.add(profiles.load(profile_id)[0]["release"])
     return {name: digest(source_bytes(name)) for name in sorted(paths)}
 
 
@@ -247,18 +305,24 @@ def source_bytes(name):
     return (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
 
 
-def identity_inventory(inventory):
+def identity_inventory(inventory, *, profile_id=None):
     """The source inventory as the deployment identity covers it.
 
     ``inventory`` holds each file's byte digest, which hosts verify before
     they import the coordinator. For a profile document under ``profiles/``
-    the identity instead covers the digest of profiles.identity_view, so text
-    in its descriptive fields (profiles.DESCRIPTIVE_FIELDS) does not change the
-    deployment identity or the generated Compose files.
+    the identity instead covers the digest of ``profiles.identity_view``, so
+    text in its descriptive fields (``profiles.DESCRIPTIVE_FIELDS``) does not
+    change the deployment identity or the generated Compose files. When
+    ``profile_id`` is provided, ``profiles/thinking.json`` is projected to only
+    the checkpoints and behaviours referenced by that profile so unrelated
+    models' thinking entries do not churn this profile's deployment identity.
     """
     result = dict(inventory)
     for name in inventory:
-        if name.startswith("profiles/") and name.endswith(".json"):
+        if name == "profiles/thinking.json" and profile_id is not None:
+            document = json.loads(source_bytes(name))
+            result[name] = digest(encoded(_profile_thinking_view(document, profile_id)))
+        elif name.startswith("profiles/") and name.endswith(".json"):
             document = json.loads(source_bytes(name))
             view = profiles.identity_view(document)
             if view is not document:
@@ -599,7 +663,8 @@ def build(profile_id, site, *, local_image_id=None, local_source_extension=None,
     specs, image = specifications(profile_id, site, **options)
     inputs = (source_inventory(profile_id) if local_source_extension is None else
               source_inventory(profile_id, local_source_extension=local_source_extension))
-    identity_inputs = {"profile": profile_id, "site": site, "inputs": identity_inventory(inputs)}
+    identity_inputs = {"profile": profile_id, "site": site,
+                       "inputs": identity_inventory(inputs, profile_id=profile_id)}
     identity_inputs.update(options)
     identity = digest(encoded(identity_inputs))
     files = {}
@@ -659,10 +724,7 @@ def render(profile_id, site, output, *, local_image_id=None, local_source_extens
         )
     output.mkdir(parents=True, exist_ok=False, mode=0o700)
     for name, text in {**files, "deployment.json": encoded(manifest)}.items():
-        path = output / name
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        path.write_text(text, encoding="utf-8", newline="\n")
-        path.chmod(0o600)
+        atomic_io.atomic_write_text(output / name, text, mode=0o600, exclusive=True, dir_mode=0o700)
     return manifest
 
 

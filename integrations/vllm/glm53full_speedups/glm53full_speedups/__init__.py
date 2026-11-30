@@ -416,7 +416,9 @@ class PatchOnImport(importlib.abc.MetaPathFinder):
         active.add(fullname)
         try:
             spec = None
-            for finder in list(sys.meta_path):
+            meta_path = list(sys.meta_path)
+            start = meta_path.index(self) + 1 if self in meta_path else 0
+            for finder in meta_path[start:]:
                 find_spec = getattr(finder, "find_spec", None)
                 if finder is self or find_spec is None:
                     continue

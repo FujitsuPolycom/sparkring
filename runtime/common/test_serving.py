@@ -351,3 +351,23 @@ def test_without_thinking_settings_commands_compose_files_and_locks_are_unchange
     # The other serving settings render as before.
     tuned = installer.make_lock(QWEN, site(), "1" * 40, "2" * 64, settings={"max_images": 8})
     assert all(KWARGS not in spec.command for spec in installer.specifications(tuned))
+
+
+def test_experimental_overrides_are_loaded_declaratively_with_backward_compatible_aliases():
+    overrides = serving.experimental_overrides()
+    assert serving.ROW_OWNED_PREFILL in overrides
+    entry = serving.experimental_override(serving.ROW_OWNED_PREFILL)
+    assert entry["profile"] == "deepseek-v41-flash-tp4" and entry["checkpoint"] == "1017"
+    assert serving.ROW_OWNED_PREFILL_PROFILE == entry["profile"]
+    assert serving.ROW_OWNED_PREFILL_CHECKPOINT == entry["checkpoint"]
+    assert serving.ROW_OWNED_PREFILL_IMAGE == entry["image_name"]
+    assert serving.ROW_OWNED_PREFILL_IMAGE_ID == entry["image_id"]
+    assert serving.ROW_OWNED_PREFILL_CONTEXT == entry["max_context_length"]
+    assert serving.ROW_OWNED_PREFILL in serving.INSTALL_SWITCHES
+    assert serving.CHAIN_ALL_GATHER in serving.INSTALL_SWITCHES
+    with pytest.raises(ValueError, match="requires --row-owned-prefill"):
+        serving.check_experimental_overrides({serving.CHAIN_ALL_GATHER: True}, None, None, None)
+    assert serving.engine_adapter("vllm").name == "vllm"
+    assert serving.engine_adapter("sglang").name == "sglang"
+    assert serving.engine_adapter("generic").name == "generic"
+
