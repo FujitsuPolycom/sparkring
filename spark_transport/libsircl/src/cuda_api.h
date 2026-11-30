@@ -19,10 +19,12 @@ typedef struct sccl_CUevent_st *sccl_CUevent;
 
 enum {
   SCCL_CUDA_SUCCESS = 0,
+  SCCL_CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT = 16,
   SCCL_CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR = 75,
   SCCL_CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR = 76,
   SCCL_CU_DEVICE_ATTRIBUTE_UNIFIED_ADDRESSING = 41,
   SCCL_CU_DEVICE_ATTRIBUTE_CAN_USE_HOST_POINTER_FOR_REGISTERED_MEM = 91,
+  SCCL_CU_DEVICE_ATTRIBUTE_COOPERATIVE_LAUNCH = 95,
   SCCL_CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED = 115,
   SCCL_CU_MEMHOSTALLOC_PORTABLE = 1,
   SCCL_CU_MEMHOSTALLOC_DEVICEMAP = 2,
@@ -81,6 +83,11 @@ typedef struct sccl_cuda {
    * capture adds allocation and free nodes to the graph. */
   sccl_CUresult (*MemAllocAsync)(sccl_CUdeviceptr *, size_t, sccl_CUstream);
   sccl_CUresult (*MemFreeAsync)(sccl_CUdeviceptr, sccl_CUstream);
+  /* Optional (NULL when the driver lacks them): cooperative launch and occupancy query for kernels
+   * whose sender and receiver CTAs must co-reside to avoid co-scheduling deadlock (SIRCL-EP). */
+  sccl_CUresult (*LaunchCooperativeKernel)(sccl_CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned,
+                                           unsigned, unsigned, sccl_CUstream, void **);
+  sccl_CUresult (*OccupancyMaxActiveBlocksPerMultiprocessor)(int *, sccl_CUfunction, int, size_t);
 } sccl_cuda;
 
 /* The process's driver table, loaded once; NULL when libcuda.so.1 or one of

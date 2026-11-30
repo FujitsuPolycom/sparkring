@@ -30,6 +30,7 @@ int sccl_emu_roce_lane_check(void *, int);
 int sccl_emu_roce_start(void *);
 int sccl_emu_roce_failed(void *);
 const char *sccl_emu_roce_error(void *);
+uint64_t sccl_emu_roce_stat(void *, int);
 void sccl_emu_roce_destroy(void *);
 
 static void fail(const char *what, const char *detail) {
@@ -68,6 +69,7 @@ int main(int argc, char **argv) {
   const char *mode = argc == 7 ? argv[6] : "mesh";
   int ring_only = !strcmp(mode, "ring-only");
   int asymmetric = !strcmp(mode, "asymmetric");
+  int abort_mode = !strcmp(mode, "abort");
   char err[512] = {0};
   if (sccl_emu_attach(err, sizeof err)) fail("attach", err);
   /* SIRCL change LF + sparse neighbor-only peers: bits 0, 1 and 2. */
@@ -139,6 +141,31 @@ int main(int argc, char **argv) {
   if (sccl_emu_roce_lane_check(proxy, 20000)) fail("lane check", sccl_emu_roce_error(proxy));
   if (sccl_emu_roce_start(proxy)) fail("start", sccl_emu_roce_error(proxy));
   volatile uint32_t *ctrl = (volatile uint32_t *)(arena + layout[3]);
+  if (abort_mode) {
+    /* Rank 1 triggers a local fatal protocol error (oversized op word); every peer must receive
+     * the ROCE_WR_ABORT notice in word 30 and stop immediately naming rank 1. */
+    if (rank == 1) {
+      ctrl[1] = (uint32_t)(slot + 16);
+      ctrl[4 + 1] = (uint32_t)(slot + 16);
+      __atomic_thread_fence(__ATOMIC_SEQ_CST);
+      __atomic_store_n((uint32_t *)&ctrl[0], 1u, __ATOMIC_RELEASE);
+    }
+    time_t start = time(NULL);
+    while (!sccl_emu_roce_failed(proxy)) {
+      if (time(NULL) - start > 10) fail("expected peer abort propagation", NULL);
+      usleep(1000);
+    }
+    uint64_t abort_from = sccl_emu_roce_stat(proxy, 30);
+    printf("rank %d: failed=1 abort_from=%llu err=%s\n", rank, (unsigned long long)abort_from,
+           sccl_emu_roce_error(proxy));
+    int done = 1, dones[64];
+    barrier_file(dir, "done", world, rank, &done, sizeof done, dones);
+    sccl_emu_roce_destroy(proxy);
+    sccl_emu_segment_free(arena);
+    free(blob);
+    free(blobs);
+    return 0;
+  }
   if (ring_only) {
     /* Triggering an arena one-shot op on a sparse ring-only proxy must fail cleanly via post_lane_write. */
     ctrl[1] = 16;

@@ -84,7 +84,7 @@ foreach(target transport_hw transport_emu)
   add_dependencies(${target} vendored_sources_guard)
 endforeach()
 
-add_library(sircl SHARED src/api.c src/bootstrap.c src/stubs.c src/aliases.c src/device_api.c src/fabric.c src/engine.c
+add_library(sircl SHARED src/api.c src/bootstrap.c src/stubs.c src/aliases.c src/device_api.c src/engine.c
             src/cuda_api.c src/kernelpack.c $<TARGET_OBJECTS:sircl_kernel_packs>
             $<TARGET_OBJECTS:transport_hw> $<TARGET_OBJECTS:transport_emu>)
 target_compile_features(sircl PRIVATE c_std_11)
@@ -124,10 +124,6 @@ add_custom_target(kernel_entries DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/entries.ok)
 add_dependencies(sircl kernel_entries)
 
 enable_testing()
-add_executable(test_fabric tests/test_fabric.c src/fabric.c)
-target_include_directories(test_fabric PRIVATE include tests)
-target_compile_options(test_fabric PRIVATE -Wall -Wextra -Werror)
-add_test(NAME fabric COMMAND test_fabric)
 add_executable(test_link_plan tests/test_link_plan.c)
 target_include_directories(test_link_plan PRIVATE src)
 target_compile_options(test_link_plan PRIVATE -Wall -Wextra -Werror)
@@ -142,7 +138,7 @@ add_test(NAME kernelpack_cache COMMAND ${CMAKE_COMMAND} -E env
 foreach(name abi api lifecycle engine_cpu build_flags)
   add_test(NAME ${name} COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${name}.py --library $<TARGET_FILE:sircl>)
 endforeach()
-foreach(name bootstrap shm_verbs vendored_sources p2p_native site_routes mpi_shim check_nccl_tests source_snapshot docs_consistency teardown_race)
+foreach(name bootstrap shm_verbs vendored_sources p2p_native site_routes mpi_shim check_nccl_tests source_snapshot docs_consistency teardown_race libsircl_hardening)
   add_test(NAME ${name} COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${name}.py)
 endforeach()
 add_test(NAME kernel_entries COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_kernel_entries.py

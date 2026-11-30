@@ -8,6 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define SCCL_ENV_LOOKUP 1
+#define SCCL_ENV_PROGRESS_CPU "SIRCL_PROGRESS_CPU"
+#define SCCL_ENV_P2P_PROGRESS_CPU "SIRCL_P2P_PROGRESS_CPU"
+
 static inline const char *sccl_env(const char *name) {
   const char *value = getenv(name);
   if (value || strncmp(name, "LIBSIRCL_", 9) != 0) return value;

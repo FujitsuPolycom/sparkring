@@ -50,7 +50,9 @@
  * test-only verbs stand-in in sparkring_sircl/testing/fake_verbs.
  */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <arpa/inet.h>
 #include <errno.h>
 #include <infiniband/verbs.h>
@@ -160,8 +162,8 @@ typedef struct {
     uint32_t lane_bytes[P2P_MAX_LANES];    /* bytes of that item's stripe the lane posted */
     int lane_header[P2P_MAX_LANES];        /* lane 0: the item's header is posted */
     uint32_t lane_done[P2P_MAX_LANES];     /* items whose flag write completed, per lane */
-    uint32_t done;                         /* items complete on every lane (the sent word) */
-    uint32_t credit_seen;                  /* the newest credit read from the peer */
+    _Atomic uint32_t done;                 /* items complete on every lane (the sent word) */
+    _Atomic uint32_t credit_seen;          /* the newest credit read from the peer */
     /* inbound */
     uint32_t released;                     /* items the kernel consumed, contiguous */
     uint32_t credited;                     /* credit last written to the peer */
@@ -838,9 +840,9 @@ static int service_out(p2p_ctx_t *c, int p) {
     uint32_t slots = (uint32_t)c->slots;
     uint32_t credit = __atomic_load_n(block_word(c, p, L_CREDIT, 0), __ATOMIC_ACQUIRE);
     int work = 0;
-    if (credit != ch->credit_seen) {
+    if (credit != atomic_load_explicit(&ch->credit_seen, memory_order_relaxed)) {
         prove(c, p, credit);
-        ch->credit_seen = credit;
+        atomic_store_explicit(&ch->credit_seen, credit, memory_order_release);
         work = 1;
     }
     uint64_t mine = block_off(c, c->rank);     /* this rank's block in the peer's arena */
@@ -916,8 +918,8 @@ static int service_out(p2p_ctx_t *c, int p) {
     for (int lane = 1; lane < c->lane_count; lane++) {
         if ((int32_t)(ch->lane_done[lane] - done) < 0) done = ch->lane_done[lane];
     }
-    if (done != ch->done) {
-        ch->done = done;
+    if (done != atomic_load_explicit(&ch->done, memory_order_relaxed)) {
+        atomic_store_explicit(&ch->done, done, memory_order_release);
         __atomic_store_n(block_word(c, p, L_SENT, 0), done, __ATOMIC_RELEASE);
         work = 1;
     }
@@ -1181,7 +1183,11 @@ int p2p_start(p2p_ctx_t *c) {
     }
     pthread_attr_t attr;
     pthread_attr_t *use = NULL;
+#ifdef SCCL_ENV_LOOKUP
+    const char *cpus = sccl_env(SCCL_ENV_P2P_PROGRESS_CPU);
+#else
     const char *cpus = getenv("SIRCL_P2P_PROGRESS_CPU");
+#endif
     if (cpus != NULL && *cpus != '\0') {
         cpu_set_t set;
         if (parse_cpu_list(cpus, &set) != 0) {
@@ -1258,8 +1264,8 @@ uint64_t p2p_peer_stat(p2p_ctx_t *c, int peer, int which) {
     case 1: return atomic_load_explicit(&ch->bytes_posted, memory_order_relaxed);
     case 2: return atomic_load_explicit(&ch->items_released, memory_order_relaxed);
     case 3: return atomic_load_explicit(&ch->credits_sent, memory_order_relaxed);
-    case 4: return ch->credit_seen;
-    case 5: return ch->done;
+    case 4: return atomic_load_explicit(&ch->credit_seen, memory_order_acquire);
+    case 5: return atomic_load_explicit(&ch->done, memory_order_acquire);
     default: return 0;
     }
 }
@@ -1280,7 +1286,9 @@ int p2p_test_set_base(p2p_ctx_t *c, uint32_t base) {
     if (atomic_load(&c->running)) return -1;
     for (int p = 0; p < c->world; p++) {
         p2p_channel_t *ch = &c->ch[p];
-        ch->next_post = ch->done = ch->released = ch->credited = ch->credit_seen = base;
+        ch->next_post = ch->released = ch->credited = base;
+        atomic_store_explicit(&ch->done, base, memory_order_relaxed);
+        atomic_store_explicit(&ch->credit_seen, base, memory_order_relaxed);
         for (int l = 0; l < P2P_MAX_LANES; l++) {
             ch->lane_item[l] = base;
             ch->lane_done[l] = base;

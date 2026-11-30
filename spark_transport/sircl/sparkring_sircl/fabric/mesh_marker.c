@@ -277,12 +277,14 @@ int main(int argc, char **argv)
         struct mlx5dv_flow_action_attr action = {0};
         const uint16_t ipv4_ethertype = htons(0x0800U);
         uint32_t words[2];
+        uint64_t action_word = 0;
 
         words[0] = htonl((MLX5_MODIFICATION_TYPE_SET << 28) |
                          ((uint32_t)MLX5_MODIFICATION_FIELD_OUTER_ETHERTYPE << 16) | 16U);
         words[1] = htonl((uint32_t)rule->ethertype);
+        memcpy(&action_word, words, sizeof(action_word));
         rule->action = mlx5dv_create_flow_action_modify_header(
-            context, sizeof(words), (uint64_t *)(void *)words, MLX5DV_FLOW_TABLE_TYPE_RDMA_TX);
+            context, sizeof(action_word), &action_word, MLX5DV_FLOW_TABLE_TYPE_RDMA_TX);
         if (rule->action == NULL) {
             fprintf(stderr, "RDMA-TX EtherType rewrite action creation failed: %s\n",
                     strerror(errno));

@@ -74,6 +74,13 @@ static void load(void) {
     table.MemAllocAsync = NULL;
     table.MemFreeAsync = NULL;
   }
+  *(void **)(&table.LaunchCooperativeKernel) = dlsym(handle, "cuLaunchCooperativeKernel");
+  *(void **)(&table.OccupancyMaxActiveBlocksPerMultiprocessor) =
+      dlsym(handle, "cuOccupancyMaxActiveBlocksPerMultiprocessor");
+  if (!table.LaunchCooperativeKernel || !table.OccupancyMaxActiveBlocksPerMultiprocessor) {
+    table.LaunchCooperativeKernel = NULL;
+    table.OccupancyMaxActiveBlocksPerMultiprocessor = NULL;
+  }
   sccl_CUresult result = table.Init(0);
   if (result != SCCL_CUDA_SUCCESS) {
     snprintf(load_error, sizeof load_error, "cuInit failed: %d", result);

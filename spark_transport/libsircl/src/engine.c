@@ -174,6 +174,8 @@ enum {
   CTRL_MISSING_PEER = 3,
   CTRL_MISSING_LANE = 6,
   CTRL_WAIT_LIMIT_US = 7,
+  CTRL_ABORT = 30,
+  ROCE_STAT_ABORT_FROM = 30,
   MAX_PHASES = 8,
   MAX_DEVICES = 4,
   MAX_LANES = 2,
@@ -353,12 +355,12 @@ typedef struct {
 
 /* One direction of the channel with one peer on this rank: its own stream (a receive waits on its stream
  * until the peer sends, so no other work may queue behind it), the event that joins the stream back to the
- * caller's, the channel's next item, whether the group being issued uses it, its staging buffer (drivers
- * without stream-ordered allocation) and its counts. */
+ * caller's, whether the group being issued uses it, its staging buffer (drivers without stream-ordered
+ * allocation) and its counts. The channel's item sequence counter lives on the device (e->p2p_counters), so
+ * CUDA graphs captured on the channel advance it on every replay. */
 typedef struct {
   sccl_CUstream stream;
   sccl_CUevent done;
-  uint32_t next;
   int joined;
   sccl_CUdeviceptr stage;
   uint64_t stage_bytes;
@@ -458,6 +460,10 @@ struct sccl_engine {
   struct sccl_engine *quarantine_next;
   uint64_t stop_ns, stopped_ns;
   int have_last;
+  /* Sticky flag set whenever any collective, P2P, or EP op enters CUDA graph capture on this
+   * communicator (accessed via GCC atomics). On ncclCommAbort, a captured communicator cannot
+   * be proved idle via StreamQuery(last_stream) because graphs may replay on any stream. */
+  int ever_captured;
   sccl_CUevent order_event;
   unsigned long long capture_id;
   sccl_CUstream capture_stream;
@@ -468,15 +474,17 @@ struct sccl_engine {
   int watched;
   struct sccl_engine *watch_next;
   /* Point-to-point channels (see "point-to-point channels" below): the native library and context, the
-   * arena (host and device addresses, bytes, p2p_layout words, control line), every rank's p2p_out mask and
-   * this rank's channels, the windows of this rank's lanes (LIBSIRCL_P2P_WINDOWS), the kernels, the
-   * channels by direction (0: receive, 1: send) and peer, the event that orders a group's channels after
-   * the caller's stream, the lane check's duration, a failure to enqueue (which poisons the channels), the
-   * messages staged and the calls refused (no channel with the peer, or under CUDA graph capture). */
+   * arena (host and device addresses, bytes, p2p_layout words, control line), the per-channel device
+   * counters ({seq, arrival} pairs, 2 * MAX_WORLD * 8 bytes), every rank's p2p_out mask and this rank's
+   * channels, the windows of this rank's lanes (LIBSIRCL_P2P_WINDOWS), the kernels, the channels by direction
+   * (0: receive, 1: send) and peer, the event that orders a group's channels after the caller's stream, the
+   * lane check's duration, a failure to enqueue (which poisons the channels), the messages staged and the
+   * calls refused (no channel with the peer, or graph staging without stream-ordered allocation). */
   const p2p_ops *p2p_transport;
   void *p2p;
   uint8_t *p2p_host;
   sccl_CUdeviceptr p2p_dev;
+  sccl_CUdeviceptr p2p_counters;
   uint64_t p2p_bytes, p2p_layout[P2P_LAYOUT_WORDS];
   int p2p_host_registered, p2p_host_emulated;
   volatile uint32_t *p2p_ctrl;
@@ -484,11 +492,17 @@ struct sccl_engine {
   uint32_t p2p_window[MAX_WORLD][MAX_LANES];
   int p2p_windowed;
   sccl_CUfunction p2p_fn[2];
+  sccl_CUfunction ep_dispatch_fn, ep_combine_xfer_fn, ep_combine_reduce_fn[SCCL_DT_COUNT];
+  /* Cooperative co-residency verification for SIRCL-EP (computed once in p2p_open with e->ctx current). */
+  int ep_coop_ok;
+  char ep_coop_reason[256];
   p2p_channel p2p_ch[2][MAX_WORLD];
   sccl_CUevent p2p_ready;
   uint64_t p2p_check_ns;
+  /* Lock-free safe publication of p2p_fault: 0=empty, 1=writing, 2=published (GCC atomics). */
+  int p2p_fault_state;
   char p2p_fault[300];
-  _Atomic uint64_t p2p_staged, p2p_refused;
+  _Atomic uint64_t p2p_staged, p2p_refused, ep_dispatches, ep_combines;
   /* receipts */
   _Atomic uint64_t ops[SCCL_ALG_COUNT][SCCL_DT_COUNT];
   _Atomic uint64_t gather_calls, gather_ops, gather_bytes, gather_padded;
@@ -987,8 +1001,9 @@ static int read_settings(sccl_engine *e, int emulation, char *err, size_t len) {
     put_error(err, len, "LIBSIRCL_WAIT_REGIME=%s: startup or serving", regime);
     return -1;
   }
-  e->serving = regime && !strcmp(regime, "serving");
-  s->wait_regime = (uint32_t)e->serving;
+  int serving = regime && !strcmp(regime, "serving");
+  __atomic_store_n(&e->serving, serving, __ATOMIC_RELAXED);
+  s->wait_regime = (uint32_t)serving;
   const char *stop = sccl_env("LIBSIRCL_FAIL_STOP");
   if (stop && *stop && strcmp(stop, "0") && strcmp(stop, "1") && strcmp(stop, "abort")) {
     put_error(err, len, "LIBSIRCL_FAIL_STOP=%s: 0, 1 or abort", stop);
@@ -1004,7 +1019,7 @@ static int read_settings(sccl_engine *e, int emulation, char *err, size_t len) {
   /* The list variables are parsed from 1,024-byte copies: a longer value is refused, not cut. */
   static const char *const lists[] = {"SIRCL_PEER_ROUTES", "LIBSIRCL_FORWARD_WINDOWS", "LIBSIRCL_P2P_WINDOWS",
                                       "LIBSIRCL_RELAYED_LANES", "LIBSIRCL_CHAIN_ORDER", "SIRCL_GID_INDEX",
-                                      "SIRCL_PROGRESS_CPU", "LIBSIRCL_LINK_BLOCKS_CYCLE"};
+                                      SCCL_ENV_PROGRESS_CPU, SCCL_ENV_P2P_PROGRESS_CPU, "LIBSIRCL_LINK_BLOCKS_CYCLE"};
   for (size_t i = 0; i < sizeof lists / sizeof lists[0]; ++i) {
     const char *text = sccl_env(lists[i]);
     if (text && strlen(text) >= 1024) {
@@ -1371,7 +1386,7 @@ static void format_cpus(const cpu_set_t *set, char *out, size_t len) {
  * under that set and this thread's own affinity is restored afterwards. Returns 0, 1 when the transport's
  * thread failed to start and 2 when the channels' thread did. */
 static int start_progress(sccl_engine *e) {
-  const char *pinned = getenv("SIRCL_PROGRESS_CPU");
+  const char *pinned = sccl_env(SCCL_ENV_PROGRESS_CPU);
   const char *policy = sccl_env("LIBSIRCL_CPU_POLICY");
   snprintf(e->progress_cpus, sizeof e->progress_cpus, "%s", pinned && *pinned ? pinned : "unpinned");
   cpu_set_t mine, fast;
@@ -1873,8 +1888,10 @@ static void release_memory(sccl_engine *e) {
   for (int i = 0; i < e->retired; ++i) cu->MemFree(e->retired_stage[i]);
   free(e->retired_stage);
   e->retired_stage = NULL;
-  e->link_counters = e->piece_counters = e->link_scratch = e->stage = 0;
-  e->retired = e->retired_room = 0;
+  e->link_counters = e->piece_counters = e->link_scratch = 0;
+  __atomic_store_n(&e->stage, (sccl_CUdeviceptr)0, __ATOMIC_RELEASE);
+  __atomic_store_n(&e->retired, 0, __ATOMIC_RELEASE);
+  e->retired_room = 0;
   for (int i = 0; i < 2; ++i)
     if (e->scratch[i]) cu->MemFree(e->scratch[i]);
   if (e->host) {
@@ -1925,6 +1942,8 @@ static int p2p_close(sccl_engine *e, int free_memory) {
     }
   if (e->p2p_ready) cu->EventDestroy(e->p2p_ready);
   e->p2p_ready = NULL;
+  if (e->p2p_counters) cu->MemFree(e->p2p_counters);
+  e->p2p_counters = 0;
   if (e->p2p_host) {
     if (e->p2p_host_registered) cu->MemHostUnregister(e->p2p_host);
     if (e->p2p_host_emulated) {
@@ -1954,6 +1973,18 @@ static void p2p_stop_with_notices(sccl_engine *e, const char *why) {
   const struct timespec pause = {0, 100000};
   while (!e->p2p_transport->failed(e->p2p) && monotonic_ns() < until) nanosleep(&pause, NULL);
   e->p2p_transport->stop(e->p2p);
+}
+
+/* Stop the collective proxy so every peer learns of a local abort or fatal failure: write this rank's
+ * abort word (rank + 1) into the control line, wait up to P2P_NOTICE_WAIT_NS for the progress thread
+ * to post peer abort notices and fail, then stop it. */
+static void roce_stop_with_notices(sccl_engine *e) {
+  if (!e->proxy || !e->ctrl || e->stopped) return;
+  __atomic_store_n((uint32_t *)&e->ctrl[CTRL_ABORT], (uint32_t)e->rank + 1u, __ATOMIC_RELEASE);
+  uint64_t until = monotonic_ns() + P2P_NOTICE_WAIT_NS;
+  const struct timespec pause = {0, 100000};
+  while (!e->transport->failed(e->proxy) && monotonic_ns() < until) nanosleep(&pause, NULL);
+  e->transport->stop(e->proxy);
 }
 
 /* After the first setup exchange gave every rank's p2p_out: ranks a and b have a channel when each one's lanes
@@ -1999,16 +2030,79 @@ static int p2p_open(sccl_engine *e, const route_table *routes, char *err, size_t
   if (cuda_check(cu->MemHostGetDevicePointer(&e->p2p_dev, e->p2p_host, 0), "mapping the point-to-point arena", err,
                  len))
     return -1;
+  uint32_t counter_zeros[2 * MAX_WORLD * 2] = {0};
+  if (cuda_check(cu->MemAlloc(&e->p2p_counters, sizeof counter_zeros), "allocating the point-to-point counters", err,
+                 len) ||
+      cuda_check(cu->MemcpyHtoD(e->p2p_counters, counter_zeros, sizeof counter_zeros),
+                 "zeroing the point-to-point counters", err, len))
+    return -1;
   e->p2p_ctrl = (volatile uint32_t *)e->p2p_host;
-  e->p2p_ctrl[P2P_C_WAIT_LIMIT_US] = e->serving ? s->serving_wait_us : s->startup_wait_us;
+  uint32_t p2p_wait = __atomic_load_n(&e->serving, __ATOMIC_ACQUIRE) ? s->serving_wait_us : s->startup_wait_us;
+  __atomic_store_n((uint32_t *)&e->p2p_ctrl[P2P_C_WAIT_LIMIT_US], p2p_wait, __ATOMIC_RELEASE);
   if (sccl_kp_p2p_function(e->ctx, 1, (int)s->p2p_unroll, &e->p2p_fn[1]) ||
-      sccl_kp_p2p_function(e->ctx, 0, (int)s->p2p_unroll, &e->p2p_fn[0])) {
+      sccl_kp_p2p_function(e->ctx, 0, (int)s->p2p_unroll, &e->p2p_fn[0]) ||
+      sccl_kp_ep_functions(e->ctx, &e->ep_dispatch_fn, &e->ep_combine_xfer_fn, e->ep_combine_reduce_fn)) {
     put_error(err, len, "%s", sccl_kp_error());
     return -1;
+  }
+  /* Verify cooperative launch and full-grid co-residency (2 * world CTAs) once here while e->ctx is
+   * current, so sirclEpDispatch and sirclEpCombine can fail closed if the device cannot co-schedule
+   * all sender and receiver CTAs simultaneously without risking co-scheduling deadlock. */
+  e->ep_coop_ok = 0;
+  if (!cu->LaunchCooperativeKernel || !cu->OccupancyMaxActiveBlocksPerMultiprocessor) {
+    snprintf(e->ep_coop_reason, sizeof e->ep_coop_reason,
+             "CUDA driver lacks cuLaunchCooperativeKernel or cuOccupancyMaxActiveBlocksPerMultiprocessor");
+  } else {
+    int coop = 0, sm_count = 0, max_dispatch = 0, max_combine = 0;
+    sccl_CUresult r1 = cu->DeviceGetAttribute(&coop, SCCL_CU_DEVICE_ATTRIBUTE_COOPERATIVE_LAUNCH, e->device);
+    sccl_CUresult r2 = cu->DeviceGetAttribute(&sm_count, SCCL_CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, e->device);
+    sccl_CUresult r3 =
+        cu->OccupancyMaxActiveBlocksPerMultiprocessor(&max_dispatch, e->ep_dispatch_fn, SCCL_EP_THREADS, 0);
+    sccl_CUresult r4 =
+        cu->OccupancyMaxActiveBlocksPerMultiprocessor(&max_combine, e->ep_combine_xfer_fn, SCCL_EP_THREADS, 0);
+    unsigned need_ctas = (unsigned)(2 * e->world);
+    if (r1 != SCCL_CUDA_SUCCESS || r2 != SCCL_CUDA_SUCCESS || r3 != SCCL_CUDA_SUCCESS || r4 != SCCL_CUDA_SUCCESS) {
+      snprintf(e->ep_coop_reason, sizeof e->ep_coop_reason,
+               "querying cooperative launch occupancy failed (%s)",
+               sccl_cuda_result_text(r1 != SCCL_CUDA_SUCCESS   ? r1
+                                     : r2 != SCCL_CUDA_SUCCESS ? r2
+                                     : r3 != SCCL_CUDA_SUCCESS ? r3
+                                                               : r4));
+    } else if (!coop) {
+      snprintf(e->ep_coop_reason, sizeof e->ep_coop_reason,
+               "device %d does not support cooperative kernel launch (CU_DEVICE_ATTRIBUTE_COOPERATIVE_LAUNCH=0)",
+               e->device);
+    } else if (sm_count <= 0 || max_dispatch <= 0 || max_combine <= 0 ||
+               (uint64_t)sm_count * (uint64_t)max_dispatch < need_ctas ||
+               (uint64_t)sm_count * (uint64_t)max_combine < need_ctas) {
+      snprintf(e->ep_coop_reason, sizeof e->ep_coop_reason,
+               "device %d (%d SMs, dispatch=%d blocks/SM, combine=%d blocks/SM) cannot guarantee co-residency of "
+               "%u cooperative CTAs required for deadlock-free SIRCL-EP",
+               e->device, sm_count, max_dispatch, max_combine, need_ctas);
+    } else {
+      e->ep_coop_ok = 1;
+    }
   }
   if (cuda_check(cu->EventCreate(&e->p2p_ready, SCCL_CU_EVENT_DISABLE_TIMING), "creating the point-to-point "
                  "order event", err, len))
     return -1;
+  /* Eagerly create every enabled channel's stream and join event here (outside CUDA graph capture), so a
+   * first send or receive inside a CUDA graph capture never creates CUDA objects. */
+  for (int d = 0; d < 2; ++d)
+    for (int p = 0; p < e->world; ++p) {
+      if (!(e->p2p_channels >> p & 1u)) continue;
+      p2p_channel *ch = &e->p2p_ch[d][p];
+      if (cuda_check(cu->StreamCreate(&ch->stream, SCCL_CU_STREAM_NON_BLOCKING),
+                     "creating a point-to-point channel stream", err, len)) {
+        ch->stream = NULL;
+        return -1;
+      }
+      if (cuda_check(cu->EventCreate(&ch->done, SCCL_CU_EVENT_DISABLE_TIMING),
+                     "creating a point-to-point channel event", err, len)) {
+        ch->done = NULL;
+        return -1;
+      }
+    }
   const char *names[MAX_DEVICES];
   for (int d = 0; d < routes->n_devices; ++d) names[d] = routes->devices[d];
   int lane_devices[MAX_WORLD * MAX_LANES], channels[MAX_WORLD];
@@ -2149,9 +2243,10 @@ static void fail_stop(sccl_engine *e, const char *found_by, const char *message)
     (void)pthread_create(&backstop, &attributes, fail_stop_backstop, NULL);
     pthread_attr_destroy(&attributes);
   }
-  /* Before the process ends, the channels' progress thread posts its abort notices, so the peers' channels
-   * stop now instead of at their wait limits (bounded; see p2p_stop_with_notices). */
+  /* Before the process ends, both progress threads post their abort notices, so peers stop
+   * now instead of waiting out their wait limits (bounded; see p2p_stop_with_notices / roce_stop_with_notices). */
   p2p_stop_with_notices(e, message);
+  roce_stop_with_notices(e);
   char line[1200];
   uint64_t now = realtime_ns(), mono = monotonic_ns();
   int n = snprintf(line, sizeof line,
@@ -2437,7 +2532,9 @@ int sccl_engine_create(sccl_bootstrap *bootstrap, int nranks, int rank, int posi
       break;
     }
     if (allocate(e, local, sizeof local)) break;
-    e->ctrl[CTRL_WAIT_LIMIT_US] = e->serving ? e->shared.serving_wait_us : e->shared.startup_wait_us;
+    uint32_t wait_us = __atomic_load_n(&e->serving, __ATOMIC_ACQUIRE) ? e->shared.serving_wait_us
+                                                                     : e->shared.startup_wait_us;
+    __atomic_store_n((uint32_t *)&e->ctrl[CTRL_WAIT_LIMIT_US], wait_us, __ATOMIC_RELEASE);
     const char *names[MAX_DEVICES];
     for (int d = 0; d < routes.n_devices; ++d) names[d] = routes.devices[d];
     int lane_devices[MAX_WORLD * MAX_LANES];
@@ -2663,12 +2760,13 @@ static int grid_class(unsigned grid) {
 static int timed_out(const sccl_engine *e, char *message, size_t len) {
   uint32_t seq = __atomic_load_n(&e->ctrl[CTRL_ERROR_SEQ], __ATOMIC_ACQUIRE);
   if (!seq) return 0;
+  int serving = __atomic_load_n(&e->serving, __ATOMIC_ACQUIRE);
   put_error(message, len,
             "rank %d: a flag wait for rank %u lane %u timed out at sequence %u (wait limit %.6g s, %s regime); "
             "the session is poisoned",
             e->rank, e->ctrl[CTRL_MISSING_PEER], e->ctrl[CTRL_MISSING_LANE], seq,
-            (e->serving ? e->shared.serving_wait_us : e->shared.startup_wait_us) / 1e6,
-            e->serving ? "serving" : "startup");
+            (serving ? e->shared.serving_wait_us : e->shared.startup_wait_us) / 1e6,
+            serving ? "serving" : "startup");
   return 1;
 }
 
@@ -2695,8 +2793,10 @@ static ncclResult_t p2p_health(sccl_engine *e, char *message, size_t len) {
   if (!tag && !poison && !failed) return ncclSuccess;
   char kernel[400] = {0};
   ncclResult_t code = ncclRemoteError;
-  double limit = (e->serving ? e->shared.serving_wait_us : e->shared.startup_wait_us) / 1e6;
-  const char *regime = e->serving ? "serving" : "startup";
+  int serving = __atomic_load_n(&e->serving, __ATOMIC_ACQUIRE);
+  double limit = (serving ? e->shared.serving_wait_us : e->shared.startup_wait_us) / 1e6;
+  const char *regime = serving ? "serving" : "startup";
+  int has_fault = __atomic_load_n(&e->p2p_fault_state, __ATOMIC_ACQUIRE) == 2;
   if (tag) {
     uint32_t kind = e->p2p_ctrl[P2P_C_ERROR_KIND], peer = e->p2p_ctrl[P2P_C_ERROR_PEER];
     uint32_t lane = e->p2p_ctrl[P2P_C_ERROR_LANE], item = tag - 1u;
@@ -2716,12 +2816,12 @@ static ncclResult_t p2p_health(sccl_engine *e, char *message, size_t len) {
     } else {
       snprintf(kernel, sizeof kernel, "a kernel stopped (error kind %u)", kind);
     }
-  } else if (e->p2p_fault[0]) {
+  } else if (has_fault) {
     snprintf(kernel, sizeof kernel, "a channel op could not be enqueued: %s", e->p2p_fault);
     code = ncclUnhandledCudaError;
   }
   if (failed) {
-    if (!tag && !e->p2p_fault[0] && !e->p2p_transport->stat(e->p2p, P2P_STAT_ABORT_FROM)) code = ncclSystemError;
+    if (!tag && !has_fault && !e->p2p_transport->stat(e->p2p, P2P_STAT_ABORT_FROM)) code = ncclSystemError;
     put_error(message, len, "rank %d: point-to-point channels failed: %s%s%s", e->rank, e->p2p_transport->error(e->p2p),
               kernel[0] ? "; on this rank " : "", kernel);
   } else {
@@ -2743,7 +2843,7 @@ static ncclResult_t session_error(sccl_engine *e, char *message, size_t len) {
     put_error(message, len, "rank %d: native progress thread failed: %s%s%s", e->rank, e->transport->error(e->proxy),
               timeout ? "; then " : "", timeout ? waited : "");
     if (!atomic_exchange(&e->link_dumped, 1)) dump_links(e, "the native progress thread failed", 0);
-    return ncclSystemError;
+    return e->transport->stat(e->proxy, ROCE_STAT_ABORT_FROM) ? ncclRemoteError : ncclSystemError;
   }
   if (timeout) {
     put_error(message, len, "%s", waited);
@@ -3029,8 +3129,11 @@ static ncclResult_t stage_buffer(sccl_engine *e, uint64_t bytes, int capturing, 
     sccl_CUdeviceptr fresh = 0;
     if (cuda_check(cu->MemAlloc(&fresh, size), "allocating the link staging buffer", err, len))
       return ncclUnhandledCudaError;
-    if (e->stage) e->retired_stage[e->retired++] = e->stage;
-    e->stage = fresh;
+    if (e->stage) {
+      e->retired_stage[e->retired] = e->stage;
+      __atomic_store_n(&e->retired, e->retired + 1, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&e->stage, fresh, __ATOMIC_RELEASE);
     e->stage_bytes = size;
   }
   atomic_fetch_add_explicit(&e->link_staged, 1, memory_order_relaxed);
@@ -3248,9 +3351,11 @@ static ncclResult_t begin_call(sccl_engine *e, const char *what, sccl_CUstream s
                  len)) {
     result = ncclUnhandledCudaError;
   } else if (status == SCCL_CU_STREAM_CAPTURE_STATUS_INVALIDATED) {
+    __atomic_store_n(&e->ever_captured, 1, __ATOMIC_RELEASE);
     put_error(err, len, "%s: the stream's capture is invalidated", what);
     result = ncclInvalidUsage;
   } else if (status == SCCL_CU_STREAM_CAPTURE_STATUS_ACTIVE) {
+    __atomic_store_n(&e->ever_captured, 1, __ATOMIC_RELEASE);
     call->capturing = 1;
     if (capture != e->capture_id) {
       e->capture_id = capture;
@@ -4304,7 +4409,11 @@ static const char *p2p_refusal(const sccl_engine *e, int peer, char *out, size_t
  * later message land in the wrong receive. */
 static void p2p_fault(sccl_engine *e, const char *why) {
   if (!e->p2p_ctrl) return;
-  if (!e->p2p_fault[0]) snprintf(e->p2p_fault, sizeof e->p2p_fault, "%s", why && *why ? why : "unknown failure");
+  int expected = 0;
+  if (__atomic_compare_exchange_n(&e->p2p_fault_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+    snprintf(e->p2p_fault, sizeof e->p2p_fault, "%s", why && *why ? why : "unknown failure");
+    __atomic_store_n(&e->p2p_fault_state, 2, __ATOMIC_RELEASE);
+  }
   __atomic_store_n((uint32_t *)&e->p2p_ctrl[P2P_C_POISON], 1u, __ATOMIC_RELEASE);
 }
 
@@ -4328,9 +4437,11 @@ static ncclResult_t p2p_channel_ready(sccl_engine *e, p2p_channel *ch, char *err
 /* A staging buffer of `bytes` on the channel's stream, for a message that is not 16-byte aligned or not whole
  * packs (SIRCL's session stages these too): a stream-ordered allocation that the caller frees on the stream
  * after the launch where the driver and device have them (`*ordered` set), else the channel's own buffer,
- * grown when too small (the old one is kept until destroy: work queued on the stream may still use it). */
-static ncclResult_t p2p_stage(sccl_engine *e, p2p_channel *ch, uint64_t bytes, sccl_CUdeviceptr *out, int *ordered,
-                              char *err, size_t len) {
+ * grown when too small (the old one is kept until destroy: work queued on the stream may still use it). Under
+ * CUDA graph capture without stream-ordered allocation, a size larger than the channel's existing buffer is
+ * refused until an eager call grows it. */
+static ncclResult_t p2p_stage(sccl_engine *e, p2p_channel *ch, uint64_t bytes, int capturing, sccl_CUdeviceptr *out,
+                              int *ordered, char *err, size_t len) {
   *ordered = 0;
   if (e->shared.graph_staging) {
     if (cuda_check(cu->MemAllocAsync(out, bytes, ch->stream), "allocating point-to-point staging", err, len))
@@ -4339,12 +4450,21 @@ static ncclResult_t p2p_stage(sccl_engine *e, p2p_channel *ch, uint64_t bytes, s
     return ncclSuccess;
   }
   if (bytes > ch->stage_bytes) {
+    if (capturing) {
+      put_error(err, len, "a point-to-point channel op on unaligned or non-pack-multiple buffers needs %" PRIu64
+                " bytes of staging, and this driver or device has no stream-ordered allocation for CUDA graph "
+                "capture; issue one such call eagerly before capturing", bytes);
+      return ncclInvalidUsage;
+    }
     if (ch->stage && reserve_retired(e, err, len)) return ncclSystemError;
     uint64_t size = ch->stage_bytes * 2 > bytes ? ch->stage_bytes * 2 : bytes;
     sccl_CUdeviceptr fresh = 0;
     if (cuda_check(cu->MemAlloc(&fresh, size), "allocating point-to-point staging", err, len))
       return ncclUnhandledCudaError;
-    if (ch->stage) e->retired_stage[e->retired++] = ch->stage;
+    if (ch->stage) {
+      e->retired_stage[e->retired] = ch->stage;
+      __atomic_store_n(&e->retired, e->retired + 1, __ATOMIC_RELEASE);
+    }
     ch->stage = fresh;
     ch->stage_bytes = size;
   }
@@ -4352,11 +4472,11 @@ static ncclResult_t p2p_stage(sccl_engine *e, p2p_channel *ch, uint64_t bytes, s
   return ncclSuccess;
 }
 
-/* One message on its channel's stream: items(n) items from the channel's next item (SIRCL's protocol.items),
- * one launch of min(SIRCL_P2P_BLOCKS, items) blocks; a buffer that is not 16-byte aligned or not whole packs
- * goes through staging (a send copies into it first, a receive lands in it and copies out). The channel's
- * counter advances only when the launch was enqueued. */
-static ncclResult_t p2p_launch(sccl_engine *e, int send, const sccl_p2p_op *op, char *err, size_t len) {
+/* One message on its channel's stream: items(n) items from the channel's device sequence counter (SIRCL's
+ * protocol.items), one launch of min(SIRCL_P2P_BLOCKS, items) blocks; a buffer that is not 16-byte aligned or
+ * not whole packs goes through staging (a send copies into it first, a receive lands in it and copies out).
+ * The kernel reads and advances the channel's device counter on every execution (eager or CUDA-graph replay). */
+static ncclResult_t p2p_launch(sccl_engine *e, int send, const sccl_p2p_op *op, int capturing, char *err, size_t len) {
   const shared_settings *s = &e->shared;
   p2p_channel *ch = &e->p2p_ch[send][op->peer];
   uint64_t n = op->bytes, padded = round_up(n, PACK);
@@ -4365,7 +4485,7 @@ static ncclResult_t p2p_launch(sccl_engine *e, int send, const sccl_p2p_op *op, 
   int ordered = 0, direct = n == 0 || (buffer % PACK == 0 && n % PACK == 0);
   ncclResult_t result = ncclSuccess;
   if (!direct) {
-    result = p2p_stage(e, ch, padded, &stage, &ordered, err, len);
+    result = p2p_stage(e, ch, padded, capturing, &stage, &ordered, err, len);
     if (result != ncclSuccess) return result;
     if (send && cuda_check(copy_async(e, stage, buffer, n, ch->stream), "staging a channel send", err, len))
       result = ncclUnhandledCudaError;
@@ -4378,11 +4498,11 @@ static ncclResult_t p2p_launch(sccl_engine *e, int send, const sccl_p2p_op *op, 
   a.block_base = e->p2p_dev + e->p2p_layout[P2P_L_CONTROL] + (uint64_t)op->peer * e->p2p_layout[P2P_L_BLOCK];
   a.ctrl_base = e->p2p_dev;
   a.slot_bytes = s->p2p_slot_bytes;
+  a.counter_ptr = e->p2p_counters + (uint64_t)(send * MAX_WORLD + op->peer) * 8u;
   a.packs = (int32_t)(padded / PACK);
   a.tail = (int32_t)(n % PACK);
   a.items = (int32_t)items;
   a.peer = op->peer;
-  a.first = ch->next;
   a.slots = s->p2p_slots;
   a.lanes = (uint32_t)e->lanes;
   a.recv_off = e->p2p_layout[P2P_L_RECV];
@@ -4399,7 +4519,6 @@ static ncclResult_t p2p_launch(sccl_engine *e, int send, const sccl_p2p_op *op, 
                         send ? "launching a channel send" : "launching a channel receive", err, len)) {
     result = ncclUnhandledCudaError;
   } else {
-    ch->next += (uint32_t)items;
     atomic_fetch_add_explicit(&ch->messages, 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&ch->bytes, n, memory_order_relaxed);
     atomic_fetch_add_explicit(&ch->items, items, memory_order_relaxed);
@@ -4421,9 +4540,10 @@ static ncclResult_t p2p_launch(sccl_engine *e, int send, const sccl_p2p_op *op, 
  * issue order on its channel's stream after `stream` reached the group (so a receive waiting for its peer holds
  * back nothing but later items of its own channel, and every send of the group is queued ahead of the group's
  * receives); then `stream` waits for every channel stream the group used, so later work on it, and the
- * stream's completion, follow the group's transfers. A failure to enqueue poisons the channels. */
-static ncclResult_t p2p_group(sccl_engine *e, const sccl_p2p_op *ops, unsigned count, sccl_CUstream stream, char *err,
-                              size_t len) {
+ * stream's completion, follow the group's transfers. Under CUDA graph capture, the event fork/join captures
+ * every channel stream's work into `stream`'s graph. A failure to enqueue poisons the channels. */
+static ncclResult_t p2p_group(sccl_engine *e, const sccl_p2p_op *ops, unsigned count, int capturing,
+                              sccl_CUstream stream, char *err, size_t len) {
   if (cuda_check(cu->EventRecord(e->p2p_ready, stream), "recording the point-to-point order event", err, len)) {
     p2p_fault(e, err);
     return ncclUnhandledCudaError;
@@ -4441,7 +4561,7 @@ static ncclResult_t p2p_group(sccl_engine *e, const sccl_p2p_op *ops, unsigned c
         else
           ch->joined = 1;
       }
-      if (result == ncclSuccess) result = p2p_launch(e, send, op, err, len);
+      if (result == ncclSuccess) result = p2p_launch(e, send, op, capturing, err, len);
     }
   for (int d = 0; d < 2; ++d)
     for (int p = 0; p < e->world; ++p) {
@@ -4522,18 +4642,28 @@ ncclResult_t sccl_engine_p2p(sccl_engine *e, const sccl_p2p_op *ops, unsigned co
   call_state call;
   ncclResult_t result = begin_call(e, ops[0].send ? "ncclSend" : "ncclRecv", stream, &call, err, len);
   if (result != ncclSuccess) return result;
-  /* Communicators of more than two ranks: the calls to other ranks as channel items (not under CUDA graph
-   * capture: a replay would reuse the item numbers fixed at enqueue), the sends to the rank itself as copies. */
+  /* Communicators of more than two ranks: the calls to other ranks as channel items (eager or CUDA-graph
+   * captured; each channel advances its device sequence counter on every launch/replay), the sends to the
+   * rank itself as copies. Pre-check graph staging without stream-ordered allocation before touching any
+   * channel stream so a refusal never poisons the communicator. */
   if (e->world > 2 && nsend[0] + nrecv[0]) {
-    if (call.capturing) {
-      atomic_fetch_add_explicit(&e->p2p_refused, 1, memory_order_relaxed);
-      put_error(err, len, "%s: point-to-point channel items cannot be captured in a CUDA graph (a replay would reuse "
-                "the item numbers fixed at enqueue); issue them outside the capture", ops[0].send ? "ncclSend"
-                                                                                                 : "ncclRecv");
-      result = ncclInvalidUsage;
-    } else {
-      result = p2p_group(e, ops, count, stream, err, len);
+    if (call.capturing && !e->shared.graph_staging) {
+      for (unsigned i = 0; i < count && result == ncclSuccess; ++i) {
+        const sccl_p2p_op *op = &ops[i];
+        if (op->peer == e->rank) continue;
+        uint64_t n = op->bytes, padded = round_up(n, PACK);
+        sccl_CUdeviceptr buffer = (sccl_CUdeviceptr)(uintptr_t)op->buff;
+        int direct = n == 0 || (buffer % PACK == 0 && n % PACK == 0);
+        if (!direct && padded > e->p2p_ch[op->send][op->peer].stage_bytes) {
+          atomic_fetch_add_explicit(&e->p2p_refused, 1, memory_order_relaxed);
+          put_error(err, len, "a point-to-point channel op on unaligned or non-pack-multiple buffers needs %" PRIu64
+                    " bytes of staging, and this driver or device has no stream-ordered allocation for CUDA graph "
+                    "capture; issue one such call eagerly before capturing", padded);
+          result = ncclInvalidUsage;
+        }
+      }
     }
+    if (result == ncclSuccess) result = p2p_group(e, ops, count, call.capturing, stream, err, len);
   }
   /* The all-to-all of two ranks as point-to-point calls (torch's pattern, and nccl-tests' below NCCL API
    * level 22800): one send to and one receive from the peer and one send to and receive from this rank
@@ -4586,6 +4716,222 @@ ncclResult_t sccl_engine_p2p(sccl_engine *e, const sccl_p2p_op *ops, unsigned co
   return end_call(e, &call, result, err, len);
 }
 
+/* -- SIRCL-EP: GPU-driven dynamic variable-length MoE dispatch & combine ------------------------------- */
+
+size_t sccl_engine_ep_workspace_bytes(int world, int max_tokens, size_t hidden_bytes) {
+  if (world < 1 || world > MAX_WORLD || max_tokens < 1 || hidden_bytes < PACK || (hidden_bytes % PACK) != 0) return 0;
+  uint64_t w = (uint64_t)world, m = (uint64_t)max_tokens, h = (uint64_t)hidden_bytes;
+  if (m > UINT64_MAX / w / 4u) return 0;
+  uint64_t idx_bytes = round_up(w * m * 4u, 64u);
+  if (h > (UINT64_MAX - 64u - 2u * idx_bytes) / (w * m)) return 0;
+  uint64_t recv_bytes = round_up(w * m * h, 64u);
+  return (size_t)(64u + 2u * idx_bytes + recv_bytes);
+}
+
+static ncclResult_t ep_check_ready(sccl_engine *e, const char *what, char *err, size_t len) {
+  if (e->world < 3 || !e->shared.p2p_on || !e->p2p) {
+    put_error(err, len, "%s: requires a communicator of 3 to %d ranks created with LIBSIRCL_P2P_CHANNELS=on", what,
+              MAX_WORLD);
+    return ncclInvalidUsage;
+  }
+  if (!e->ep_coop_ok) {
+    put_error(err, len, "%s: cooperative co-scheduling unavailable: %s", what,
+              e->ep_coop_reason[0] ? e->ep_coop_reason : "unknown reason");
+    return ncclInvalidUsage;
+  }
+  for (int p = 0; p < e->world; ++p) {
+    if (p == e->rank) continue;
+    char why[400];
+    if (p2p_refusal(e, p, why, sizeof why)) {
+      atomic_fetch_add_explicit(&e->p2p_refused, 1, memory_order_relaxed);
+      put_error(err, len, "%s: rank %d: %s", what, p, why);
+      return ncclInvalidUsage;
+    }
+  }
+  char message[400];
+  ncclResult_t health = sccl_engine_async_error(e, message, sizeof message);
+  if (health != ncclSuccess) {
+    put_error(err, len, "%s", message);
+    return health;
+  }
+  return ncclSuccess;
+}
+
+static void ep_fill_common(const sccl_engine *e, sccl_ep_args *a, void *workspace, int num_tokens, int max_tokens,
+                           size_t hidden_bytes, int top_k, int num_experts, uint32_t wire_row_bytes) {
+  memset(a, 0, sizeof *a);
+  a->workspace = (sccl_CUdeviceptr)(uintptr_t)workspace;
+  a->p2p_dev = e->p2p_dev;
+  a->p2p_counters = e->p2p_counters;
+  a->layout_control = e->p2p_layout[P2P_L_CONTROL];
+  a->layout_block = e->p2p_layout[P2P_L_BLOCK];
+  a->slot_bytes = e->shared.p2p_slot_bytes;
+  a->recv_off = e->p2p_layout[P2P_L_RECV];
+  a->send_off = e->p2p_layout[P2P_L_SEND];
+  a->flag_off = e->p2p_layout[P2P_L_FLAG];
+  a->desc_off = e->p2p_layout[P2P_L_DESC];
+  a->ready_off = e->p2p_layout[P2P_L_READY];
+  a->consumed_off = e->p2p_layout[P2P_L_CONSUMED];
+  a->sent_off = e->p2p_layout[P2P_L_SENT];
+  a->world = e->world;
+  a->rank = e->rank;
+  a->num_tokens = num_tokens;
+  a->max_tokens = max_tokens;
+  a->hidden_bytes = (int32_t)hidden_bytes;
+  a->top_k = top_k;
+  a->num_experts = num_experts;
+  a->slots = e->shared.p2p_slots;
+  a->lanes = (uint32_t)e->lanes;
+  a->wire_row_bytes = wire_row_bytes;
+}
+
+ncclResult_t sccl_engine_ep_dispatch(sccl_engine *e, const void *hidden_in, const int *topk_ids_in,
+                                     const float *topk_weights_in, void *hidden_out, int *topk_ids_out,
+                                     float *topk_weights_out, int *recv_counts_out, void *workspace,
+                                     size_t workspace_bytes, int num_tokens, int max_tokens, size_t hidden_bytes,
+                                     int top_k, int num_experts, cudaStream_t stream_handle, char *err, size_t len) {
+  ncclResult_t ready = ep_check_ready(e, "sirclEpDispatch", err, len);
+  if (ready != ncclSuccess) return ready;
+  if (max_tokens < 1 || num_tokens < 0 || num_tokens > max_tokens) {
+    put_error(err, len, "sirclEpDispatch: invalid num_tokens=%d max_tokens=%d", num_tokens, max_tokens);
+    return ncclInvalidArgument;
+  }
+  if (hidden_bytes < PACK || (hidden_bytes % PACK) != 0 || hidden_bytes > (size_t)INT32_MAX) {
+    put_error(err, len, "sirclEpDispatch: hidden_bytes=%zu must be a positive multiple of 16", hidden_bytes);
+    return ncclInvalidArgument;
+  }
+  if (top_k < 1 || top_k > SCCL_EP_MAX_TOPK) {
+    put_error(err, len, "sirclEpDispatch: top_k=%d must be in 1..%d", top_k, SCCL_EP_MAX_TOPK);
+    return ncclInvalidArgument;
+  }
+  if (num_experts < e->world || (num_experts % e->world) != 0) {
+    put_error(err, len, "sirclEpDispatch: num_experts=%d must be a positive multiple of world=%d", num_experts,
+              e->world);
+    return ncclInvalidArgument;
+  }
+  uint64_t wire_row = round_up((uint64_t)hidden_bytes + (uint64_t)top_k * 8u, PACK);
+  if (wire_row > e->shared.p2p_slot_bytes || wire_row > UINT32_MAX) {
+    put_error(err, len, "sirclEpDispatch: wire row (%" PRIu64 " bytes) exceeds SIRCL_P2P_SLOT_BYTES (%" PRIu64 ")",
+              wire_row, e->shared.p2p_slot_bytes);
+    return ncclInvalidArgument;
+  }
+  size_t need = sccl_engine_ep_workspace_bytes(e->world, max_tokens, hidden_bytes);
+  if (!workspace || workspace_bytes < need || ((uintptr_t)workspace % PACK) != 0) {
+    put_error(err, len, "sirclEpDispatch: workspace must be 16-byte aligned and at least %zu bytes (got %zu)", need,
+              workspace_bytes);
+    return ncclInvalidArgument;
+  }
+  if (!hidden_out || !topk_ids_out || !topk_weights_out || ((uintptr_t)hidden_out % PACK) != 0) {
+    put_error(err, len, "sirclEpDispatch: output buffers must be non-NULL and hidden_out 16-byte aligned");
+    return ncclInvalidArgument;
+  }
+  if (num_tokens > 0 &&
+      (!hidden_in || !topk_ids_in || !topk_weights_in || ((uintptr_t)hidden_in % PACK) != 0)) {
+    put_error(err, len, "sirclEpDispatch: input buffers must be non-NULL and hidden_in 16-byte aligned");
+    return ncclInvalidArgument;
+  }
+  sccl_CUstream stream = (sccl_CUstream)stream_handle;
+  call_state call;
+  ncclResult_t result = begin_call(e, "sirclEpDispatch", stream, &call, err, len);
+  if (result != ncclSuccess) return result;
+  sccl_ep_args a;
+  ep_fill_common(e, &a, workspace, num_tokens, max_tokens, hidden_bytes, top_k, num_experts, (uint32_t)wire_row);
+  a.hidden_in = (sccl_CUdeviceptr)(uintptr_t)hidden_in;
+  a.topk_ids_in = (sccl_CUdeviceptr)(uintptr_t)topk_ids_in;
+  a.topk_weights_in = (sccl_CUdeviceptr)(uintptr_t)topk_weights_in;
+  a.hidden_out = (sccl_CUdeviceptr)(uintptr_t)hidden_out;
+  a.topk_ids_out = (sccl_CUdeviceptr)(uintptr_t)topk_ids_out;
+  a.topk_weights_out = (sccl_CUdeviceptr)(uintptr_t)topk_weights_out;
+  a.recv_counts_out = (sccl_CUdeviceptr)(uintptr_t)recv_counts_out;
+  if (cuda_check(sccl_kp_launch_ep_cooperative(e->ep_dispatch_fn, &a, (unsigned)(2 * e->world), SCCL_EP_THREADS,
+                                               stream),
+                 "launching sircl_ep_dispatch", err, len)) {
+    p2p_fault(e, err);
+    result = ncclUnhandledCudaError;
+  } else {
+    atomic_fetch_add_explicit(&e->ep_dispatches, 1, memory_order_relaxed);
+    if (call.capturing) atomic_fetch_add_explicit(&e->captured_calls, 1, memory_order_relaxed);
+  }
+  return end_call(e, &call, result, err, len);
+}
+
+ncclResult_t sccl_engine_ep_combine(sccl_engine *e, const void *expert_out_in, void *hidden_out, void *workspace,
+                                    size_t workspace_bytes, int num_tokens, int max_tokens, size_t hidden_dim,
+                                    ncclDataType_t datatype, cudaStream_t stream_handle, char *err, size_t len) {
+  ncclResult_t ready = ep_check_ready(e, "sirclEpCombine", err, len);
+  if (ready != ncclSuccess) return ready;
+  int dt = -1;
+  size_t elem_bytes = 0;
+  if (datatype == ncclFloat32) {
+    dt = SCCL_DT_F32;
+    elem_bytes = 4;
+  } else if (datatype == ncclFloat16) {
+    dt = SCCL_DT_F16;
+    elem_bytes = 2;
+  } else if (datatype == ncclBfloat16) {
+    dt = SCCL_DT_BF16;
+    elem_bytes = 2;
+  } else {
+    put_error(err, len, "sirclEpCombine: unsupported datatype %d (expected float32, float16, or bfloat16)",
+              (int)datatype);
+    return ncclInvalidArgument;
+  }
+  if (max_tokens < 1 || num_tokens < 0 || num_tokens > max_tokens) {
+    put_error(err, len, "sirclEpCombine: invalid num_tokens=%d max_tokens=%d", num_tokens, max_tokens);
+    return ncclInvalidArgument;
+  }
+  if (hidden_dim == 0 || hidden_dim > (size_t)INT32_MAX / elem_bytes) {
+    put_error(err, len, "sirclEpCombine: invalid hidden_dim=%zu", hidden_dim);
+    return ncclInvalidArgument;
+  }
+  size_t hidden_bytes = hidden_dim * elem_bytes;
+  if (hidden_bytes < PACK || (hidden_bytes % PACK) != 0 || hidden_bytes > e->shared.p2p_slot_bytes) {
+    put_error(err, len, "sirclEpCombine: hidden_bytes=%zu must be a positive multiple of 16 within slot bytes",
+              hidden_bytes);
+    return ncclInvalidArgument;
+  }
+  size_t need = sccl_engine_ep_workspace_bytes(e->world, max_tokens, hidden_bytes);
+  if (!workspace || workspace_bytes < need || ((uintptr_t)workspace % PACK) != 0) {
+    put_error(err, len, "sirclEpCombine: workspace must be 16-byte aligned and at least %zu bytes (got %zu)", need,
+              workspace_bytes);
+    return ncclInvalidArgument;
+  }
+  if (!expert_out_in || ((uintptr_t)expert_out_in % PACK) != 0) {
+    put_error(err, len, "sirclEpCombine: expert_out_in must be non-NULL and 16-byte aligned");
+    return ncclInvalidArgument;
+  }
+  if (num_tokens > 0 && (!hidden_out || ((uintptr_t)hidden_out % PACK) != 0)) {
+    put_error(err, len, "sirclEpCombine: hidden_out must be non-NULL and 16-byte aligned");
+    return ncclInvalidArgument;
+  }
+  sccl_CUstream stream = (sccl_CUstream)stream_handle;
+  call_state call;
+  ncclResult_t result = begin_call(e, "sirclEpCombine", stream, &call, err, len);
+  if (result != ncclSuccess) return result;
+  sccl_ep_args a;
+  ep_fill_common(e, &a, workspace, num_tokens, max_tokens, hidden_bytes, 0, 0, (uint32_t)hidden_bytes);
+  a.hidden_in = (sccl_CUdeviceptr)(uintptr_t)expert_out_in;
+  a.hidden_out = (sccl_CUdeviceptr)(uintptr_t)hidden_out;
+  if (cuda_check(sccl_kp_launch_ep_cooperative(e->ep_combine_xfer_fn, &a, (unsigned)(2 * e->world), SCCL_EP_THREADS,
+                                               stream),
+                 "launching sircl_ep_combine_xfer", err, len)) {
+    p2p_fault(e, err);
+    result = ncclUnhandledCudaError;
+  } else if (num_tokens > 0) {
+    unsigned grid = num_tokens < 64 ? (unsigned)num_tokens : 64u;
+    if (cuda_check(sccl_kp_launch_ep(e->ep_combine_reduce_fn[dt], &a, grid, SCCL_EP_THREADS, stream),
+                   "launching sircl_ep_combine_reduce", err, len)) {
+      p2p_fault(e, err);
+      result = ncclUnhandledCudaError;
+    }
+  }
+  if (result == ncclSuccess) {
+    atomic_fetch_add_explicit(&e->ep_combines, 1, memory_order_relaxed);
+    if (call.capturing) atomic_fetch_add_explicit(&e->captured_calls, 1, memory_order_relaxed);
+  }
+  return end_call(e, &call, result, err, len);
+}
+
 ncclResult_t sccl_engine_teardown_sync(sccl_engine *e) {
   if (!e || !cu) return ncclSuccess;
   pthread_mutex_lock(&e->lock);
@@ -4605,7 +4951,8 @@ ncclResult_t sccl_engine_teardown_sync(sccl_engine *e) {
 }
 
 int sccl_engine_wait_limit_ms(const sccl_engine *e) {
-  uint64_t us = e->serving ? e->shared.serving_wait_us : e->shared.startup_wait_us;
+  int serving = __atomic_load_n(&e->serving, __ATOMIC_ACQUIRE);
+  uint64_t us = serving ? e->shared.serving_wait_us : e->shared.startup_wait_us;
   uint64_t ms = (us + 999) / 1000;
   return ms < 1 ? 1 : ms > INT32_MAX ? INT32_MAX : (int)ms;
 }
@@ -4616,11 +4963,12 @@ ncclResult_t sccl_engine_finalize(sccl_engine *e) {
 
 ncclResult_t sccl_engine_set_wait_regime(sccl_engine *e, const char *regime) {
   if (!regime || (strcmp(regime, "startup") && strcmp(regime, "serving"))) return ncclInvalidArgument;
-  e->serving = !strcmp(regime, "serving");
-  /* A plain host store: the next launch's kernels read it, eager or replayed. */
-  if (e->ctrl) e->ctrl[CTRL_WAIT_LIMIT_US] = e->serving ? e->shared.serving_wait_us : e->shared.startup_wait_us;
-  if (e->p2p_ctrl)
-    e->p2p_ctrl[P2P_C_WAIT_LIMIT_US] = e->serving ? e->shared.serving_wait_us : e->shared.startup_wait_us;
+  int serving = !strcmp(regime, "serving");
+  uint32_t limit = serving ? e->shared.serving_wait_us : e->shared.startup_wait_us;
+  __atomic_store_n(&e->serving, serving, __ATOMIC_RELEASE);
+  /* Atomic release store: the next launch's kernels read it, eager or replayed. */
+  if (e->ctrl) __atomic_store_n((uint32_t *)&e->ctrl[CTRL_WAIT_LIMIT_US], limit, __ATOMIC_RELEASE);
+  if (e->p2p_ctrl) __atomic_store_n((uint32_t *)&e->p2p_ctrl[P2P_C_WAIT_LIMIT_US], limit, __ATOMIC_RELEASE);
   return ncclSuccess;
 }
 
@@ -4668,167 +5016,269 @@ static uint64_t realtime_ns(void) {
   return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
 
+/* Growable JSON string builder for receipts: never truncates mid-object in a fixed intermediate buffer,
+ * and falls back cleanly to valid minimal JSON on OOM. */
+typedef struct {
+  char *data;
+  size_t len, cap;
+  int oom;
+} json_buf;
+
+static void jb_init(json_buf *b) {
+  b->data = NULL;
+  b->len = 0;
+  b->cap = 0;
+  b->oom = 0;
+}
+
+static void jb_free(json_buf *b) {
+  free(b->data);
+  b->data = NULL;
+  b->len = b->cap = 0;
+}
+
+static int jb_reserve(json_buf *b, size_t extra) {
+  if (b->oom) return -1;
+  if (extra > SIZE_MAX - b->len - 1) {
+    b->oom = 1;
+    return -1;
+  }
+  size_t need = b->len + extra + 1;
+  if (need <= b->cap) return 0;
+  size_t cap = b->cap ? b->cap : 4096;
+  while (cap < need) {
+    if (cap > SIZE_MAX / 2) {
+      cap = need;
+      break;
+    }
+    cap *= 2;
+  }
+  char *grown = realloc(b->data, cap);
+  if (!grown) {
+    b->oom = 1;
+    return -1;
+  }
+  b->data = grown;
+  b->cap = cap;
+  return 0;
+}
+
+static void jb_appendf(json_buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void jb_appendf(json_buf *b, const char *fmt, ...) {
+  if (b->oom) return;
+  va_list ap, copy;
+  va_start(ap, fmt);
+  va_copy(copy, ap);
+  int n = vsnprintf(NULL, 0, fmt, copy);
+  va_end(copy);
+  if (n < 0) {
+    va_end(ap);
+    b->oom = 1;
+    return;
+  }
+  if (jb_reserve(b, (size_t)n) == 0) {
+    vsnprintf(b->data + b->len, b->cap - b->len, fmt, ap);
+    b->len += (size_t)n;
+  }
+  va_end(ap);
+}
+
+static void jb_append_json_string(json_buf *b, const char *text) {
+  if (b->oom) return;
+  if (!text) {
+    jb_appendf(b, "null");
+    return;
+  }
+  jb_appendf(b, "\"");
+  for (const unsigned char *c = (const unsigned char *)text; *c && !b->oom; ++c) {
+    if (*c == '"' || *c == '\\') {
+      jb_appendf(b, "\\%c", (char)*c);
+    } else if (*c < 0x20) {
+      jb_appendf(b, "\\u%04x", *c);
+    } else if (jb_reserve(b, 1) == 0) {
+      b->data[b->len++] = (char)*c;
+      b->data[b->len] = 0;
+    }
+  }
+  jb_appendf(b, "\"");
+}
+
 /* The receipt's "channels" object: the setting, geometry and arena, this rank's channel peers and the windows
  * of its lanes toward them, the lane check, per peer the messages, bytes and items sent and received, the
  * messages staged, the calls refused, and the native counters (SIRCL's p2p_stat). */
-static void p2p_receipt(sccl_engine *e, char *out, size_t len) {
+static void p2p_receipt_append(sccl_engine *e, json_buf *b) {
   if (!e->shared.p2p_on) {
-    snprintf(out, len, "{\"on\":false,\"refused\":%" PRIu64 "}", atomic_load(&e->p2p_refused));
+    jb_appendf(b, "{\"on\":false,\"refused\":%" PRIu64 "}", atomic_load(&e->p2p_refused));
     return;
   }
-  char peers[64] = {0}, windows[256] = {0}, flows[2][768];
-  size_t used = 0, wused = 0;
+  void *c = e->p2p;
+  const p2p_ops *t = e->p2p_transport;
+  jb_appendf(b, "{\"on\":true,\"context\":%s,\"peers\":[", c ? "true" : "false");
+  int first = 1;
   for (int p = 0; p < e->world; ++p) {
     if (!(e->p2p_channels >> p & 1u)) continue;
-    used += (size_t)snprintf(peers + used, sizeof peers - used, "%s%d", used ? "," : "", p);
-    if (used >= sizeof peers) used = sizeof peers - 1;
+    jb_appendf(b, "%s%d", first ? "" : ",", p);
+    first = 0;
+  }
+  jb_appendf(b, "],\"slots\":%u,\"slot_bytes\":%" PRIu64 ",\"blocks\":%u,\"threads\":%u,\"unroll\":%u,"
+                "\"chunk_bytes\":%u,\"arena_bytes\":%" PRIu64 ",\"windows\":{",
+             e->shared.p2p_slots, e->shared.p2p_slot_bytes, e->shared.p2p_blocks, e->shared.p2p_threads,
+             e->shared.p2p_unroll, e->shared.p2p_chunk, e->p2p_bytes);
+  first = 1;
+  for (int p = 0; p < e->world; ++p) {
+    if (!(e->p2p_channels >> p & 1u)) continue;
     if (e->p2p_window[p][0] || (e->lanes > 1 && e->p2p_window[p][1])) {
-      wused += (size_t)snprintf(windows + wused, sizeof windows - wused, "%s\"%d\":[%u,%u]", wused ? "," : "", p,
-                                e->p2p_window[p][0], e->lanes > 1 ? e->p2p_window[p][1] : 0);
-      if (wused >= sizeof windows) wused = sizeof windows - 1;
+      jb_appendf(b, "%s\"%d\":[%u,%u]", first ? "" : ",", p, e->p2p_window[p][0],
+                 e->lanes > 1 ? e->p2p_window[p][1] : 0);
+      first = 0;
     }
   }
-  for (int d = 0; d < 2; ++d) {
-    size_t fused = 0;
-    flows[d][0] = 0;
+  jb_appendf(b, "},\"lane_check_s\":%.4f,\"staged\":%" PRIu64 ",\"refused\":%" PRIu64 ",\"sent\":{",
+             e->p2p_check_ns / 1e9, atomic_load(&e->p2p_staged), atomic_load(&e->p2p_refused));
+  for (int pass = 0; pass < 2; ++pass) {
+    int d = pass == 0 ? 1 : 0;
+    if (pass == 1) jb_appendf(b, "},\"received\":{");
+    first = 1;
     for (int p = 0; p < e->world; ++p) {
       const p2p_channel *ch = &e->p2p_ch[d][p];
       uint64_t messages = atomic_load_explicit(&ch->messages, memory_order_relaxed);
       if (!messages) continue;
-      fused += (size_t)snprintf(flows[d] + fused, sizeof flows[d] - fused,
-                                "%s\"%d\":{\"messages\":%" PRIu64 ",\"bytes\":%" PRIu64 ",\"items\":%" PRIu64 "}",
-                                fused ? "," : "", p, messages, atomic_load_explicit(&ch->bytes, memory_order_relaxed),
-                                atomic_load_explicit(&ch->items, memory_order_relaxed));
-      if (fused >= sizeof flows[d]) fused = sizeof flows[d] - 1;
+      jb_appendf(b, "%s\"%d\":{\"messages\":%" PRIu64 ",\"bytes\":%" PRIu64 ",\"items\":%" PRIu64 "}",
+                 first ? "" : ",", p, messages, atomic_load_explicit(&ch->bytes, memory_order_relaxed),
+                 atomic_load_explicit(&ch->items, memory_order_relaxed));
+      first = 0;
     }
   }
-  void *c = e->p2p;
-  const p2p_ops *t = e->p2p_transport;
-  snprintf(out, len,
-           "{\"on\":true,\"context\":%s,\"peers\":[%s],\"slots\":%u,\"slot_bytes\":%" PRIu64 ",\"blocks\":%u,"
-           "\"threads\":%u,\"unroll\":%u,\"chunk_bytes\":%u,\"arena_bytes\":%" PRIu64 ",\"windows\":{%s},"
-           "\"lane_check_s\":%.4f,\"staged\":%" PRIu64 ",\"refused\":%" PRIu64
-           ",\"sent\":{%s},\"received\":{%s},\"native\":{"
-           "\"items_posted\":%" PRIu64 ",\"bytes_posted\":%" PRIu64 ",\"items_released\":%" PRIu64
-           ",\"credits_sent\":%" PRIu64 ",\"writes_completed\":%" PRIu64 ",\"window_waits\":%" PRIu64
-           ",\"window_wait_max_ns\":%" PRIu64 ",\"window_max_unacked_bytes\":%" PRIu64 ",\"proven_bytes\":%" PRIu64
-           ",\"abort_from_rank\":%d}}",
-           c ? "true" : "false", peers, e->shared.p2p_slots, e->shared.p2p_slot_bytes, e->shared.p2p_blocks,
-           e->shared.p2p_threads, e->shared.p2p_unroll, e->shared.p2p_chunk, e->p2p_bytes, windows,
-           e->p2p_check_ns / 1e9, atomic_load(&e->p2p_staged), atomic_load(&e->p2p_refused), flows[1], flows[0],
-           c ? t->stat(c, 0) : 0,
-           c ? t->stat(c, 1) : 0, c ? t->stat(c, 2) : 0, c ? t->stat(c, 3) : 0, c ? t->stat(c, 4) : 0,
-           c ? t->stat(c, 5) : 0, c ? t->stat(c, 7) : 0, c ? t->stat(c, 8) : 0, c ? t->stat(c, 9) : 0,
-           c ? (int)t->stat(c, P2P_STAT_ABORT_FROM) - 1 : -1);
+  jb_appendf(b, "},\"ep\":{\"dispatches\":%" PRIu64 ",\"combines\":%" PRIu64 "},\"native\":{"
+                "\"items_posted\":%" PRIu64 ",\"bytes_posted\":%" PRIu64 ",\"items_released\":%" PRIu64
+                ",\"credits_sent\":%" PRIu64 ",\"writes_completed\":%" PRIu64 ",\"window_waits\":%" PRIu64
+                ",\"window_wait_max_ns\":%" PRIu64 ",\"window_max_unacked_bytes\":%" PRIu64
+                ",\"proven_bytes\":%" PRIu64 ",\"abort_from_rank\":%d}}",
+             atomic_load(&e->ep_dispatches), atomic_load(&e->ep_combines),
+             c ? t->stat(c, 0) : 0, c ? t->stat(c, 1) : 0, c ? t->stat(c, 2) : 0, c ? t->stat(c, 3) : 0,
+             c ? t->stat(c, 4) : 0, c ? t->stat(c, 5) : 0, c ? t->stat(c, 7) : 0, c ? t->stat(c, 8) : 0,
+             c ? t->stat(c, 9) : 0, c ? (int)t->stat(c, P2P_STAT_ABORT_FROM) - 1 : -1);
 }
 
 /* The bytes quarantined engines hold (see quarantine_reclaim), reported in every receipt. */
 static _Atomic uint64_t quarantined_bytes;
 size_t sccl_engine_receipt(sccl_engine *e, char *out, size_t len) {
   static const char *const dt[SCCL_DT_COUNT] = {"float32", "float16", "bfloat16"};
-  char ops[512] = {0};
-  size_t used = 0;
+  char health[900] = {0};
+  ncclResult_t status = session_error(e, health, sizeof health);
+  int serving = __atomic_load_n(&e->serving, __ATOMIC_ACQUIRE);
+  int stage_buffers = __atomic_load_n(&e->retired, __ATOMIC_ACQUIRE) +
+                      (__atomic_load_n(&e->stage, __ATOMIC_ACQUIRE) != 0);
+  json_buf jb;
+  jb_init(&jb);
+  jb_appendf(&jb,
+             "{\"schema\":\"libsircl-receipt/v1\",\"library\":\"libsircl " LIBSIRCL_VERSION "\",\"pid\":%d,"
+             "\"communicator\":%d,\"rank\":%d,\"world\":%d,\"position\":%d,\"lanes\":%d,"
+             "\"device\":%d,\"quarantined_bytes\":%" PRIu64 ","
+             "\"transport\":\"%s\",\"kernel_pack\":\"%s\",\"fold_pack\":\"%s\",\"links_pack\":\"%s\","
+             "\"slot_bytes\":%" PRIu64 ",\"capacity\":%" PRIu64 ",\"large_piece_bytes\":%" PRIu64
+             ",\"oneshot_max_bytes\":%" PRIu64 ",\"wait_regime\":\"%s\",\"fail_stop\":%s,"
+             "\"progress_cpus\":\"%s\",\"pair_exchange\":{\"ops\":%" PRIu64 ",\"bytes\":%" PRIu64
+             "},\"pair_plan\":%s,\"cycle_plan\":%s,\"ring_only\":%s,\"link_blocks\":{\"session\":%u,\"reduce\":%u,"
+             "\"gather\":%u,\"scatter\":%u,\"ops_by_blocks\":{",
+             (int)getpid(), e->receipt_id, e->rank, e->world, e->position, e->lanes, e->device,
+             atomic_load_explicit(&quarantined_bytes, memory_order_relaxed),
+             e->world == 1 ? "none" : e->transport->name, sccl_kp_hash(), sccl_kp_fold_hash(), sccl_kp_links_hash(),
+             e->shared.slot_bytes, e->shared.capacity, e->shared.large_piece, e->shared.oneshot_max,
+             serving ? "serving" : "startup", e->fail_stop ? "true" : "false",
+             e->progress_cpus[0] ? e->progress_cpus : "none", atomic_load(&e->exchange_ops),
+             atomic_load(&e->exchange_bytes), e->shared.pair_plan ? "true" : "false",
+             e->shared.cycle_plan ? "true" : "false", e->shared.ring_only ? "true" : "false", e->shared.link_blocks,
+             e->shared.coll_blocks[COLL_REDUCE], e->shared.coll_blocks[COLL_GATHER],
+             e->shared.coll_blocks[COLL_SCATTER]);
+  int first = 1;
+  for (int b = 1; b <= 64; ++b) {
+    uint64_t n = atomic_load_explicit(&e->ops_by_blocks[b], memory_order_relaxed);
+    if (!n) continue;
+    jb_appendf(&jb, "%s\"%d\":%" PRIu64, first ? "" : ",", b, n);
+    first = 0;
+  }
+  jb_appendf(&jb, "}},\"all_reduce\":{\"calls\":%" PRIu64 ",\"captured_calls\":%" PRIu64 ",\"bytes\":%" PRIu64
+                  ",\"ops\":{",
+             atomic_load(&e->calls), atomic_load(&e->captured_calls), atomic_load(&e->bytes));
+  first = 1;
   for (int a = 0; a < SCCL_ALG_COUNT; ++a)
     for (int d = 0; d < SCCL_DT_COUNT; ++d) {
       uint64_t n = atomic_load_explicit(&e->ops[a][d], memory_order_relaxed);
       if (!n) continue;
-      used += (size_t)snprintf(ops + used, sizeof ops - used, "%s\"%s/%s\":%" PRIu64, used ? "," : "",
-                               a == SCCL_ALG_ONESHOT ? "oneshot" : "twoshot", dt[d], n);
-      if (used >= sizeof ops) used = sizeof ops - 1;
+      jb_appendf(&jb, "%s\"%s/%s\":%" PRIu64, first ? "" : ",", a == SCCL_ALG_ONESHOT ? "oneshot" : "twoshot", dt[d], n);
+      first = 0;
     }
-  char folds[2048] = {0};
-  size_t fused = 0;
+  jb_appendf(&jb, "},\"padded_tails\":%" PRIu64 ",\"unaligned_staged\":%" PRIu64 ",\"local_copies\":%" PRIu64
+                  "},\"all_gather\":{\"calls\":%" PRIu64 ",\"ops\":%" PRIu64 ",\"bytes\":%" PRIu64
+                  ",\"padded\":%" PRIu64 "},\"reduce_scatter\":{\"calls\":%" PRIu64 ",\"ops\":%" PRIu64
+                  ",\"bytes\":%" PRIu64 ",\"padded\":%" PRIu64 "},\"broadcast\":{\"calls\":%" PRIu64
+                  "},\"reduce\":{\"calls\":%" PRIu64 "},\"all_to_all\":{\"calls\":%" PRIu64 ",\"ops\":%" PRIu64
+                  ",\"bytes\":%" PRIu64 ",\"padded\":%" PRIu64 "},\"gather\":{\"calls\":%" PRIu64
+                  "},\"scatter\":{\"calls\":%" PRIu64 "},\"fold\":{\"ops\":{",
+             atomic_load(&e->padded_tails), atomic_load(&e->staged_unaligned), atomic_load(&e->local_copies),
+             atomic_load(&e->gather_calls), atomic_load(&e->gather_ops), atomic_load(&e->gather_bytes),
+             atomic_load(&e->gather_padded), atomic_load(&e->scatter_calls), atomic_load(&e->scatter_ops),
+             atomic_load(&e->scatter_bytes), atomic_load(&e->scatter_padded), atomic_load(&e->broadcast_calls),
+             atomic_load(&e->reduce_calls), atomic_load(&e->alltoall_calls), atomic_load(&e->alltoall_ops),
+             atomic_load(&e->alltoall_bytes), atomic_load(&e->alltoall_padded), atomic_load(&e->gather_root_calls),
+             atomic_load(&e->scatter_root_calls));
+  first = 1;
   for (int d = 0; d < SCCL_FOLD_DTYPES; ++d)
     for (int o = 0; o < SCCL_FOLD_OPS; ++o) {
       uint64_t n = atomic_load_explicit(&e->folds[d][o], memory_order_relaxed);
       if (!n) continue;
-      fused += (size_t)snprintf(folds + fused, sizeof folds - fused, "%s\"%s/%s\":%" PRIu64, fused ? "," : "",
-                                type_names[d], op_names[o], n);
-      if (fused >= sizeof folds) fused = sizeof folds - 1;
+      jb_appendf(&jb, "%s\"%s/%s\":%" PRIu64, first ? "" : ",", type_names[d], op_names[o], n);
+      first = 0;
     }
-  char links[256] = {0};
-  size_t lused = 0;
+  jb_appendf(&jb, "}},\"chain\":{\"on\":%s,\"index\":%d,\"ops\":%" PRIu64 ",\"bytes\":%" PRIu64
+                  "},\"links\":{\"on\":%s,\"ring\":%s,\"ring_reduce_passes\":%d,\"ops\":{",
+             e->chain_on ? "true" : "false", e->chain_index,
+             atomic_load(&e->chain_ops[0]) + atomic_load(&e->chain_ops[1]) + atomic_load(&e->chain_ops[2]),
+             atomic_load(&e->chain_bytes), e->link_on ? "true" : "false",
+             e->shared.ring_on && e->link_on ? "true" : "false", e->ring_reduce_passes);
+  first = 1;
   for (int k = 0; k < SCCL_LINK_KINDS; ++k) {
     uint64_t n = atomic_load_explicit(&e->link_ops[k], memory_order_relaxed);
     if (!n) continue;
-    lused += (size_t)snprintf(links + lused, sizeof links - lused, "%s\"%s\":%" PRIu64, lused ? "," : "",
-                              link_kind_names[k], n);
-    if (lused >= sizeof links) lused = sizeof links - 1;
+    jb_appendf(&jb, "%s\"%s\":%" PRIu64, first ? "" : ",", link_kind_names[k], n);
+    first = 0;
   }
-  char by_blocks[256] = {0};
-  size_t bused = 0;
-  for (int b = 1; b <= 64; ++b) {
-    uint64_t n = atomic_load_explicit(&e->ops_by_blocks[b], memory_order_relaxed);
-    if (!n) continue;
-    bused += (size_t)snprintf(by_blocks + bused, sizeof by_blocks - bused, "%s\"%d\":%" PRIu64, bused ? "," : "", b, n);
-    if (bused >= sizeof by_blocks) bused = sizeof by_blocks - 1;
+  jb_appendf(&jb, "},\"bytes\":%" PRIu64 ",\"staged\":%" PRIu64 ",\"stage_buffers\":%d,\"graph_staging\":%s,"
+                  "\"graph_staged\":%" PRIu64 ",\"native_ops\":%" PRIu64 ",\"native_items\":%" PRIu64
+                  "},\"forward_windows\":{\"lanes\":%u,\"chunk_bytes\":%u,\"chunks_posted\":%" PRIu64
+                  ",\"ring_window_bytes\":%u,\"ring_window_chunks\":%" PRIu64
+                  "},\"point_to_point\":{\"sends\":%" PRIu64 ",\"receives\":%" PRIu64 ",\"exchanges\":%" PRIu64
+                  ",\"ops\":%" PRIu64 ",\"bytes_sent\":%" PRIu64 ",\"bytes_received\":%" PRIu64 "},\"channels\":",
+             atomic_load(&e->link_bytes), atomic_load(&e->link_staged), stage_buffers,
+             e->shared.graph_staging ? "true" : "false", atomic_load(&e->graph_staged),
+             e->proxy ? e->transport->stat(e->proxy, 16) : 0, e->proxy ? e->transport->stat(e->proxy, 17) : 0,
+             e->forward_lanes, e->forward_chunk, e->proxy ? e->transport->stat(e->proxy, 10) : 0, e->ring_window,
+             e->proxy ? e->transport->stat(e->proxy, 24) : 0, atomic_load(&e->p2p_sends),
+             atomic_load(&e->p2p_recvs), atomic_load(&e->p2p_exchanges), atomic_load(&e->p2p_ops),
+             atomic_load(&e->p2p_bytes_sent), atomic_load(&e->p2p_bytes_received));
+  p2p_receipt_append(e, &jb);
+  jb_appendf(&jb, ",\"refused\":{\"op\":%" PRIu64 ",\"capture_stream\":%" PRIu64
+                  "},\"forwarded\":0,\"native\":{\"ops_posted\":%" PRIu64 ",\"writes_completed\":%" PRIu64
+                  ",\"phases_posted\":%" PRIu64 "},\"healthy\":%s,\"error\":",
+             atomic_load(&e->refused_op), atomic_load(&e->refused_capture),
+             e->proxy ? e->transport->stat(e->proxy, 0) : 0, e->proxy ? e->transport->stat(e->proxy, 1) : 0,
+             e->proxy ? e->transport->stat(e->proxy, 5) : 0, status == ncclSuccess ? "true" : "false");
+  jb_append_json_string(&jb, status == ncclSuccess ? NULL : health);
+  jb_appendf(&jb, "}");
+  if (jb.oom || !jb.data) {
+    jb_free(&jb);
+    return (size_t)snprintf(out, len, "{\"schema\":\"libsircl-receipt/v1\",\"healthy\":false,"
+                                      "\"error\":\"out of memory formatting receipt\"}");
   }
-  char health[900] = {0}, health_json[1000], channels[3072];
-  ncclResult_t status = session_error(e, health, sizeof health);
-  p2p_receipt(e, channels, sizeof channels);
-  json_string(health_json, sizeof health_json, status == ncclSuccess ? NULL : health);
-  return (size_t)snprintf(
-      out, len,
-      "{\"schema\":\"libsircl-receipt/v1\",\"library\":\"libsircl " LIBSIRCL_VERSION "\",\"pid\":%d,"
-      "\"communicator\":%d,\"rank\":%d,\"world\":%d,\"position\":%d,\"lanes\":%d,"
-      "\"device\":%d,\"quarantined_bytes\":%" PRIu64 ","
-      "\"transport\":\"%s\",\"kernel_pack\":\"%s\",\"fold_pack\":\"%s\",\"links_pack\":\"%s\","
-      "\"slot_bytes\":%" PRIu64
-      ",\"capacity\":%" PRIu64
-      ",\"large_piece_bytes\":%" PRIu64 ",\"oneshot_max_bytes\":%" PRIu64 ",\"wait_regime\":\"%s\",\"fail_stop\":%s,"
-      "\"progress_cpus\":\"%s\",\"pair_exchange\":{\"ops\":%" PRIu64 ",\"bytes\":%" PRIu64 "},\"pair_plan\":%s,\"cycle_plan\":%s,\"ring_only\":%s,\"link_blocks\":{\"session\":%u,\"reduce\":%u,"
-      "\"gather\":%u,\"scatter\":%u,\"ops_by_blocks\":{%s}},"
-      "\"all_reduce\":{\"calls\":%" PRIu64 ",\"captured_calls\":%" PRIu64 ",\"bytes\":%" PRIu64
-      ",\"ops\":{%s},\"padded_tails\":%" PRIu64 ",\"unaligned_staged\":%" PRIu64 ",\"local_copies\":%" PRIu64
-      "},\"all_gather\":{\"calls\":%" PRIu64 ",\"ops\":%" PRIu64 ",\"bytes\":%" PRIu64 ",\"padded\":%" PRIu64
-      "},\"reduce_scatter\":{\"calls\":%" PRIu64 ",\"ops\":%" PRIu64 ",\"bytes\":%" PRIu64 ",\"padded\":%" PRIu64
-      "},\"broadcast\":{\"calls\":%" PRIu64 "},\"reduce\":{\"calls\":%" PRIu64
-      "},\"all_to_all\":{\"calls\":%" PRIu64 ",\"ops\":%" PRIu64 ",\"bytes\":%" PRIu64 ",\"padded\":%" PRIu64
-      "},\"gather\":{\"calls\":%" PRIu64 "},\"scatter\":{\"calls\":%" PRIu64 "},\"fold\":{\"ops\":{%s}"
-      "},\"chain\":{\"on\":%s,\"index\":%d,\"ops\":%" PRIu64 ",\"bytes\":%" PRIu64
-      "},\"links\":{\"on\":%s,\"ring\":%s,\"ring_reduce_passes\":%d,\"ops\":{%s},\"bytes\":%" PRIu64
-      ",\"staged\":%" PRIu64 ",\"stage_buffers\":%d,\"graph_staging\":%s,\"graph_staged\":%" PRIu64
-      ",\"native_ops\":%" PRIu64 ",\"native_items\":%" PRIu64
-      "},\"forward_windows\":{\"lanes\":%u,\"chunk_bytes\":%u,\"chunks_posted\":%" PRIu64
-      ",\"ring_window_bytes\":%u,\"ring_window_chunks\":%" PRIu64
-      "},\"point_to_point\":{\"sends\":%" PRIu64 ",\"receives\":%" PRIu64 ",\"exchanges\":%" PRIu64
-      ",\"ops\":%" PRIu64 ",\"bytes_sent\":%" PRIu64 ",\"bytes_received\":%" PRIu64 "},\"channels\":%s,\"refused\":{\"op\":%" PRIu64 ",\"capture_stream\":%" PRIu64
-      "},\"forwarded\":0,\"native\":{\"ops_posted\":%" PRIu64 ",\"writes_completed\":%" PRIu64
-      ",\"phases_posted\":%" PRIu64 "},\"healthy\":%s,\"error\":%s}",
-      (int)getpid(), e->receipt_id, e->rank, e->world, e->position, e->lanes, e->device,
-      atomic_load_explicit(&quarantined_bytes, memory_order_relaxed),
-      e->world == 1 ? "none" : e->transport->name,
-      sccl_kp_hash(),
-      sccl_kp_fold_hash(), sccl_kp_links_hash(),
-      e->shared.slot_bytes, e->shared.capacity, e->shared.large_piece, e->shared.oneshot_max,
-      e->serving ? "serving" : "startup", e->fail_stop ? "true" : "false",
-      e->progress_cpus[0] ? e->progress_cpus : "none",
-      atomic_load(&e->exchange_ops), atomic_load(&e->exchange_bytes),
-      e->shared.pair_plan ? "true" : "false", e->shared.cycle_plan ? "true" : "false",
-      e->shared.ring_only ? "true" : "false", e->shared.link_blocks, e->shared.coll_blocks[COLL_REDUCE],
-      e->shared.coll_blocks[COLL_GATHER], e->shared.coll_blocks[COLL_SCATTER], by_blocks,
-      atomic_load(&e->calls), atomic_load(&e->captured_calls),
-      atomic_load(&e->bytes), ops, atomic_load(&e->padded_tails), atomic_load(&e->staged_unaligned),
-      atomic_load(&e->local_copies), atomic_load(&e->gather_calls), atomic_load(&e->gather_ops),
-      atomic_load(&e->gather_bytes), atomic_load(&e->gather_padded), atomic_load(&e->scatter_calls),
-      atomic_load(&e->scatter_ops), atomic_load(&e->scatter_bytes), atomic_load(&e->scatter_padded),
-      atomic_load(&e->broadcast_calls), atomic_load(&e->reduce_calls), atomic_load(&e->alltoall_calls),
-      atomic_load(&e->alltoall_ops), atomic_load(&e->alltoall_bytes), atomic_load(&e->alltoall_padded),
-      atomic_load(&e->gather_root_calls), atomic_load(&e->scatter_root_calls), folds,
-      e->chain_on ? "true" : "false", e->chain_index,
-      atomic_load(&e->chain_ops[0]) + atomic_load(&e->chain_ops[1]) + atomic_load(&e->chain_ops[2]),
-      atomic_load(&e->chain_bytes), e->link_on ? "true" : "false", e->shared.ring_on && e->link_on ? "true" : "false",
-      e->ring_reduce_passes, links, atomic_load(&e->link_bytes), atomic_load(&e->link_staged),
-      e->retired + (e->stage != 0), e->shared.graph_staging ? "true" : "false", atomic_load(&e->graph_staged),
-      e->proxy ? e->transport->stat(e->proxy, 16) : 0, e->proxy ? e->transport->stat(e->proxy, 17) : 0,
-      e->forward_lanes, e->forward_chunk, e->proxy ? e->transport->stat(e->proxy, 10) : 0, e->ring_window,
-      e->proxy ? e->transport->stat(e->proxy, 24) : 0, atomic_load(&e->p2p_sends),
-      atomic_load(&e->p2p_recvs), atomic_load(&e->p2p_exchanges), atomic_load(&e->p2p_ops),
-      atomic_load(&e->p2p_bytes_sent), atomic_load(&e->p2p_bytes_received), channels,
-      atomic_load(&e->refused_op),
-      atomic_load(&e->refused_capture), e->proxy ? e->transport->stat(e->proxy, 0) : 0,
-      e->proxy ? e->transport->stat(e->proxy, 1) : 0, e->proxy ? e->transport->stat(e->proxy, 5) : 0,
-      status == ncclSuccess ? "true" : "false", health_json);
+  size_t need = jb.len;
+  if (out && len) {
+    size_t copy = need < len - 1 ? need : len - 1;
+    memcpy(out, jb.data, copy);
+    out[copy] = 0;
+  }
+  jb_free(&jb);
+  return need;
 }
 
 /* A diagnostic file of this library: created by open(2) with O_NOFOLLOW (a symbolic link at the path is
@@ -5033,6 +5483,11 @@ static void quarantine_reclaim(void) {
   for (sccl_engine **at = &quarantined; *at;) {
     sccl_engine *e = *at;
     int pushed = cu->CtxPushCurrent(e->ctx) == SCCL_CUDA_SUCCESS, done = 1;
+    if (pushed && __atomic_load_n(&e->ever_captured, __ATOMIC_ACQUIRE)) {
+      /* Captured CUDA graphs hold raw pointers to this engine's arenas and device control
+       * counters and may replay on any stream while e->ctx lives; wait until context destruction. */
+      done = 0;
+    }
     for (int i = 0; pushed && done && i < e->quarantine_events; ++i)
       done = cu->EventQuery(e->quarantine_done[i]) == SCCL_CUDA_SUCCESS;
     if (!done) {
@@ -5067,19 +5522,21 @@ static void quarantine_reclaim(void) {
  * launch and every channel stream) and put the engine on the quarantine list. 0 when an event could not be
  * made: the engine then stays allocated without a retry. */
 static int quarantine_add(sccl_engine *e) {
-  int n = 0;
-  sccl_CUstream streams[1 + 2 * MAX_WORLD];
-  if (e->have_last) streams[n++] = e->last_stream;
-  for (int d = 0; d < 2; ++d)
-    for (int p = 0; p < e->world && p < MAX_WORLD; ++p)
-      if (e->p2p_ch[d][p].stream) streams[n++] = e->p2p_ch[d][p].stream;
   e->quarantine_events = 0;
-  for (int i = 0; i < n; ++i) {
-    if (cu->EventCreate(&e->quarantine_done[i], SCCL_CU_EVENT_DISABLE_TIMING) != SCCL_CUDA_SUCCESS) return 0;
-    e->quarantine_events = i + 1;
-    if (cu->EventRecord(e->quarantine_done[i], streams[i]) != SCCL_CUDA_SUCCESS) return 0;
+  if (!__atomic_load_n(&e->ever_captured, __ATOMIC_ACQUIRE)) {
+    int n = 0;
+    sccl_CUstream streams[1 + 2 * MAX_WORLD];
+    if (e->have_last) streams[n++] = e->last_stream;
+    for (int d = 0; d < 2; ++d)
+      for (int p = 0; p < e->world && p < MAX_WORLD; ++p)
+        if (e->p2p_ch[d][p].stream) streams[n++] = e->p2p_ch[d][p].stream;
+    for (int i = 0; i < n; ++i) {
+      if (cu->EventCreate(&e->quarantine_done[i], SCCL_CU_EVENT_DISABLE_TIMING) != SCCL_CUDA_SUCCESS) return 0;
+      e->quarantine_events = i + 1;
+      if (cu->EventRecord(e->quarantine_done[i], streams[i]) != SCCL_CUDA_SUCCESS) return 0;
+    }
   }
-  e->quarantine_bytes = e->region_bytes + e->shared.slot_bytes * (uint64_t)(1 + e->world);
+  e->quarantine_bytes = e->region_bytes + e->p2p_bytes + e->shared.slot_bytes * (uint64_t)(1 + e->world);
   atomic_fetch_add_explicit(&quarantined_bytes, e->quarantine_bytes, memory_order_relaxed);
   pthread_mutex_lock(&quarantine_lock);
   e->quarantine_next = quarantined;
@@ -5105,16 +5562,23 @@ ncclResult_t sccl_engine_destroy(sccl_engine *e, int abort, char *err, size_t le
     result = ncclUnhandledCudaError;
     put_error(err, len, "waiting for the communicator's context failed; its arena stays allocated");
   }
-  /* Abort stops the channels first: their kernels return once they see the poison word, and every peer gets
-   * the abort notice instead of waiting out its wait limit. A channel kernel still running at the idle check
-   * below keeps the arena allocated (quarantined). */
-  if (abort) p2p_stop_with_notices(e, "ncclCommAbort");
+  /* Abort stops the channels and collective proxy first with peer abort notices so peers fail fast
+   * instead of waiting out their wait limits. Any still-running kernel (or any communicator that
+   * ever captured a CUDA graph, whose replay stream is unknown) keeps its arenas quarantined. */
+  if (abort) {
+    p2p_stop_with_notices(e, "ncclCommAbort");
+    roce_stop_with_notices(e);
+  }
   if (pushed && abort) {
-    if (e->have_last) idle = cu->StreamQuery(e->last_stream) == SCCL_CUDA_SUCCESS;
-    for (int d = 0; d < 2; ++d)
-      for (int p = 0; p < e->world && p < MAX_WORLD; ++p)
-        if (e->p2p_ch[d][p].stream)
-          idle = idle && cu->StreamQuery(e->p2p_ch[d][p].stream) == SCCL_CUDA_SUCCESS;
+    if (__atomic_load_n(&e->ever_captured, __ATOMIC_ACQUIRE)) {
+      idle = 0;
+    } else {
+      if (e->have_last) idle = cu->StreamQuery(e->last_stream) == SCCL_CUDA_SUCCESS;
+      for (int d = 0; d < 2; ++d)
+        for (int p = 0; p < e->world && p < MAX_WORLD; ++p)
+          if (e->p2p_ch[d][p].stream)
+            idle = idle && cu->StreamQuery(e->p2p_ch[d][p].stream) == SCCL_CUDA_SUCCESS;
+    }
   }
   if (!stopped) {
     dump_links(e, "destroy", pushed && idle);

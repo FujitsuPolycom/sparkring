@@ -17,11 +17,11 @@ override CFLAGS += -fstack-protector-strong
 override CPPFLAGS += -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2
 HARDENING_LDFLAGS = -Wl,-z,relro,-z,now,-z,noexecstack
 
-# The library: API layer, bootstrap, fabric arithmetic, session engine, CUDA
+# The library: API layer, bootstrap, session engine, CUDA
 # driver loader and the embedded kernel packs, plus SIRCL's native proxy and
 # SIRCL's point-to-point native library, each twice: over the real libibverbs
 # (loaded at run time) and over the shared-memory verbs stand-in (emulation).
-SOURCES = src/api.c src/bootstrap.c src/stubs.c src/aliases.c src/device_api.c src/fabric.c src/engine.c src/cuda_api.c \
+SOURCES = src/api.c src/bootstrap.c src/stubs.c src/aliases.c src/device_api.c src/engine.c src/cuda_api.c \
           src/kernelpack.c
 TRANSPORT_HW = src/transport/proxy_hw.c src/transport/p2p_hw.c src/transport/verbs_dl.c
 TRANSPORT_EMU = src/transport/proxy_emu.c src/transport/p2p_emu.c src/transport/shm_verbs.c
@@ -177,17 +177,14 @@ $(BUILD)/mpi-shim/lib/libmpi.so: tools/mpi-shim/mpi_shim.c tools/mpi-shim/includ
 	cp tools/mpi-shim/include/mpi.h $(BUILD)/mpi-shim/include/mpi.h
 	$(CC) -std=c11 -O2 -fPIC -Wall -Wextra -Werror -shared -pthread -Itools/mpi-shim/include -o $@ tools/mpi-shim/mpi_shim.c
 
-$(BUILD)/test_fabric: tests/test_fabric.c $(BUILD)/fabric.o
-	$(CC) $(CPPFLAGS) $(CFLAGS) $^ -o $@
 $(BUILD)/test_link_plan: tests/test_link_plan.c src/link_plan.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@
 $(BUILD)/test_kernelpack_cache: tests/test_kernelpack_cache.c $(BUILD)/kernelpack.o $(BUILD)/cuda_api.o \
                                 $(BUILD)/kernels_fatbin.o $(BUILD)/fold_fatbin.o $(BUILD)/links_fatbin.o \
                                 $(BUILD)/p2p_fatbin.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ -o $@ -ldl
-check: all $(BUILD)/test_fabric $(BUILD)/test_link_plan $(BUILD)/test_kernelpack_cache
+check: all $(BUILD)/test_link_plan $(BUILD)/test_kernelpack_cache
 	@status=0; \
-	  $(BUILD)/test_fabric || status=1; \
 	  $(BUILD)/test_link_plan || status=1; \
 	  LD_LIBRARY_PATH=$(abspath $(BUILD)/fake-cuda) $(BUILD)/test_kernelpack_cache || status=1; \
 	  $(PYTHON) tests/test_abi.py --library $(abspath $(BUILD)/libsircl.so) || status=1; \
@@ -204,6 +201,7 @@ check: all $(BUILD)/test_fabric $(BUILD)/test_link_plan $(BUILD)/test_kernelpack
 	  $(PYTHON) tests/test_kernel_entries.py --build $(BUILD) || status=1; 	  $(PYTHON) tests/test_build_flags.py --library $(abspath $(BUILD)/libsircl.so) || status=1; 	  $(PYTHON) tests/test_source_snapshot.py || status=1; \
 	  $(PYTHON) tests/test_docs_consistency.py || status=1; \
 	  $(PYTHON) tests/test_teardown_race.py || status=1; \
+	  $(PYTHON) tests/test_libsircl_hardening.py || status=1; \
 	  exit $$status
 
 # The check suites against a host library built with AddressSanitizer and UndefinedBehaviorSanitizer in

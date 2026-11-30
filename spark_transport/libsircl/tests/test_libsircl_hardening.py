@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""CPU hardening tests for libsircl P0 fixes (runs on Linux/WSL without nvcc or GPU).
+
+Builds a temporary host test shared library from the real libsircl C sources (api.c,
+engine.c, bootstrap.c, cuda_api.c, transport/*) plus a minimal kernel-pack stub and
+tests/fake_cuda.c, then exercises:
+
+1. CUDA-graph-only communicator abort quarantine (GPU UAF prevention: ever_captured).
+2. ncclGroupStart/End mixed P2P + collective ordering guard (ncclInvalidUsage on
+   collective after queued P2P; collective before P2P still succeeds).
+3. SIRCL-EP cooperative launch verification (cuLaunchCooperativeKernel used when
+   co-residency holds; fail-closed ncclInvalidUsage when cooperative launch is
+   unsupported or SM occupancy cannot co-schedule 2 * world CTAs).
+4. Growable JSON receipt formatting and atomic wait-regime transitions.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+KP_STUB_C = r"""
+#include "kernelpack.h"
+#include <stdint.h>
+
+static const char stub_hash[] = "0000000000000000000000000000000000000000000000000000000000000000";
+static int dummy_fn_tok;
+
+const char *sccl_kp_error(void) { return "no error"; }
+const char *sccl_kp_hash(void) { return stub_hash; }
+const char *sccl_kp_fold_hash(void) { return stub_hash; }
+const char *sccl_kp_links_hash(void) { return stub_hash; }
+const char *sccl_kp_p2p_hash(void) { return stub_hash; }
+
+int sccl_kp_load(sccl_CUcontext ctx) { (void)ctx; return 0; }
+void sccl_kp_release(sccl_CUcontext ctx, int unload) { (void)ctx; (void)unload; }
+
+int sccl_kp_function(sccl_CUcontext ctx, int kind, int dtype, int world, sccl_CUfunction *out) {
+  (void)ctx; (void)kind; (void)dtype; (void)world;
+  *out = (sccl_CUfunction)&dummy_fn_tok;
+  return 0;
+}
+int sccl_kp_fold_function(sccl_CUcontext ctx, int datatype, int op, sccl_CUfunction *out) {
+  (void)ctx; (void)datatype; (void)op;
+  *out = (sccl_CUfunction)&dummy_fn_tok;
+  return 0;
+}
+int sccl_kp_chain_function(sccl_CUcontext ctx, int dtype, int unroll, sccl_CUfunction *out) {
+  (void)ctx; (void)dtype; (void)unroll;
+  *out = (sccl_CUfunction)&dummy_fn_tok;
+  return 0;
+}
+int sccl_kp_link_function(sccl_CUcontext ctx, int kind, int dtype, int unroll, sccl_CUfunction *out) {
+  (void)ctx; (void)kind; (void)dtype; (void)unroll;
+  *out = (sccl_CUfunction)&dummy_fn_tok;
+  return 0;
+}
+int sccl_kp_ring_reduce_two_pass_function(sccl_CUcontext ctx, int dtype, int unroll, sccl_CUfunction *out) {
+  (void)ctx; (void)dtype; (void)unroll;
+  *out = (sccl_CUfunction)&dummy_fn_tok;
+  return 0;
+}
+int sccl_kp_ring_exchange_function(sccl_CUcontext ctx, int unroll, sccl_CUfunction *out) {
+  (void)ctx; (void)unroll;
+  *out = (sccl_CUfunction)&dummy_fn_tok;
+  return 0;
+}
+int sccl_kp_ring_exchange_reduce_function(sccl_CUcontext ctx, int dtype, int unroll, sccl_CUfunction *out) {
+  (void)ctx; (void)dtype; (void)unroll;
+  *out = (sccl_CUfunction)&dummy_fn_tok;
+  return 0;
+}
+int sccl_kp_p2p_function(sccl_CUcontext ctx, int send, int unroll, sccl_CUfunction *out) {
+  (void)ctx; (void)send; (void)unroll;
+  *out = (sccl_CUfunction)&dummy_fn_tok;
+  return 0;
+}
+int sccl_kp_ep_functions(sccl_CUcontext ctx, sccl_CUfunction *dispatch, sccl_CUfunction *combine_xfer,
+                         sccl_CUfunction reduce[SCCL_DT_COUNT]) {
+  (void)ctx;
+  *dispatch = (sccl_CUfunction)&dummy_fn_tok;
+  *combine_xfer = (sccl_CUfunction)&dummy_fn_tok;
+  for (int d = 0; d < SCCL_DT_COUNT; ++d) reduce[d] = (sccl_CUfunction)&dummy_fn_tok;
+  return 0;
+}
+
+sccl_CUresult sccl_kp_launch_allreduce(sccl_CUfunction f, int alg, const sccl_allreduce_args *a,
+                                       unsigned g, unsigned t, sccl_CUstream s) {
+  (void)f; (void)alg; (void)a; (void)g; (void)t; (void)s; return 0;
+}
+sccl_CUresult sccl_kp_launch_allgather(sccl_CUfunction f, const sccl_allgather_args *a,
+                                       unsigned g, unsigned t, sccl_CUstream s) {
+  (void)f; (void)a; (void)g; (void)t; (void)s; return 0;
+}
+sccl_CUresult sccl_kp_launch_scatter(sccl_CUfunction f, const sccl_scatter_args *a,
+                                     unsigned g, unsigned t, sccl_CUstream s) {
+  (void)f; (void)a; (void)g; (void)t; (void)s; return 0;
+}
+sccl_CUresult sccl_kp_launch_fold(sccl_CUfunction f, uint64_t r, int64_t p, uint64_t o,
+                                  int64_t c, int32_t w, unsigned g, unsigned t, sccl_CUstream s) {
+  (void)f; (void)r; (void)p; (void)o; (void)c; (void)w; (void)g; (void)t; (void)s; return 0;
+}
+sccl_CUresult sccl_kp_launch_chain(sccl_CUfunction f, const sccl_chain_args *a,
+                                   unsigned g, unsigned t, sccl_CUstream s) {
+  (void)f; (void)a; (void)g; (void)t; (void)s; return 0;
+}
+sccl_CUresult sccl_kp_launch_link(sccl_CUfunction f, const sccl_link_args *a,
+                                  unsigned g, unsigned t, sccl_CUstream s) {
+  (void)f; (void)a; (void)g; (void)t; (void)s; return 0;
+}
+sccl_CUresult sccl_kp_launch_p2p(sccl_CUfunction f, const sccl_p2p_args *a,
+                                 unsigned g, unsigned t, sccl_CUstream s) {
+  (void)f; (void)a; (void)g; (void)t; (void)s; return 0;
+}
+sccl_CUresult sccl_kp_launch_ep(sccl_CUfunction f, const sccl_ep_args *a,
+                                unsigned g, unsigned t, sccl_CUstream s) {
+  const sccl_cuda *cu = sccl_cuda_get();
+  sccl_ep_args copy = *a;
+  void *params[] = {&copy};
+  return cu->LaunchKernel(f, g, 1, 1, t, 1, 1, 0, s, params, NULL);
+}
+sccl_CUresult sccl_kp_launch_ep_cooperative(sccl_CUfunction f, const sccl_ep_args *a,
+                                            unsigned g, unsigned t, sccl_CUstream s) {
+  const sccl_cuda *cu = sccl_cuda_get();
+  if (!cu || !cu->LaunchCooperativeKernel) return 801;
+  sccl_ep_args copy = *a;
+  void *params[] = {&copy};
+  return cu->LaunchCooperativeKernel(f, g, 1, 1, t, 1, 1, 0, s, params);
+}
+"""
+
+WORKER_SCRIPT = r"""
+import ctypes, json, os, sys
+from pathlib import Path
+
+mode, world, rank, uid_file, lib_path, fake_cuda_path = sys.argv[1:]
+world, rank = int(world), int(rank)
+
+fake_cuda = ctypes.CDLL(fake_cuda_path, mode=ctypes.RTLD_GLOBAL)
+fake_cuda.sccl_fake_cuda_set_capture.argtypes = [ctypes.c_int]
+fake_cuda.sccl_fake_cuda_coop_launches.restype = ctypes.c_int
+
+lib = ctypes.CDLL(lib_path)
+
+class UniqueId(ctypes.Structure):
+    _fields_ = [("internal", ctypes.c_ubyte * 128)]
+
+lib.ncclGetUniqueId.argtypes = [ctypes.POINTER(UniqueId)]
+lib.ncclGetUniqueId.restype = ctypes.c_int
+lib.ncclCommInitRank.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, UniqueId, ctypes.c_int]
+lib.ncclCommInitRank.restype = ctypes.c_int
+lib.ncclCommDestroy.argtypes = [ctypes.c_void_p]
+lib.ncclCommDestroy.restype = ctypes.c_int
+lib.ncclCommAbort.argtypes = [ctypes.c_void_p]
+lib.ncclCommAbort.restype = ctypes.c_int
+lib.ncclGetLastError.argtypes = [ctypes.c_void_p]
+lib.ncclGetLastError.restype = ctypes.c_char_p
+lib.ncclAllReduce.argtypes = [
+    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p
+]
+lib.ncclAllReduce.restype = ctypes.c_int
+lib.ncclSend.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+lib.ncclSend.restype = ctypes.c_int
+lib.ncclRecv.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+lib.ncclRecv.restype = ctypes.c_int
+lib.ncclGroupStart.argtypes = []
+lib.ncclGroupStart.restype = ctypes.c_int
+lib.ncclGroupEnd.argtypes = []
+lib.ncclGroupEnd.restype = ctypes.c_int
+lib.sirclSetWaitRegime.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+lib.sirclSetWaitRegime.restype = ctypes.c_int
+lib.sirclGetReceipt.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+lib.sirclGetReceipt.restype = ctypes.c_int
+lib.sirclEpWorkspaceBytes.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_size_t]
+lib.sirclEpWorkspaceBytes.restype = ctypes.c_size_t
+lib.sirclEpDispatch.argtypes = [
+    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_size_t,
+    ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+]
+lib.sirclEpDispatch.restype = ctypes.c_int
+lib.sirclEpCombine.argtypes = [
+    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int,
+    ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+]
+lib.sirclEpCombine.restype = ctypes.c_int
+
+uid = UniqueId()
+uid_path = Path(uid_file)
+if rank == 0:
+    rc = lib.ncclGetUniqueId(ctypes.byref(uid))
+    assert rc == 0, f"GetUniqueId failed: {rc}"
+    tmp = uid_path.with_suffix(".tmp")
+    tmp.write_bytes(ctypes.string_at(ctypes.byref(uid), 128))
+    tmp.replace(uid_path)
+else:
+    import time
+    while not uid_path.exists():
+        time.sleep(0.01)
+    raw_uid = uid_path.read_bytes()
+    assert len(raw_uid) == 128
+    ctypes.memmove(ctypes.byref(uid), raw_uid, 128)
+
+comm = ctypes.c_void_p()
+rc = lib.ncclCommInitRank(ctypes.byref(comm), world, uid, rank)
+assert rc == 0, f"rank {rank} init failed: rc={rc} err={lib.ncclGetLastError(None)}"
+
+def read_receipt(handle):
+    need = ctypes.c_size_t(0)
+    assert lib.sirclGetReceipt(handle, None, 0, ctypes.byref(need)) == 0
+    buf = ctypes.create_string_buffer(need.value)
+    assert lib.sirclGetReceipt(handle, buf, need.value, ctypes.byref(need)) == 0
+    return json.loads(buf.value.decode("utf-8"))
+
+if mode == "capture_abort":
+    fake_cuda.sccl_fake_cuda_set_capture(1)
+    # Graph-only communicator: call AllReduce only while capturing (never eagerly).
+    rc = lib.ncclAllReduce(0x1000, 0x2000, 64, 7, 0, comm, 0x100)
+    assert rc == 0, f"captured AllReduce failed: {rc} {lib.ncclGetLastError(comm)}"
+    fake_cuda.sccl_fake_cuda_set_capture(0)
+    # Wait until every rank has captured before any rank triggers ncclCommAbort (which propagates
+    # a peer abort over the transport).
+    import time
+    (uid_path.parent / f"captured-{rank}").write_text("1")
+    for r in range(world):
+        while not (uid_path.parent / f"captured-{r}").exists():
+            time.sleep(0.005)
+    rc = lib.ncclCommAbort(comm)
+    assert rc == 0, f"ncclCommAbort failed: {rc}"
+    # Create a single-rank communicator to inspect quarantined_bytes (triggers quarantine_reclaim too).
+    uid2 = UniqueId()
+    assert lib.ncclGetUniqueId(ctypes.byref(uid2)) == 0
+    comm2 = ctypes.c_void_p()
+    assert lib.ncclCommInitRank(ctypes.byref(comm2), 1, uid2, 0) == 0
+    receipt = read_receipt(comm2)
+    assert receipt["quarantined_bytes"] > 0, f"expected quarantined_bytes > 0, got {receipt}"
+    assert lib.ncclCommDestroy(comm2) == 0
+    print(f"rank {rank}: capture_abort quarantined_bytes={receipt['quarantined_bytes']}")
+
+elif mode == "mixed_group":
+    # Order A: P2P queued first, then collective on same comm/stream -> MUST fail with ncclInvalidUsage (5).
+    peer = 1 - rank
+    assert lib.ncclGroupStart() == 0
+    assert lib.ncclSend(0x1000, 16, 7, peer, comm, 0x100) == 0
+    rc_coll = lib.ncclAllReduce(0x1000, 0x2000, 16, 7, 0, comm, 0x100)
+    err_coll = lib.ncclGetLastError(comm).decode("utf-8")
+    assert rc_coll == 5, f"expected ncclInvalidUsage(5), got {rc_coll} ({err_coll})"
+    assert "cannot launch a collective after queued ncclSend/ncclRecv" in err_coll, err_coll
+    rc_end = lib.ncclGroupEnd()
+    assert rc_end == 5, f"expected GroupEnd=5, got {rc_end}"
+
+    # Order B: collective first, then P2P -> preserves submission order and succeeds.
+    assert lib.ncclGroupStart() == 0
+    assert lib.ncclAllReduce(0x1000, 0x2000, 16, 7, 0, comm, 0x100) == 0
+    assert lib.ncclSend(0x1000, 16, 7, peer, comm, 0x100) == 0
+    assert lib.ncclRecv(0x2000, 16, 7, peer, comm, 0x100) == 0
+    assert lib.ncclGroupEnd() == 0
+
+    # Also verify atomic wait-regime transitions + growable JSON receipt.
+    assert lib.sirclSetWaitRegime(comm, b"serving") == 0
+    r_serving = read_receipt(comm)
+    assert r_serving["wait_regime"] == "serving"
+    assert lib.sirclSetWaitRegime(comm, b"startup") == 0
+    r_startup = read_receipt(comm)
+    assert r_startup["wait_regime"] == "startup"
+    assert r_startup["healthy"] is True
+
+    assert lib.ncclCommDestroy(comm) == 0
+    print(f"rank {rank}: mixed_group ok")
+
+elif mode in ("ep_coop_ok", "ep_coop_disabled", "ep_coop_low_sm"):
+    ws_bytes = lib.sirclEpWorkspaceBytes(world, 16, 64)
+    assert ws_bytes > 0
+    before = fake_cuda.sccl_fake_cuda_coop_launches()
+    rc_d = lib.sirclEpDispatch(
+        0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0x6000, 0x7000, 0x8000,
+        ws_bytes, 4, 16, 64, 2, world * 2, comm, 0x100
+    )
+    err_d = lib.ncclGetLastError(comm).decode("utf-8") if rc_d else ""
+    rc_c = lib.sirclEpCombine(
+        0x4000, 0x9000, 0x8000, ws_bytes, 4, 16, 32, 9, comm, 0x100
+    )
+    err_c = lib.ncclGetLastError(comm).decode("utf-8") if rc_c else ""
+    after = fake_cuda.sccl_fake_cuda_coop_launches()
+    if mode == "ep_coop_ok":
+        assert rc_d == 0, f"dispatch failed: {rc_d} {err_d}"
+        assert rc_c == 0, f"combine failed: {rc_c} {err_c}"
+        assert after - before == 2, f"expected 2 cooperative launches, got {after - before}"
+    elif mode == "ep_coop_disabled":
+        assert rc_d == 5 and "cooperative co-scheduling unavailable" in err_d, f"{rc_d} {err_d}"
+        assert rc_c == 5 and "cooperative co-scheduling unavailable" in err_c, f"{rc_c} {err_c}"
+        assert after == before
+    elif mode == "ep_coop_low_sm":
+        assert rc_d == 5 and "cannot guarantee co-residency" in err_d, f"{rc_d} {err_d}"
+        assert rc_c == 5 and "cannot guarantee co-residency" in err_c, f"{rc_c} {err_c}"
+        assert after == before
+    assert lib.ncclCommDestroy(comm) == 0
+    print(f"rank {rank}: {mode} ok (coop_delta={after - before})")
+"""
+
+
+class LibsirclHardeningTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if sys.platform != "linux":
+            raise unittest.SkipTest("libsircl C library hardening tests run on Linux/WSL")
+        cls.tmp = tempfile.TemporaryDirectory(prefix="libsircl-hardening-")
+        tmp = Path(cls.tmp.name)
+        cls.fake_cuda_dir = tmp / "fake-cuda"
+        cls.fake_cuda_dir.mkdir()
+        cls.fake_cuda = cls.fake_cuda_dir / "libcuda.so.1"
+        cls.lib = tmp / "libsircl_test.so"
+        cls.worker = tmp / "worker.py"
+        cls.worker.write_text(WORKER_SCRIPT, encoding="utf-8")
+
+        kp_stub = tmp / "kp_stub.c"
+        kp_stub.write_text(KP_STUB_C, encoding="utf-8")
+
+        cc = os.environ.get("CC", "cc")
+        version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        cflags = [
+            "-std=c11", "-O2", "-g", "-fPIC", "-Wall", "-Wextra", "-Werror",
+            "-Wno-format-truncation", "-pthread",
+        ]
+        cppflags = [
+            f"-I{ROOT / 'include'}", f"-I{ROOT / 'src'}",
+            "-DLIBSIRCL_CPU_ONLY", "-DNCCL_OS_LINUX",
+            f'-DLIBSIRCL_VERSION="{version}"', "-DSCCL_P2P_LOCAL_FEATURES",
+        ]
+
+        subprocess.run(
+            [cc, "-std=c11", "-O2", "-fPIC", "-Wall", "-Wextra", "-Werror", "-fvisibility=hidden",
+             "-shared", "-Wl,-soname,libcuda.so.1", "-o", str(cls.fake_cuda), str(ROOT / "tests/fake_cuda.c")],
+            check=True,
+        )
+
+        objs = []
+        for src in (
+            "src/api.c", "src/bootstrap.c", "src/stubs.c", "src/aliases.c",
+            "src/device_api.c", "src/engine.c", "src/cuda_api.c",
+        ):
+            obj = tmp / f"{Path(src).stem}.o"
+            subprocess.run([cc, *cppflags, *cflags, "-c", str(ROOT / src), "-o", str(obj)], check=True)
+            objs.append(str(obj))
+
+        kp_obj = tmp / "kp_stub.o"
+        subprocess.run([cc, *cppflags, *cflags, "-c", str(kp_stub), "-o", str(kp_obj)], check=True)
+        objs.append(str(kp_obj))
+
+        for src in ("src/transport/proxy_hw.c", "src/transport/p2p_hw.c", "src/transport/verbs_dl.c"):
+            obj = tmp / f"{Path(src).stem}.o"
+            subprocess.run([cc, *cflags, "-c", str(ROOT / src), "-o", str(obj)], check=True)
+            objs.append(str(obj))
+
+        for src in ("src/transport/proxy_emu.c", "src/transport/p2p_emu.c", "src/transport/shm_verbs.c"):
+            obj = tmp / f"{Path(src).stem}.o"
+            subprocess.run(
+                [cc, f"-I{ROOT / 'src/transport/fake_verbs'}", f"-I{ROOT / 'src/transport'}",
+                 *cflags, "-c", str(ROOT / src), "-o", str(obj)],
+                check=True,
+            )
+            objs.append(str(obj))
+
+        subprocess.run(
+            [cc, "-shared", "-pthread", f"-Wl,--version-script={ROOT / 'exports.map'}",
+             "-o", str(cls.lib), *objs, "-ldl"],
+            check=True,
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        if hasattr(cls, "tmp"):
+            cls.tmp.cleanup()
+
+    def _run_group(self, mode: str, world: int, extra_env: dict[str, str] | None = None):
+        with tempfile.TemporaryDirectory(prefix=f"sircl-hard-{mode}-") as d:
+            uid_file = Path(d) / "uid.bin"
+            fabric = f"/sircl-emu-hard-{os.getpid()}-{mode}"
+            base_env = dict(os.environ)
+            base_env["LD_LIBRARY_PATH"] = f"{self.fake_cuda_dir}:{base_env.get('LD_LIBRARY_PATH', '')}"
+            base_env["LIBSIRCL_TRANSPORT"] = "emulation"
+            base_env["SIRCL_EMU_FABRIC"] = fabric
+            base_env["SIRCL_BOOTSTRAP_ADDR"] = "127.0.0.1"
+            if extra_env:
+                base_env.update(extra_env)
+            procs = [
+                subprocess.Popen(
+                    [sys.executable, str(self.worker), mode, str(world), str(rank),
+                     str(uid_file), str(self.lib), str(self.fake_cuda)],
+                    env=base_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                for rank in range(world)
+            ]
+            results = [p.communicate(timeout=30) for p in procs]
+            shm = Path("/dev/shm") / fabric.lstrip("/")
+            shm.unlink(missing_ok=True)
+            for rank, (p, (out, err)) in enumerate(zip(procs, results)):
+                self.assertEqual(p.returncode, 0, f"mode={mode} rank={rank} stdout={out!r} stderr={err!r}")
+            return [out for out, _ in results]
+
+    def test_captured_communicator_abort_quarantines_memory(self):
+        outputs = self._run_group("capture_abort", world=2)
+        for out in outputs:
+            self.assertIn("capture_abort quarantined_bytes=", out)
+
+    def test_mixed_group_p2p_and_collective_ordering_guard(self):
+        outputs = self._run_group("mixed_group", world=2)
+        for out in outputs:
+            self.assertIn("mixed_group ok", out)
+
+    def test_ep_cooperative_launch_succeeds_and_fails_closed_when_unsupported(self):
+        out_ok = self._run_group(
+            "ep_coop_ok",
+            world=3,
+            extra_env={
+                "LIBSIRCL_P2P_CHANNELS": "on",
+                "FAKE_CUDA_COOPERATIVE_LAUNCH": "1",
+                "FAKE_CUDA_SM_COUNT": "48",
+                "FAKE_CUDA_MAX_ACTIVE_BLOCKS": "2",
+            },
+        )
+        for out in out_ok:
+            self.assertIn("ep_coop_ok ok (coop_delta=2)", out)
+
+        out_dis = self._run_group(
+            "ep_coop_disabled",
+            world=3,
+            extra_env={
+                "LIBSIRCL_P2P_CHANNELS": "on",
+                "FAKE_CUDA_COOPERATIVE_LAUNCH": "0",
+            },
+        )
+        for out in out_dis:
+            self.assertIn("ep_coop_disabled ok (coop_delta=0)", out)
+
+        out_low = self._run_group(
+            "ep_coop_low_sm",
+            world=3,
+            extra_env={
+                "LIBSIRCL_P2P_CHANNELS": "on",
+                "FAKE_CUDA_COOPERATIVE_LAUNCH": "1",
+                "FAKE_CUDA_SM_COUNT": "2",
+                "FAKE_CUDA_MAX_ACTIVE_BLOCKS": "1",
+            },
+        )
+        for out in out_low:
+            self.assertIn("ep_coop_low_sm ok (coop_delta=0)", out)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
