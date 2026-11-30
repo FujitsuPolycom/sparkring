@@ -224,6 +224,13 @@ if mode == "capture_abort":
     rc = lib.ncclAllReduce(0x1000, 0x2000, 64, 7, 0, comm, 0x100)
     assert rc == 0, f"captured AllReduce failed: {rc} {lib.ncclGetLastError(comm)}"
     fake_cuda.sccl_fake_cuda_set_capture(0)
+    # Wait until every rank has captured before any rank triggers ncclCommAbort (which propagates
+    # a peer abort over the transport).
+    import time
+    (uid_path.parent / f"captured-{rank}").write_text("1")
+    for r in range(world):
+        while not (uid_path.parent / f"captured-{r}").exists():
+            time.sleep(0.005)
     rc = lib.ncclCommAbort(comm)
     assert rc == 0, f"ncclCommAbort failed: {rc}"
     # Create a single-rank communicator to inspect quarantined_bytes (triggers quarantine_reclaim too).
