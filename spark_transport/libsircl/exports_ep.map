@@ -1,0 +1,4 @@
+{
+  global: sirclEpWorkspaceBytes; sirclEpDispatch; sirclEpCombine;
+  local: *;
+};

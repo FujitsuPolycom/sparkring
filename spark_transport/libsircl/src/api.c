@@ -10,6 +10,7 @@
 #include "bootstrap.h"
 #include "engine.h"
 #include "sircl.h"
+#include "sircl_p2p_bridge.h"
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
@@ -1073,40 +1074,19 @@ ncclResult_t sirclGetReceipt(ncclComm_t handle, char *out, size_t length, size_t
   return result == ncclSuccess ? result : fail(result, "sirclGetReceipt: no SIRCL session on this communicator");
 }
 
-size_t sirclEpWorkspaceBytes(int world, int max_tokens, size_t hidden_bytes) {
-  return sccl_engine_ep_workspace_bytes(world, max_tokens, hidden_bytes);
-}
-
-ncclResult_t sirclEpDispatch(const void *hidden_in, const int *topk_ids_in, const float *topk_weights_in,
-                             void *hidden_out, int *topk_ids_out, float *topk_weights_out, int *recv_counts_out,
-                             void *workspace, size_t workspace_bytes, int num_tokens, int max_tokens,
-                             size_t hidden_bytes, int top_k, int num_experts, ncclComm_t handle, cudaStream_t stream) {
+ncclResult_t sirclP2pChannelExec(ncclComm_t handle, cudaStream_t stream, const char *op_name, ncclDataType_t datatype,
+                                 int min_world, int require_all_peers, unsigned counter_slot,
+                                 sircl_p2p_channel_fn fn, void *user_ctx) {
   CHECK_PROCESS();
+  const char *what = op_name && *op_name ? op_name : "sirclP2pChannelExec";
+  if (!fn) return refuse(ncclInvalidArgument, "sirclP2pChannelExec: callback is NULL");
   struct ncclComm *comm = acquire(handle);
-  if (!comm) return refuse(ncclInvalidArgument, "sirclEpDispatch: unknown communicator handle");
+  if (!comm) return refuse(ncclInvalidArgument, "sirclP2pChannelExec: unknown communicator handle");
   char message[512] = {0};
-  ncclResult_t result = collective_enqueue_ready(comm, stream, "sirclEpDispatch", ncclUint8, ncclSum, message,
-                                                 sizeof message);
+  ncclResult_t result = collective_enqueue_ready(comm, stream, what, datatype, ncclSum, message, sizeof message);
   if (result == ncclSuccess)
-    result = sccl_engine_ep_dispatch(comm->engine, hidden_in, topk_ids_in, topk_weights_in, hidden_out, topk_ids_out,
-                                     topk_weights_out, recv_counts_out, workspace, workspace_bytes, num_tokens,
-                                     max_tokens, hidden_bytes, top_k, num_experts, stream, message, sizeof message);
-  release(comm);
-  return result == ncclSuccess ? result : refuse(result, message);
-}
-
-ncclResult_t sirclEpCombine(const void *expert_out_in, void *hidden_out, void *workspace, size_t workspace_bytes,
-                            int num_tokens, int max_tokens, size_t hidden_dim, ncclDataType_t datatype,
-                            ncclComm_t handle, cudaStream_t stream) {
-  CHECK_PROCESS();
-  struct ncclComm *comm = acquire(handle);
-  if (!comm) return refuse(ncclInvalidArgument, "sirclEpCombine: unknown communicator handle");
-  char message[512] = {0};
-  ncclResult_t result = collective_enqueue_ready(comm, stream, "sirclEpCombine", datatype, ncclSum, message,
-                                                 sizeof message);
-  if (result == ncclSuccess)
-    result = sccl_engine_ep_combine(comm->engine, expert_out_in, hidden_out, workspace, workspace_bytes, num_tokens,
-                                    max_tokens, hidden_dim, datatype, stream, message, sizeof message);
+    result = sccl_engine_p2p_channel_exec(comm->engine, stream, what, min_world, require_all_peers, counter_slot, fn,
+                                          user_ctx, message, sizeof message);
   release(comm);
   return result == ncclSuccess ? result : refuse(result, message);
 }

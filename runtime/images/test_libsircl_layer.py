@@ -330,4 +330,4 @@ def test_the_committed_source_holds_the_pack_sources_and_architectures_the_layer
     assert not [path for path in files if path.endswith(".fatbin")]
     # The fail-stop mode the transport requires: the engine reads LIBSIRCL_FAIL_STOP, so a library built from
     # the tree names it, NUL-terminated, among its strings (libsircl.has_fail_stop).
-    assert b'sccl_env("LIBSIRCL_FAIL_STOP")' in files["src/engine.c"]
+    assert b'sccl_env("LIBSIRCL_FAIL_STOP")' in files["src/engine_env.c"]

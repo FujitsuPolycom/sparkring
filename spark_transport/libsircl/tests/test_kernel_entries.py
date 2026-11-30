@@ -34,7 +34,7 @@ class KernelEntries(unittest.TestCase):
     def test_every_entry_the_loader_names_is_in_every_cubin(self):
         result = run()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("are defined in every cubin of the 4 packs", result.stdout)
+        self.assertIn("are defined in every cubin of the 4 core packs + 1 EP pack", result.stdout)
 
     def test_a_missing_entry_fails_and_is_named(self):
         for name in ("sircl_twoshot_bf16_w8", "sircl_fold_d11_o4", "sircl_chain_f16_u3", "sircl_ring_gather_u8",

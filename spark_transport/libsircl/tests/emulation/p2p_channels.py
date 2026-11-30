@@ -100,20 +100,22 @@ def bind(lib):
     lib.ncclCommGetAsyncError.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
     lib.ncclCommDestroy.argtypes = [ctypes.c_void_p]
     lib.ncclCommAbort.argtypes = [ctypes.c_void_p]
-    if hasattr(lib, "sirclEpWorkspaceBytes"):
-        lib.sirclEpWorkspaceBytes.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_size_t]
-        lib.sirclEpWorkspaceBytes.restype = ctypes.c_size_t
-        lib.sirclEpDispatch.argtypes = [
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
-            ctypes.c_int, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
-        ]
-        lib.sirclEpDispatch.restype = ctypes.c_int
-        lib.sirclEpCombine.argtypes = [
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
-            ctypes.c_int, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
-        ]
-        lib.sirclEpCombine.restype = ctypes.c_int
+
+
+def bind_ep(ep_lib):
+    ep_lib.sirclEpWorkspaceBytes.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_size_t]
+    ep_lib.sirclEpWorkspaceBytes.restype = ctypes.c_size_t
+    ep_lib.sirclEpDispatch.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
+        ctypes.c_int, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    ep_lib.sirclEpDispatch.restype = ctypes.c_int
+    ep_lib.sirclEpCombine.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
+        ctypes.c_int, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    ep_lib.sirclEpCombine.restype = ctypes.c_int
 
 
 def channel_peers(layout: str, world: int, rank: int) -> set:
@@ -345,6 +347,9 @@ def run_rank(args) -> int:
         return 0 if all(ok for _, ok, _ in checks) else 1
 
     if args.case == "ep":
+        ep_path = Path(args.library).with_name("libsircl_ep.so")
+        ep_lib = ctypes.CDLL(str(ep_path))
+        bind_ep(ep_lib)
         num_experts = world * 8
         local_e = num_experts // world
         top_k = 4
@@ -405,7 +410,7 @@ def run_rank(args) -> int:
             n_tok = counts[rank % len(counts)]
             max_tok = max(counts)
             hidden_bytes = hidden_dim * torch.empty((), dtype=td).element_size()
-            ws_bytes = int(lib.sirclEpWorkspaceBytes(world, max_tok, hidden_bytes))
+            ws_bytes = int(ep_lib.sirclEpWorkspaceBytes(world, max_tok, hidden_bytes))
             ws = torch.empty(ws_bytes, dtype=torch.uint8, device="cuda")
             h_in, ids_in, wts_in = make_ep_inputs(2000 + idx * 100 + rank, n_tok, td, all_local=all_local)
             total_rows = world * max_tok
@@ -415,7 +420,7 @@ def run_rank(args) -> int:
             recv_counts = torch.full((world,), -1, dtype=torch.int32, device="cuda")
             comb_out = torch.empty((n_tok, hidden_dim), dtype=td, device="cuda")
             torch.cuda.synchronize()
-            c1 = lib.sirclEpDispatch(
+            c1 = ep_lib.sirclEpDispatch(
                 ctypes.c_void_p(h_in.data_ptr() if n_tok else 0),
                 ctypes.c_void_p(ids_in.data_ptr() if n_tok else 0),
                 ctypes.c_void_p(wts_in.data_ptr() if n_tok else 0),
@@ -428,7 +433,7 @@ def run_rank(args) -> int:
             )
             with torch.cuda.stream(stream):
                 expert_out = run_expert(h_out, ids_out, wts_out, td)
-            c2 = lib.sirclEpCombine(
+            c2 = ep_lib.sirclEpCombine(
                 ctypes.c_void_p(expert_out.data_ptr()),
                 ctypes.c_void_p(comb_out.data_ptr() if n_tok else 0),
                 ctypes.c_void_p(ws.data_ptr()),
@@ -446,7 +451,7 @@ def run_rank(args) -> int:
         g_tok = 8
         g_td, g_dt = torch.bfloat16, BF16
         g_hbytes = hidden_dim * 2
-        g_ws_bytes = int(lib.sirclEpWorkspaceBytes(world, g_tok, g_hbytes))
+        g_ws_bytes = int(ep_lib.sirclEpWorkspaceBytes(world, g_tok, g_hbytes))
         g_ws = torch.empty(g_ws_bytes, dtype=torch.uint8, device="cuda")
         g_hin = torch.zeros((g_tok, hidden_dim), dtype=g_td, device="cuda")
         g_ids = torch.zeros((g_tok, top_k), dtype=torch.int32, device="cuda")
@@ -460,7 +465,7 @@ def run_rank(args) -> int:
         torch.cuda.synchronize()
         ep_graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(ep_graph, stream=stream):
-            gc1 = lib.sirclEpDispatch(
+            gc1 = ep_lib.sirclEpDispatch(
                 ctypes.c_void_p(g_hin.data_ptr()), ctypes.c_void_p(g_ids.data_ptr()),
                 ctypes.c_void_p(g_wts.data_ptr()), ctypes.c_void_p(g_hout.data_ptr()),
                 ctypes.c_void_p(g_idsout.data_ptr()), ctypes.c_void_p(g_wtsout.data_ptr()),
@@ -468,7 +473,7 @@ def run_rank(args) -> int:
                 g_ws_bytes, g_tok, g_tok, g_hbytes, top_k, num_experts, comm, handle,
             )
             g_exp = run_expert(g_hout, g_idsout, g_wtsout, g_td)
-            gc2 = lib.sirclEpCombine(
+            gc2 = ep_lib.sirclEpCombine(
                 ctypes.c_void_p(g_exp.data_ptr()), ctypes.c_void_p(g_comb.data_ptr()),
                 ctypes.c_void_p(g_ws.data_ptr()), g_ws_bytes, g_tok, g_tok, hidden_dim, g_dt, comm, handle,
             )

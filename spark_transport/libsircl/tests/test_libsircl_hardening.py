@@ -81,14 +81,6 @@ int sccl_kp_p2p_function(sccl_CUcontext ctx, int send, int unroll, sccl_CUfuncti
   *out = (sccl_CUfunction)&dummy_fn_tok;
   return 0;
 }
-int sccl_kp_ep_functions(sccl_CUcontext ctx, sccl_CUfunction *dispatch, sccl_CUfunction *combine_xfer,
-                         sccl_CUfunction reduce[SCCL_DT_COUNT]) {
-  (void)ctx;
-  *dispatch = (sccl_CUfunction)&dummy_fn_tok;
-  *combine_xfer = (sccl_CUfunction)&dummy_fn_tok;
-  for (int d = 0; d < SCCL_DT_COUNT; ++d) reduce[d] = (sccl_CUfunction)&dummy_fn_tok;
-  return 0;
-}
 
 sccl_CUresult sccl_kp_launch_allreduce(sccl_CUfunction f, int alg, const sccl_allreduce_args *a,
                                        unsigned g, unsigned t, sccl_CUstream s) {
@@ -118,14 +110,33 @@ sccl_CUresult sccl_kp_launch_p2p(sccl_CUfunction f, const sccl_p2p_args *a,
                                  unsigned g, unsigned t, sccl_CUstream s) {
   (void)f; (void)a; (void)g; (void)t; (void)s; return 0;
 }
-sccl_CUresult sccl_kp_launch_ep(sccl_CUfunction f, const sccl_ep_args *a,
+"""
+
+EP_PACK_STUB_C = r"""
+#include "ep_pack.h"
+
+static const char stub_hash[] = "0000000000000000000000000000000000000000000000000000000000000000";
+static int dummy_ep_tok;
+
+const char *sccl_ep_kp_error(void) { return "no error"; }
+const char *sccl_ep_kp_hash(void) { return stub_hash; }
+int sccl_ep_kp_load(sccl_CUcontext ctx) { (void)ctx; return 0; }
+int sccl_ep_kp_functions(sccl_CUcontext ctx, sccl_CUfunction *dispatch, sccl_CUfunction *combine_xfer,
+                         sccl_CUfunction reduce[SCCL_EP_DT_COUNT]) {
+  (void)ctx;
+  *dispatch = (sccl_CUfunction)&dummy_ep_tok;
+  *combine_xfer = (sccl_CUfunction)&dummy_ep_tok;
+  for (int d = 0; d < SCCL_EP_DT_COUNT; ++d) reduce[d] = (sccl_CUfunction)&dummy_ep_tok;
+  return 0;
+}
+sccl_CUresult sccl_ep_kp_launch(sccl_CUfunction f, const sccl_ep_args *a,
                                 unsigned g, unsigned t, sccl_CUstream s) {
   const sccl_cuda *cu = sccl_cuda_get();
   sccl_ep_args copy = *a;
   void *params[] = {&copy};
   return cu->LaunchKernel(f, g, 1, 1, t, 1, 1, 0, s, params, NULL);
 }
-sccl_CUresult sccl_kp_launch_ep_cooperative(sccl_CUfunction f, const sccl_ep_args *a,
+sccl_CUresult sccl_ep_kp_launch_cooperative(sccl_CUfunction f, const sccl_ep_args *a,
                                             unsigned g, unsigned t, sccl_CUstream s) {
   const sccl_cuda *cu = sccl_cuda_get();
   if (!cu || !cu->LaunchCooperativeKernel) return 801;
@@ -139,7 +150,7 @@ WORKER_SCRIPT = r"""
 import ctypes, json, os, sys
 from pathlib import Path
 
-mode, world, rank, uid_file, lib_path, fake_cuda_path = sys.argv[1:]
+mode, world, rank, uid_file, lib_path, ep_lib_path, fake_cuda_path = sys.argv[1:]
 world, rank = int(world), int(rank)
 
 fake_cuda = ctypes.CDLL(fake_cuda_path, mode=ctypes.RTLD_GLOBAL)
@@ -147,6 +158,7 @@ fake_cuda.sccl_fake_cuda_set_capture.argtypes = [ctypes.c_int]
 fake_cuda.sccl_fake_cuda_coop_launches.restype = ctypes.c_int
 
 lib = ctypes.CDLL(lib_path)
+ep_lib = ctypes.CDLL(ep_lib_path)
 
 class UniqueId(ctypes.Structure):
     _fields_ = [("internal", ctypes.c_ubyte * 128)]
@@ -177,19 +189,19 @@ lib.sirclSetWaitRegime.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 lib.sirclSetWaitRegime.restype = ctypes.c_int
 lib.sirclGetReceipt.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
 lib.sirclGetReceipt.restype = ctypes.c_int
-lib.sirclEpWorkspaceBytes.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_size_t]
-lib.sirclEpWorkspaceBytes.restype = ctypes.c_size_t
-lib.sirclEpDispatch.argtypes = [
+ep_lib.sirclEpWorkspaceBytes.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_size_t]
+ep_lib.sirclEpWorkspaceBytes.restype = ctypes.c_size_t
+ep_lib.sirclEpDispatch.argtypes = [
     ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
     ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_size_t,
     ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
 ]
-lib.sirclEpDispatch.restype = ctypes.c_int
-lib.sirclEpCombine.argtypes = [
+ep_lib.sirclEpDispatch.restype = ctypes.c_int
+ep_lib.sirclEpCombine.argtypes = [
     ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int,
     ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
 ]
-lib.sirclEpCombine.restype = ctypes.c_int
+ep_lib.sirclEpCombine.restype = ctypes.c_int
 
 uid = UniqueId()
 uid_path = Path(uid_file)
@@ -275,15 +287,15 @@ elif mode == "mixed_group":
     print(f"rank {rank}: mixed_group ok")
 
 elif mode in ("ep_coop_ok", "ep_coop_disabled", "ep_coop_low_sm"):
-    ws_bytes = lib.sirclEpWorkspaceBytes(world, 16, 64)
+    ws_bytes = ep_lib.sirclEpWorkspaceBytes(world, 16, 64)
     assert ws_bytes > 0
     before = fake_cuda.sccl_fake_cuda_coop_launches()
-    rc_d = lib.sirclEpDispatch(
+    rc_d = ep_lib.sirclEpDispatch(
         0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0x6000, 0x7000, 0x8000,
         ws_bytes, 4, 16, 64, 2, world * 2, comm, 0x100
     )
     err_d = lib.ncclGetLastError(comm).decode("utf-8") if rc_d else ""
-    rc_c = lib.sirclEpCombine(
+    rc_c = ep_lib.sirclEpCombine(
         0x4000, 0x9000, 0x8000, ws_bytes, 4, 16, 32, 9, comm, 0x100
     )
     err_c = lib.ncclGetLastError(comm).decode("utf-8") if rc_c else ""
@@ -302,6 +314,91 @@ elif mode in ("ep_coop_ok", "ep_coop_disabled", "ep_coop_low_sm"):
         assert after == before
     assert lib.ncclCommDestroy(comm) == 0
     print(f"rank {rank}: {mode} ok (coop_delta={after - before})")
+
+elif mode in ("multi_comm_shared", "multi_comm_dedicated"):
+    import time
+
+    def thread_count():
+        return len(os.listdir("/proc/self/task"))
+
+    # Destroy the initial comm created by the harness so we measure clean baseline -> 4 comms -> 0 comms.
+    assert lib.ncclCommDestroy(comm) == 0
+    # Let kernel /proc/self/task finish reaping threads from the destroyed initial comm (notably under ASan).
+    prev_t = thread_count()
+    for _ in range(30):
+        time.sleep(0.01)
+        cur_t = thread_count()
+        if cur_t == prev_t:
+            break
+        prev_t = cur_t
+    base_threads = prev_t
+
+    comms = []
+    counts_after = []
+    for idx in range(4):
+        u_path = uid_path.parent / f"uid_multi_{idx}.bin"
+        u = UniqueId()
+        if rank == 0:
+            assert lib.ncclGetUniqueId(ctypes.byref(u)) == 0
+            tmp_u = u_path.with_suffix(".tmp")
+            tmp_u.write_bytes(ctypes.string_at(ctypes.byref(u), 128))
+            tmp_u.replace(u_path)
+        else:
+            while not u_path.exists():
+                time.sleep(0.005)
+            raw_u = u_path.read_bytes()
+            assert len(raw_u) == 128
+            ctypes.memmove(ctypes.byref(u), raw_u, 128)
+        c = ctypes.c_void_p()
+        rc = lib.ncclCommInitRank(ctypes.byref(c), world, u, rank)
+        assert rc == 0, f"rank {rank} comm {idx} init failed: rc={rc} err={lib.ncclGetLastError(None)}"
+        comms.append(c)
+        counts_after.append(thread_count())
+
+    # Exercise collectives + EP on all 4 communicators concurrently sharing the progress runtime.
+    ws_bytes = ep_lib.sirclEpWorkspaceBytes(world, 8, 64)
+    for idx, c in enumerate(comms):
+        assert lib.ncclAllReduce(0x1000, 0x2000, 16, 7, 0, c, 0x100) == 0
+        rc_d = ep_lib.sirclEpDispatch(
+            0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0x6000, 0x7000, 0x8000,
+            ws_bytes, 4, 8, 64, 2, world * 2, c, 0x100
+        )
+        assert rc_d == 0, f"comm {idx} dispatch failed: {rc_d} {lib.ncclGetLastError(c)}"
+
+    peak_threads = thread_count()
+    # Rank 0 owns 1 TCP bootstrap root thread per live UniqueId; non-root ranks own 0.
+    # Comparing peak_threads - counts_after[0] isolates per-communicator growth from one-time threads.
+    per_comm_bootstrap = 1 if rank == 0 else 0
+    growth = peak_threads - counts_after[0]
+    if mode == "multi_comm_shared":
+        # Comms 2..4 (6 additional proxies) add ZERO progress threads in shared pool mode.
+        max_growth = 3 * per_comm_bootstrap + 1
+        assert growth <= max_growth, (
+            f"rank {rank} shared growth {growth} > {max_growth} (base={base_threads} peak={peak_threads} counts={counts_after})"
+        )
+    else:
+        # Opt-in dedicated mode adds 2 progress threads per communicator (+1 bootstrap on rank 0).
+        min_growth = 3 * (2 + per_comm_bootstrap) - 1
+        assert growth >= min_growth, (
+            f"rank {rank} dedicated growth {growth} < {min_growth} (base={base_threads} peak={peak_threads} counts={counts_after})"
+        )
+
+    # Tear down out of order to verify intermediate barrier removal AND final worker join.
+    for idx in (2, 0, 3, 1):
+        rc_d = lib.ncclCommDestroy(comms[idx])
+        assert rc_d == 0, f"rank {rank} destroy comm {idx} failed: rc={rc_d} err={lib.ncclGetLastError(None)}"
+
+    # Allow brief kernel /proc/self/task reaping after pthread_join on loaded CI runners.
+    end_threads = thread_count()
+    for _ in range(100):
+        if end_threads <= base_threads + 1:
+            break
+        time.sleep(0.01)
+        end_threads = thread_count()
+    assert end_threads <= base_threads + 1, (
+        f"leaked progress threads after destroy: base={base_threads} counts_after={counts_after} end={end_threads}"
+    )
+    print(f"rank {rank}: {mode} ok (base={base_threads} peak={peak_threads} after={counts_after} end={end_threads})")
 """
 
 
@@ -316,11 +413,14 @@ class LibsirclHardeningTests(unittest.TestCase):
         cls.fake_cuda_dir.mkdir()
         cls.fake_cuda = cls.fake_cuda_dir / "libcuda.so.1"
         cls.lib = tmp / "libsircl_test.so"
+        cls.ep_lib = tmp / "libsircl_ep.so"
         cls.worker = tmp / "worker.py"
         cls.worker.write_text(WORKER_SCRIPT, encoding="utf-8")
 
         kp_stub = tmp / "kp_stub.c"
         kp_stub.write_text(KP_STUB_C, encoding="utf-8")
+        ep_pack_stub = tmp / "ep_pack_stub.c"
+        ep_pack_stub.write_text(EP_PACK_STUB_C, encoding="utf-8")
 
         cc = os.environ.get("CC", "cc")
         version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
@@ -343,7 +443,9 @@ class LibsirclHardeningTests(unittest.TestCase):
         objs = []
         for src in (
             "src/api.c", "src/bootstrap.c", "src/stubs.c", "src/aliases.c",
-            "src/device_api.c", "src/engine.c", "src/cuda_api.c",
+            "src/device_api.c", "src/engine.c", "src/engine_env.c", "src/engine_topo.c",
+            "src/engine_mem.c", "src/engine_collectives.c", "src/engine_p2p.c",
+            "src/engine_receipt.c", "src/cuda_api.c",
         ):
             obj = tmp / f"{Path(src).stem}.o"
             subprocess.run([cc, *cppflags, *cflags, "-c", str(ROOT / src), "-o", str(obj)], check=True)
@@ -368,8 +470,23 @@ class LibsirclHardeningTests(unittest.TestCase):
             objs.append(str(obj))
 
         subprocess.run(
-            [cc, "-shared", "-pthread", f"-Wl,--version-script={ROOT / 'exports.map'}",
+            [cc, "-shared", "-pthread", "-Wl,-soname,libnccl.so.2",
+             f"-Wl,--version-script={ROOT / 'exports.map'}",
              "-o", str(cls.lib), *objs, "-ldl"],
+            check=True,
+        )
+
+        ep_objs = []
+        for src_path in (ROOT / "src/ep.c", ep_pack_stub):
+            obj = tmp / f"{src_path.stem}.o"
+            subprocess.run([cc, *cppflags, *cflags, "-c", str(src_path), "-o", str(obj)], check=True)
+            ep_objs.append(str(obj))
+        ep_objs.append(str(tmp / "cuda_api.o"))
+        subprocess.run(
+            [cc, "-shared", "-pthread", "-Wl,-soname,libsircl_ep.so.0",
+             f"-Wl,--version-script={ROOT / 'exports_ep.map'}",
+             "-Wl,-rpath,$ORIGIN",
+             "-o", str(cls.ep_lib), *ep_objs, str(cls.lib), "-ldl"],
             check=True,
         )
 
@@ -392,7 +509,7 @@ class LibsirclHardeningTests(unittest.TestCase):
             procs = [
                 subprocess.Popen(
                     [sys.executable, str(self.worker), mode, str(world), str(rank),
-                     str(uid_file), str(self.lib), str(self.fake_cuda)],
+                     str(uid_file), str(self.lib), str(self.ep_lib), str(self.fake_cuda)],
                     env=base_env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
@@ -403,9 +520,25 @@ class LibsirclHardeningTests(unittest.TestCase):
             results = [p.communicate(timeout=30) for p in procs]
             shm = Path("/dev/shm") / fabric.lstrip("/")
             shm.unlink(missing_ok=True)
-            for rank, (p, (out, err)) in enumerate(zip(procs, results)):
-                self.assertEqual(p.returncode, 0, f"mode={mode} rank={rank} stdout={out!r} stderr={err!r}")
+            failures = [
+                f"mode={mode} rank={rank} rc={p.returncode} stdout={out!r} stderr={err!r}"
+                for rank, (p, (out, err)) in enumerate(zip(procs, results))
+                if p.returncode != 0
+            ]
+            self.assertEqual(failures, [], "\n".join(failures))
             return [out for out, _ in results]
+
+    def test_ep_symbols_isolated_to_companion_library(self):
+        core_syms = subprocess.check_output(["nm", "-D", "--defined-only", str(self.lib)], text=True)
+        core_exported = {line.split()[-1].split("@")[0] for line in core_syms.splitlines() if line.split()}
+        self.assertFalse({s for s in core_exported if s.startswith("sirclEp")}, core_exported)
+        self.assertEqual(
+            {s for s in core_exported if not s.startswith(("nccl", "pnccl"))},
+            {"sirclGetInfo", "sirclSetWaitRegime", "sirclGetReceipt", "sirclP2pChannelExec"},
+        )
+        ep_syms = subprocess.check_output(["nm", "-D", "--defined-only", str(self.ep_lib)], text=True)
+        ep_exported = {line.split()[-1].split("@")[0] for line in ep_syms.splitlines() if line.split()}
+        self.assertEqual(ep_exported, {"sirclEpWorkspaceBytes", "sirclEpDispatch", "sirclEpCombine"})
 
     def test_captured_communicator_abort_quarantines_memory(self):
         outputs = self._run_group("capture_abort", world=2)
@@ -454,6 +587,39 @@ class LibsirclHardeningTests(unittest.TestCase):
         )
         for out in out_low:
             self.assertIn("ep_coop_low_sm ok (coop_delta=0)", out)
+
+    def test_multi_communicator_shared_progress_pool_and_dedicated_opt_in(self):
+        out_shared = self._run_group(
+            "multi_comm_shared",
+            world=3,
+            extra_env={
+                "LIBSIRCL_P2P_CHANNELS": "on",
+                "SIRCL_PROGRESS_CPU": "0",
+                "SIRCL_P2P_PROGRESS_CPU": "0",
+                "FAKE_CUDA_COOPERATIVE_LAUNCH": "1",
+                "FAKE_CUDA_SM_COUNT": "48",
+                "FAKE_CUDA_MAX_ACTIVE_BLOCKS": "2",
+            },
+        )
+        for out in out_shared:
+            self.assertIn("multi_comm_shared ok", out)
+
+        out_ded = self._run_group(
+            "multi_comm_dedicated",
+            world=3,
+            extra_env={
+                "LIBSIRCL_P2P_CHANNELS": "on",
+                "SIRCL_PROGRESS_MODE": "dedicated",
+                "SIRCL_P2P_PROGRESS_MODE": "dedicated",
+                "SIRCL_PROGRESS_CPU": "0",
+                "SIRCL_P2P_PROGRESS_CPU": "0",
+                "FAKE_CUDA_COOPERATIVE_LAUNCH": "1",
+                "FAKE_CUDA_SM_COUNT": "48",
+                "FAKE_CUDA_MAX_ACTIVE_BLOCKS": "2",
+            },
+        )
+        for out in out_ded:
+            self.assertIn("multi_comm_dedicated ok", out)
 
 
 if __name__ == "__main__":
