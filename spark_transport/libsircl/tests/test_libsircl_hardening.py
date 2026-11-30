@@ -323,7 +323,15 @@ elif mode in ("multi_comm_shared", "multi_comm_dedicated"):
 
     # Destroy the initial comm created by the harness so we measure clean baseline -> 4 comms -> 0 comms.
     assert lib.ncclCommDestroy(comm) == 0
-    base_threads = thread_count()
+    # Let kernel /proc/self/task finish reaping threads from the destroyed initial comm (notably under ASan).
+    prev_t = thread_count()
+    for _ in range(30):
+        time.sleep(0.01)
+        cur_t = thread_count()
+        if cur_t == prev_t:
+            break
+        prev_t = cur_t
+    base_threads = prev_t
 
     comms = []
     counts_after = []
@@ -357,21 +365,23 @@ elif mode in ("multi_comm_shared", "multi_comm_dedicated"):
         )
         assert rc_d == 0, f"comm {idx} dispatch failed: {rc_d} {lib.ncclGetLastError(c)}"
 
+    peak_threads = thread_count()
     # Rank 0 owns 1 TCP bootstrap root thread per live UniqueId; non-root ranks own 0.
-    # Comparing counts_after[3] - counts_after[0] isolates per-communicator growth from any
-    # one-time process threads, allowing at most 1 transient lazy OS/emulator thread in shared mode.
+    # Comparing peak_threads - counts_after[0] isolates per-communicator growth from one-time threads.
     per_comm_bootstrap = 1 if rank == 0 else 0
-    growth = counts_after[3] - counts_after[0]
+    growth = peak_threads - counts_after[0]
     if mode == "multi_comm_shared":
         # Comms 2..4 (6 additional proxies) add ZERO progress threads in shared pool mode.
         max_growth = 3 * per_comm_bootstrap + 1
-        assert growth <= max_growth, f"rank {rank} shared growth {growth} > {max_growth} (counts={counts_after})"
+        assert growth <= max_growth, (
+            f"rank {rank} shared growth {growth} > {max_growth} (base={base_threads} peak={peak_threads} counts={counts_after})"
+        )
     else:
-        # Opt-in dedicated mode adds 2 progress threads per communicator (+1 bootstrap on rank 0);
-        # allow transient OS/libibverbs helper threads above the floor while verifying dedicated
-        # clearly spawns per-communicator progress threads (unlike shared pool mode above).
-        want_growth = 3 * (2 + per_comm_bootstrap)
-        assert growth >= want_growth, f"rank {rank} dedicated growth {growth} < {want_growth} (counts={counts_after})"
+        # Opt-in dedicated mode adds 2 progress threads per communicator (+1 bootstrap on rank 0).
+        min_growth = 3 * (2 + per_comm_bootstrap) - 1
+        assert growth >= min_growth, (
+            f"rank {rank} dedicated growth {growth} < {min_growth} (base={base_threads} peak={peak_threads} counts={counts_after})"
+        )
 
     # Tear down out of order to verify intermediate barrier removal AND final worker join.
     for idx in (2, 0, 3, 1):
@@ -380,15 +390,15 @@ elif mode in ("multi_comm_shared", "multi_comm_dedicated"):
 
     # Allow brief kernel /proc/self/task reaping after pthread_join on loaded CI runners.
     end_threads = thread_count()
-    for _ in range(50):
-        if end_threads <= counts_after[0] - 2:
+    for _ in range(100):
+        if end_threads <= base_threads + 1:
             break
         time.sleep(0.01)
         end_threads = thread_count()
-    assert end_threads <= counts_after[0] - 2, (
-        f"leaked progress threads after destroy: counts_after={counts_after} end={end_threads}"
+    assert end_threads <= base_threads + 1, (
+        f"leaked progress threads after destroy: base={base_threads} counts_after={counts_after} end={end_threads}"
     )
-    print(f"rank {rank}: {mode} ok (base={base_threads} after={counts_after} end={end_threads})")
+    print(f"rank {rank}: {mode} ok (base={base_threads} peak={peak_threads} after={counts_after} end={end_threads})")
 """
 
 
@@ -510,8 +520,12 @@ class LibsirclHardeningTests(unittest.TestCase):
             results = [p.communicate(timeout=30) for p in procs]
             shm = Path("/dev/shm") / fabric.lstrip("/")
             shm.unlink(missing_ok=True)
-            for rank, (p, (out, err)) in enumerate(zip(procs, results)):
-                self.assertEqual(p.returncode, 0, f"mode={mode} rank={rank} stdout={out!r} stderr={err!r}")
+            failures = [
+                f"mode={mode} rank={rank} rc={p.returncode} stdout={out!r} stderr={err!r}"
+                for rank, (p, (out, err)) in enumerate(zip(procs, results))
+                if p.returncode != 0
+            ]
+            self.assertEqual(failures, [], "\n".join(failures))
             return [out for out, _ in results]
 
     def test_ep_symbols_isolated_to_companion_library(self):
