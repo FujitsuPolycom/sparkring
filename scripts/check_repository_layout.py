@@ -39,7 +39,7 @@ def validate_locked_profile_assets(root=ROOT):
 
 def validate_imports(root=ROOT):
     paths = []
-    for directory in ('runtime', 'integrations', 'scripts', 'spark_transport/fabric'):
+    for directory in ('runtime', 'integrations', 'scripts', 'spark_transport/fabric', 'sparkring_fabric'):
         paths.extend((root/directory).rglob('*.py'))
     for path in paths:
         tree = ast.parse(path.read_text(encoding='utf-8-sig'), filename=str(path))

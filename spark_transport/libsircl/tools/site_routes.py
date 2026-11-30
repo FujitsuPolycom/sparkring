@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Per-rank libsircl settings of a SIRCL layout, from SIRCL's own route planner.
+"""Per-rank libsircl settings of a fabric layout, from sparkring_fabric's route planner.
 
-For a layout such as ``path:0-1``, ``path:0-3`` or ``ring:8`` and a lane count, SIRCL's routes module
-(``sparkring_sircl.routes``: ``Layout.parse``, ``derive_routes``, ``chain_order``, ``forward_windows``,
-``ring_window`` and ``ring_queues``) gives every rank's route map, the chain order of cable neighbors,
-the forward window of every lane that crosses relays and the plan of the ring that closes the chain, and
-SIRCL's point-to-point budget (``sparkring_sircl.p2p.budget``: ``LaneSet``, ``session_reservation``,
-``allocate``) the window of every relayed lane of a point-to-point channel. This tool prints them as
-libsircl's environment, one line per rank (rank r of the layout runs at libsircl position r):
+For a layout such as ``path:0-1``, ``path:0-3`` or ``ring:8`` and a lane count, ``sparkring_fabric.routes``
+(``Layout.parse``, ``derive_routes``, ``chain_order``, ``forward_windows``, ``ring_window`` and ``ring_queues``)
+gives every rank's route map, the chain order of cable neighbors, the forward window of every lane that crosses
+relays and the plan of the ring that closes the chain, and ``sparkring_fabric.budget`` (``LaneSet``,
+``session_reservation``, ``allocate``) gives the window of every relayed lane of a point-to-point channel.
+This tool has zero dependency on ``sparkring_sircl`` and prints them as libsircl's environment, one line per
+rank (rank r of the layout runs at libsircl position r):
 
   LIBSIRCL_POSITION=r SIRCL_PEER_ROUTES=... LIBSIRCL_CHAIN_ORDER=... LIBSIRCL_RELAYED_LANES=...
   LIBSIRCL_FORWARD_WINDOWS=... LIBSIRCL_RING_WINDOW=... LIBSIRCL_P2P_WINDOWS=...
@@ -60,21 +60,43 @@ through the same relay queues are not budgeted against each other.
 layout whose ring closes over direct cables (zero relay rules, zero diagonal routes or queue pairs). Layouts
 whose ring has a relayed edge (such as ``path:0-3``) are refused with exit status 1.
 
-Usage (SIRCL's package on PYTHONPATH, or installed):
+Usage (runs uninstalled from a repository checkout, or with sparkring-fabric installed):
   python3 tools/site_routes.py --layout ring:8 --lanes 2 [--ring-only] [--p2p-reserve session|none]
       [--ring-schedules] [--session-share F] [--json]
 """
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import sys
+from pathlib import Path
 
 # The native layers' window caps: SIRCL's native proxy accepts a forward or ring window of 1 to 60 chunks
 # (ROCE_CREDIT - 4), its point-to-point library 1 to 120 chunks.
 FORWARD_MAX_CHUNKS = 60
 RING_MAX_CHUNKS = 60
 P2P_MAX_CHUNKS = 120
+
+
+def _ensure_sparkring_fabric() -> None:
+    """Make standalone ``sparkring_fabric`` importable from a checkout without touching ``spark_transport/sircl``."""
+    try:
+        importlib.import_module("sparkring_fabric.routes")
+        return
+    except ModuleNotFoundError:
+        pass
+    for parent in Path(__file__).resolve().parents:
+        pkg_root = parent / "sparkring_fabric"
+        if (pkg_root / "sparkring_fabric" / "__init__.py").is_file():
+            pkg_str = str(pkg_root)
+            if pkg_str not in sys.path:
+                sys.path.insert(0, pkg_str)
+            existing = sys.modules.get("sparkring_fabric")
+            if existing is not None and getattr(existing, "__file__", None) is None:
+                del sys.modules["sparkring_fabric"]
+            importlib.invalidate_caches()
+            return
 
 
 def share_value(text: str) -> float:
@@ -103,9 +125,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="the fraction of every relay queue's share the collective session is sized against")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    from sparkring_sircl import routes
-    from sparkring_sircl.p2p import budget
-    from sparkring_sircl.p2p import protocol as p2p_protocol
+    _ensure_sparkring_fabric()
+    from sparkring_fabric import budget, routes
 
     layout = routes.Layout.parse(args.layout)
     group = routes.derive_routes(layout, args.lanes)
@@ -120,10 +141,9 @@ def main(argv: list[str] | None = None) -> int:
     # link window chunk; a rank whose ring lanes cross a relay queue gets the window, the others 0.
     ring_window, problems, relayed = None, ["no chain order"], set()
     if order is not None:
-        from sparkring_sircl import protocol
-        ring_window, problems = routes.ring_window(layout, maps, order, chunk=protocol.LINK_WINDOW_CHUNK,
+        ring_window, problems = routes.ring_window(layout, maps, order, chunk=routes.LINK_WINDOW_CHUNK,
                                                    queue_bytes=session_queue)
-        ring_window = min(ring_window, RING_MAX_CHUNKS * protocol.LINK_WINDOW_CHUNK)
+        ring_window = min(ring_window, RING_MAX_CHUNKS * routes.LINK_WINDOW_CHUNK)
         relayed = {rank for members in routes.ring_queues(layout, maps, order).values() for rank, _, _ in members}
     if args.ring_only:
         if order is None or problems or relayed:
@@ -151,9 +171,9 @@ def main(argv: list[str] | None = None) -> int:
             for row in rows:
                 print(" ".join(f"{name}={value}" for name, value in row["env"].items()))
         return 0
-    # Point-to-point windows of every ordered pair's relayed lanes (SIRCL's p2p/budget.py).
-    p2p_max = p2p_protocol.DEFAULT_WINDOW_BYTES if args.p2p_max_window is None else args.p2p_max_window
-    p2p_chunk = p2p_protocol.DEFAULT_CHUNK_BYTES if args.p2p_chunk is None else args.p2p_chunk
+    # Point-to-point windows of every ordered pair's relayed lanes (sparkring_fabric.budget).
+    p2p_max = budget.DEFAULT_P2P_WINDOW_BYTES if args.p2p_max_window is None else args.p2p_max_window
+    p2p_chunk = budget.DEFAULT_P2P_CHUNK_BYTES if args.p2p_chunk is None else args.p2p_chunk
     lane_set = budget.LaneSet.of("layout", layout, args.lanes)
     reserved = {}
     if args.p2p_reserve == "session":

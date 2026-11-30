@@ -65,7 +65,7 @@ MARKER_MAX_BYTES = 1 << 20
 AARCH64 = 183
 # Explicit runtime manifest for the default slim .deb payload.
 RUNTIME_TOP_DIRS = frozenset({
-    "runtime", "spark_transport", "integrations", "packaging",
+    "runtime", "spark_transport", "sparkring_fabric", "integrations", "packaging",
     "profiles", "recipes", "scripts", "third_party",
 })
 RUNTIME_ROOT_FILES = frozenset({
