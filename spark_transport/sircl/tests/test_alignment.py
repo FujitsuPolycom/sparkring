@@ -110,3 +110,28 @@ def test_working_buffers_copy_only_what_is_not_aligned():
     assert _aligned.copy_back(fresh, offset) is offset and bool((offset == 7).all())
     assert bool((base[0] == 0) and (base[33:] == torch.arange(33, 40, dtype=torch.bfloat16)).all())
     assert _aligned.copy_back(base, base) is base
+
+
+def test_plan_driver_ignores_unrelated_host_rdma_devices():
+    """Offline mock drivers must succeed on runners whose /sys/class/infiniband exposes unrelated RDMA NICs (e.g. mana_0)."""
+    pytest.importorskip("torch")
+    pytest.importorskip("numpy")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("SIRCL_")}
+    env["PYTHONPATH"] = os.pathsep.join([str(PROJECT), str(DRIVER.parent), env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
+    probe = (
+        "import sys; "
+        "from teardown_driver import _CudaStandIn; "
+        "sys.meta_path.insert(0, _CudaStandIn()); "
+        "import plan_driver; "
+        "from sparkring_sircl import routes; "
+        "from sparkring_sircl.oneshot import runtime; "
+        "mana = lambda *args, **kwargs: ('mana_0',); "
+        "runtime._active_devices = mana; "
+        "s1 = plan_driver.configured(runtime, routes, 'ring:8', 0); "
+        "s2 = plan_driver.configured(runtime, routes, 'path:0-3', 0); "
+        "assert s1.world_size == 8 and s2.world_size == 4; "
+        "assert runtime._active_devices is mana and runtime._active_devices() == ('mana_0',)"
+    )
+    process = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env, timeout=120)
+    assert process.returncode == 0, process.stderr[-3000:]
+

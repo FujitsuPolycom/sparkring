@@ -86,6 +86,43 @@ def test_a_derived_image_with_its_parent_present_needs_only_the_missing_layers()
     assert install_space.image_need(lineage, holding("g"), ALLOWANCE)["download_bytes"] == 500
 
 
+def test_v3_derived_image_on_v3_parent_computes_delta_layer_size(tmp_path):
+    # Checked-in v3-on-v3 release lineage: dev-20261016 derives from dev-20261013 (both schema v3).
+    parent_name = "dev-20261013-dcp2prefill-status038-sircl-tp6"
+    child_name = "dev-20261016-sparkcache-4a17f1f5198e-status038"
+    parent, child = release(parent_name), release(child_name)
+    assert parent["schema"] == child["schema"] == "sparkring-installer-image/v3"
+    chain = install_space.lineage(child)
+    assert [entry["name"] for entry in chain[:2]] == [child_name, parent_name]
+    assert chain[0]["image_bytes"] == child["image_bytes"] and chain[0]["download_bytes"] == child["download_bytes"]
+    assert chain[1]["image_bytes"] == parent["image_bytes"] and chain[1]["download_bytes"] == parent["download_bytes"]
+    need = install_space.image_need(chain, holding(parent["image_id"]), ALLOWANCE)
+    delta_unpacked = child["image_bytes"] - parent["image_bytes"]
+    delta_download = max(delta_unpacked, child["download_bytes"] - parent["download_bytes"])
+    assert need == {
+        "basis": "layers",
+        "bytes": install_space.load_bytes(delta_download),
+        "relay_bytes": delta_download,
+        "ancestor": parent_name,
+        "unpacked_bytes": delta_unpacked,
+        "download_bytes": delta_download,
+    }
+    assert need["bytes"] < install_space.whole_bytes(chain[0])
+
+    # Synthetic v3-on-v3 derivation with download growth exceeding unpacked growth.
+    parent_id, child_id = "sha256:" + "1" * 64, "sha256:" + "2" * 64
+    write_release(tmp_path, "v3-base", parent_id, schema="sparkring-installer-image/v3",
+                  image_bytes=30 * GIB, download_bytes=15 * GIB)
+    top = write_release(tmp_path, "v3-top", child_id, "v3-base", parent_id,
+                        schema="sparkring-installer-image/v3",
+                        image_bytes=30 * GIB + 50 * 1024 ** 2, download_bytes=15 * GIB + 60 * 1024 ** 2)
+    synth_chain = install_space.lineage(top, tmp_path)
+    synth_need = install_space.image_need(synth_chain, holding(parent_id), ALLOWANCE)
+    assert synth_need["basis"] == "layers" and synth_need["ancestor"] == "v3-base"
+    assert synth_need["unpacked_bytes"] == 50 * 1024 ** 2 and synth_need["download_bytes"] == 60 * 1024 ** 2
+    assert synth_need["bytes"] == install_space.load_bytes(60 * 1024 ** 2)
+
+
 def test_without_a_held_ancestor_the_whole_image_is_needed():
     target = release(STATUSROWS)
     chain = install_space.lineage(target)

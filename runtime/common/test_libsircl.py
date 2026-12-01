@@ -236,10 +236,9 @@ def test_the_profiles_own_switches_of_the_bypassing_paths_are_replaced(monkeypat
 
 @pytest.mark.parametrize("flags, message", [
     (("--enable-sleep-mode",), "ncclCommSuspend"),
-    (("--pipeline-parallel-size", "4"), "pipeline parallelism 4"),
-    (("--data-parallel-size=2",), "data parallelism"),
     (("--enable-expert-parallel",), "default all-to-all backend"),
     (("--enable-expert-parallel", "--all2all-backend", "naive"), "naive all-to-all backend"),
+    (("--data-parallel-size=2", "--enable-expert-parallel"), "default all-to-all backend"),
     (("--compilation-config", '{"pass_config": {"enable_sp": true}}'), "sequence-parallelism"),
 ])
 def test_vllm_features_libsircl_does_not_carry_are_refused(flags, message):
@@ -247,9 +246,25 @@ def test_vllm_features_libsircl_does_not_carry_are_refused(flags, message):
     assert len(problems) == 1 and message in problems[0]
 
 
-def test_two_pipeline_stages_and_expert_parallelism_on_grouped_all_gathers_pass():
+def test_pipeline_data_and_expert_parallelism_on_libsircl_pass_with_p2p_channels():
     assert libsircl.capability_problems(["serve", "-pp", "2", "--enable-expert-parallel", "--all2all-backend",
                                          "allgather_reducescatter"]) == []
+    assert libsircl.capability_problems(["serve", "--pipeline-parallel-size", "4"]) == []
+    assert libsircl.capability_problems(["serve", "--data-parallel-size=2"]) == []
+    assert libsircl.capability_problems(["serve", "--data-parallel-size=2", "--enable-expert-parallel",
+                                         "--all2all-backend", "allgather_reducescatter"]) == []
+    # Without p2p_channels wired (e.g. stock-image vLLM preflight), PP > 2 is still refused.
+    refused = libsircl.refusals({}, ["serve", "--pipeline-parallel-size=4"])
+    assert len(refused) == 1 and "pipeline parallelism 4" in refused[0] and "LIBSIRCL_P2P_CHANNELS=on" in refused[0]
+    assert libsircl.refusals({}, ["serve", "--pipeline-parallel-size=4"], p2p_channels=True) == []
+    # environment() enables LIBSIRCL_P2P_CHANNELS=on for PP > 2 and leaves it unset for PP <= 2.
+    _, section = deployment(TP4, "path", 4, [0, 1, 2, 3])
+    pp4_env = libsircl.environment(section, {}, ("serve", "/model", "--pipeline-parallel-size", "4"))
+    assert pp4_env["LIBSIRCL_P2P_CHANNELS"] == "on"
+    pp2_env = libsircl.environment(section, {}, ("serve", "/model", "-pp", "2"))
+    assert "LIBSIRCL_P2P_CHANNELS" not in pp2_env
+    dp2_env = libsircl.environment(section, {}, ("serve", "/model", "--data-parallel-size=2"))
+    assert "LIBSIRCL_P2P_CHANNELS" not in dp2_env
 
 
 def pinned_image():

@@ -29,6 +29,7 @@ import dataclasses
 import functools
 import ipaddress
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 
@@ -37,6 +38,7 @@ from runtime.common.container_spec import Bind
 
 EXPERIMENTAL_OVERRIDES_PATH = Path(__file__).resolve().with_name("experimental-overrides.json")
 EXPERIMENTAL_OVERRIDES_SCHEMA = "sparkring-experimental-overrides/v1"
+RELEASES_ROOT = Path(__file__).resolve().parents[2] / "runtime" / "releases"
 
 # name: (vLLM flag, key in the flag's JSON value or None, value multiplier, minimum, help)
 SETTINGS = {
@@ -96,7 +98,11 @@ CHAIN_ALL_GATHER = "chain_all_gather"
 EXPERT_PARALLEL = "expert_parallel"
 EXPERT_ALL2ALL = "allgather_reducescatter"
 EXPERT_LOADER_EP = False
+EP_FAST_LOADER = "ep_fast_loader"
+EP_FAST_LOADER_ENV = "SPARKRING_EP_FAST_LOADER"
 EXPERT_LOADER_PLUGINS = ("b12x_loader",)
+ALLOW_UNVALIDATED_KV_CACHE = "allow_unvalidated_kv_cache"
+ALLOW_UNVALIDATED_KV_CACHE_ENV = "SPARKRING_ALLOW_UNVALIDATED_KV_CACHE"
 # The libsircl link geometry and Leg-2 decode tuning of the row-owned
 # expert-parallel deployment on ring 4-7: a 1 MiB link slot and 1 MiB pieces
 # for grouped all-gather, reduce-scatter and all-reduce; a 256 KiB one-shot
@@ -169,7 +175,40 @@ def _install_switches():
         "experimental DeepSeek V4.1-Flash-1017 expert parallelism over libsircl's all-gather and "
         "reduce-scatter, with or without --row-owned-prefill",
     )
+    switches[EP_FAST_LOADER] = (
+        EP_FAST_LOADER_ENV,
+        "1",
+        "opt in to the image's B12X weight loader with --expert-parallel instead of --load-format auto",
+    )
+    switches[ALLOW_UNVALIDATED_KV_CACHE] = (
+        ALLOW_UNVALIDATED_KV_CACHE_ENV,
+        "1",
+        "allow --kv-cache-gib more than a tenth above the profile's default with a warning "
+        "(host memory-settle headroom checks still apply)",
+    )
     return switches
+
+
+def _env_flag(value):
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _ep_fast_loader_enabled(settings=None, env=None):
+    """Whether ``--expert-parallel`` keeps ``b12x_loader`` and the profile's ``--load-format``."""
+    if EXPERT_LOADER_EP:
+        return True
+    if settings and settings.get(EP_FAST_LOADER):
+        return True
+    if env is not None and EP_FAST_LOADER_ENV in env:
+        return _env_flag(env.get(EP_FAST_LOADER_ENV))
+    return _env_flag(os.environ.get(EP_FAST_LOADER_ENV))
+
+
+def _kv_cache_override_enabled(settings=None):
+    """Whether ``--kv-cache-gib`` may exceed ``ceiling(profile)`` with a warning."""
+    if settings and settings.get(ALLOW_UNVALIDATED_KV_CACHE):
+        return True
+    return _env_flag(os.environ.get(ALLOW_UNVALIDATED_KV_CACHE_ENV))
 
 
 def __getattr__(name):
@@ -359,6 +398,108 @@ def check_image(settings, image, capabilities):
                              f"{image} does not. Leave out {option(name)} or choose another image.")
 
 
+_RELEASE_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
+
+
+def _release_lock_for(image):
+    """The full checked-in release lock for ``image`` (or ``image`` itself when v3), else None."""
+    if not isinstance(image, dict):
+        return None
+    if image.get("schema") == "sparkring-installer-image/v3":
+        return image
+    image_id = image.get("image_id")
+    if not isinstance(image_id, str):
+        return None
+    candidates = []
+    name = image.get("name")
+    if isinstance(name, str) and _RELEASE_NAME.fullmatch(name):
+        candidates.append(RELEASES_ROOT / name / "installer-image.json")
+    if RELEASES_ROOT.is_dir():
+        candidates.extend(sorted(RELEASES_ROOT.glob("*/installer-image.json")))
+    seen = set()
+    for path in candidates:
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("image_id") == image_id:
+            return data
+    return None
+
+
+def _ancestor_image_ids(image):
+    """Set of ``image_id`` values of ``image`` and its checked-in derivation ancestors."""
+    if not isinstance(image, dict) or not isinstance(image.get("image_id"), str):
+        return set()
+    ids = {image["image_id"]}
+    full = _release_lock_for(image)
+    name = (full or image).get("name")
+    directory = RELEASES_ROOT / name if isinstance(name, str) and _RELEASE_NAME.fullmatch(name) else None
+    if directory is not None and not (directory / "publication.json").is_file():
+        directory = None
+    depth = 0
+    while directory is not None and depth < 64:
+        depth += 1
+        try:
+            derivation = json.loads((directory / "publication.json").read_text(encoding="utf-8"))["derivation"]
+            parent, parent_id = derivation["parent_release"], derivation["parent_image_id"]
+        except (OSError, ValueError, KeyError, TypeError):
+            break
+        if (not isinstance(parent, str) or not _RELEASE_NAME.fullmatch(parent)
+                or not isinstance(parent_id, str) or parent_id in ids):
+            break
+        parent_dir = RELEASES_ROOT / parent
+        try:
+            parent_lock = json.loads((parent_dir / "installer-image.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            break
+        if not isinstance(parent_lock, dict) or parent_lock.get("image_id") != parent_id:
+            break
+        ids.add(parent_id)
+        directory = parent_dir
+    return ids
+
+
+def _image_admits_override(image, entry, *, require_libsircl=False):
+    """Whether ``image`` satisfies ``entry`` by exact ID, derivation lineage, or v3 image capability."""
+    if not isinstance(image, dict) or not image.get("image_id"):
+        return False
+    target_id = entry["image_id"]
+    if image["image_id"] == target_id:
+        return True
+    full = _release_lock_for(image)
+    required_transport = "libsircl" if require_libsircl else entry["transport"]["backend"]
+    if full is not None and full.get("schema") == "sparkring-installer-image/v3":
+        transports = tuple(full.get("transports") or ())
+        if required_transport not in transports:
+            return False
+        if require_libsircl and not (full.get("libsircl") or {}).get("fail_stop"):
+            return False
+    if target_id in _ancestor_image_ids(image):
+        return True
+    if full is None or full.get("schema") != "sparkring-installer-image/v3":
+        return False
+    required_pins = tuple(entry.get("required_vllm_pins") or ())
+    if required_pins:
+        pins = tuple((full.get("sircl") or {}).get("vllm_pins") or ())
+        if not (set(required_pins) & set(pins)):
+            return False
+    required_plugins = tuple(entry.get("required_vllm_plugins") or ())
+    if required_plugins:
+        carried = full.get("vllm_plugins") or {}
+        if not all(plugin in carried for plugin in required_plugins):
+            return False
+    return bool(required_pins or required_plugins)
+
+
+def _model_admits_override(model, entry):
+    allowed_profiles = tuple(entry.get("profiles") or (entry["profile"],))
+    return isinstance(model, tuple) and len(model) == 2 and model[0] in allowed_profiles and model[1] == entry["checkpoint"]
+
+
 def check_experimental_overrides(settings, model, image, transport):
     """Validate any active declarative experimental overrides against model, image, and transport."""
     for name, entry in experimental_overrides().items():
@@ -369,11 +510,11 @@ def check_experimental_overrides(settings, model, image, transport):
                     raise ValueError(f"{option(companion_name)} requires {option(name)}")
             continue
         flag = option(name)
-        expected_model = (entry["profile"], entry["checkpoint"])
-        if model != expected_model:
+        if not _model_admits_override(model, entry):
             raise ValueError(f"{flag} requires --profile {entry['profile']} --checkpoint {entry['checkpoint']}")
-        if not image or image["image_id"] != entry["image_id"]:
-            raise ValueError(f"{flag} requires --image {entry['image_name']}")
+        require_libsircl = name == ROW_OWNED_PREFILL and bool(settings.get(EXPERT_PARALLEL))
+        if not _image_admits_override(image, entry, require_libsircl=require_libsircl):
+            raise ValueError(f"{flag} requires --image {entry['image_name']} or a compatible derived image")
         if name == ROW_OWNED_PREFILL and settings.get(EXPERT_PARALLEL):
             # Expert parallelism carries the row-owned MoE output's single reduction
             # on libsircl's all-gather and reduce-scatter; SIRCL's own adapter, and
@@ -406,18 +547,20 @@ def check_row_owned_prefill(settings, model, image, transport):
 
 
 def check_expert_parallel(settings, model, image, transport):
-    """Admit the expert-parallel MoE build for the measured image, model and transport."""
+    """Admit the expert-parallel MoE build for a capable image, model and transport."""
+    if settings.get(EP_FAST_LOADER) and not settings.get(EXPERT_PARALLEL):
+        raise ValueError(f"{option(EP_FAST_LOADER)} requires {option(EXPERT_PARALLEL)}")
     if not settings.get(EXPERT_PARALLEL):
         return
     flag = option(EXPERT_PARALLEL)
     override = experimental_override(ROW_OWNED_PREFILL)
     if override is None:
         raise ValueError(f"{flag} requires {ROW_OWNED_PREFILL} experimental override metadata")
-    if model != (override["profile"], override["checkpoint"]):
+    if not _model_admits_override(model, override):
         raise ValueError(f"{flag} requires --profile {override['profile']} "
                          f"--checkpoint {override['checkpoint']}")
-    if not image or image["image_id"] != override["image_id"]:
-        raise ValueError(f"{flag} requires --image {override['image_name']}")
+    if not _image_admits_override(image, override, require_libsircl=True):
+        raise ValueError(f"{flag} requires --image {override['image_name']} or a compatible derived image")
     if (transport or {}).get("backend") != "libsircl":
         raise ValueError(f"{flag} requires --transport libsircl: the expert-parallel MoE build runs in libsircl's "
                          "vLLM plugin, and its all-gather and reduce-scatter carry the grouped collectives")
@@ -500,26 +643,39 @@ def apply(command, settings, *, model=None, api=True):
         if name in API_RANK and not api:
             continue
         flag, key, scale, _, _ = SETTINGS[name]
-        position = _position(command, flag)
-        if position is None:
-            raise ValueError(f"{option(name)} does not apply to this profile: it sets no {flag}")
         if name == "api_port":
             for port, reason in reserved_ports(command):
                 if settings[name] == port:
                     raise ValueError(f"{option(name)} {port} is {reason}. Choose another port.")
+        positions = [index for index, item in enumerate(command) if item == flag]
+        if len(positions) > 1 or (len(positions) == 1 and positions[0] + 1 >= len(command)):
+            raise ValueError(f"{option(name)} cannot update malformed {flag} in this profile")
+        position = positions[0] + 1 if positions else None
         if name in ADDRESSES:
-            command[position] = settings[name]
+            if position is None:
+                command += [flag, settings[name]]
+            else:
+                command[position] = settings[name]
             continue
         if key is None:
-            profile = int(command[position]) // scale
-            if name in ABOVE_PROFILE and settings[name] > ceiling(profile):
-                raise ValueError(f"{option(name)} {settings[name]} is more than {ceiling(profile)}, a tenth above the profile's "
-                                 f"{profile}. A larger value can exhaust a Spark's memory while the model starts.")
-            command[position] = str(settings[name] * scale)
+            if position is None:
+                command += [flag, str(settings[name] * scale)]
+            else:
+                profile = int(command[position]) // scale
+                if (name in ABOVE_PROFILE and settings[name] > ceiling(profile)
+                        and not _kv_cache_override_enabled(settings)):
+                    raise ValueError(
+                        f"{option(name)} {settings[name]} is more than {ceiling(profile)}, a tenth above the profile's "
+                        f"{profile}. A larger value can exhaust a Spark's memory while the model starts."
+                    )
+                command[position] = str(settings[name] * scale)
+            continue
+        if position is None:
+            command += [flag, json.dumps({key: settings[name]}, separators=(",", ":"))]
             continue
         limits = json.loads(command[position])
-        if not isinstance(limits, dict) or key not in limits:
-            raise ValueError(f"{option(name)} does not apply to this profile: its {flag} sets no {key} limit")
+        if not isinstance(limits, dict):
+            raise ValueError(f"The profile's {flag} must be a JSON object")
         limits[key] = settings[name]
         command[position] = json.dumps(limits, separators=(",", ":"))
     return chat_defaults(command, settings, model)
@@ -609,10 +765,11 @@ def container(spec, settings, *, rank, model=None, source_root=None):
             raise ValueError("SparkCache debug logging requires the deployment source directory")
         mounts = (*mounts, Bind(str(PurePosixPath(source_root) / sparkcache.DEBUG_SOURCE), sparkcache.DEBUG_TARGET, True))
     if settings.get(EXPERT_PARALLEL):
-        command = _expert_parallel_arguments(command)
-        if not EXPERT_LOADER_EP:
-            # The image's B12X loader reads a checkpoint for one tensor-parallel
-            # rank's experts, so expert parallelism leaves its plugin out.
+        fast_loader = _ep_fast_loader_enabled(settings, env)
+        command = _expert_parallel_arguments(command, fast_loader=fast_loader)
+        if not fast_loader:
+            # Without --ep-fast-loader / SPARKRING_EP_FAST_LOADER=1, expert
+            # parallelism leaves the image's B12X loader plugin out.
             names = [name for name in (env.get("VLLM_PLUGINS") or "").split(",")
                      if name and name not in EXPERT_LOADER_PLUGINS]
             if names:
@@ -643,13 +800,14 @@ def container(spec, settings, *, rank, model=None, source_root=None):
                                environment=env, health_command=health)
 
 
-def _expert_parallel_arguments(command):
+def _expert_parallel_arguments(command, *, fast_loader=None):
     """Expert parallelism at the tensor width, on the grouped all-gather and reduce-scatter."""
     command = list(command)
-    if not EXPERT_LOADER_EP:
-        # vLLM's own loader stays in place until the image's B12X loader has a
-        # measured total startup on an expert-parallel rank; it already reads
-        # that rank's share of the checkpoint.
+    if fast_loader is None:
+        fast_loader = _ep_fast_loader_enabled()
+    if not fast_loader:
+        # vLLM's own loader stays in place unless the operator opts into the
+        # image's B12X loader via --ep-fast-loader or SPARKRING_EP_FAST_LOADER=1.
         position = _position(command, "--load-format")
         if position is None:
             raise ValueError(f"{option(EXPERT_PARALLEL)} requires a profile that loads the image's B12X weights")
@@ -714,7 +872,7 @@ def describe(settings, command, *, model=None):
             lines.append(label(name, value))
             continue
         before = "off" if name in INSTALL_SWITCHES else profile_value(command, name)
-        lines.append(f"{label(name, value)} (profile: {before})")
+        lines.append(f"{label(name, value)} (profile: {'unset' if before is None else before})")
     return lines
 
 
@@ -734,7 +892,15 @@ def warnings(settings, command):
     lines = []
     for name in sorted(ABOVE_PROFILE & set(settings)):
         profile = profile_value(command, name)
-        if profile is not None and settings[name] > profile:
+        if profile is None:
+            lines.append(f"{option(name)} {settings[name]} sets {SETTINGS[name][0]} on a profile without a default "
+                         "KV-cache limit. This value has not been validated as stable.")
+        elif settings[name] > ceiling(profile):
+            lines.append(f"{option(name)} {settings[name]} exceeds the +10% ceiling ({ceiling(profile)} GiB) above "
+                         f"the profile's {profile} GiB, leaving each Spark {settings[name] - profile} GiB less for "
+                         "images and long requests. This value has not been validated as stable; host memory-settle "
+                         "headroom checks still apply.")
+        elif settings[name] > profile:
             lines.append(f"{option(name)} {settings[name]} is above the profile's {profile} GiB, leaving each Spark "
                          f"{settings[name] - profile} GiB less for images and long requests. "
                          "This value has not been validated as stable.")

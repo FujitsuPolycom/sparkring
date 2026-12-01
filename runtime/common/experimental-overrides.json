@@ -8,9 +8,16 @@
       ],
       "help": "experimental DeepSeek V4.1-Flash-1017 prefill with token rows split across four Sparks",
       "profile": "deepseek-v41-flash-tp4",
+      "profiles": [
+        "deepseek-v41-flash-tp4",
+        "deepseek-v41-flash-sparkcache-tp4"
+      ],
       "checkpoint": "1017",
       "image_name": "dev-20261013-dcp2prefill-status038-sircl-tp6",
       "image_id": "sha256:3cc9a81fd344fe52fe9cc261b46dc051e3c3f494e51b8142846a5f854835c502",
+      "required_vllm_pins": [
+        "sparkring-kraken-bc9ea774-tp2-dcp2-prefill"
+      ],
       "transport": {
         "backend": "sircl",
         "nccl": "never",

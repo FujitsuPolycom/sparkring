@@ -13,7 +13,7 @@ OPTIONS = {
     "context-length": lambda value: value.isdecimal() and 1024 <= int(value) <= 4_194_304,
     "kv-cache-gib": lambda value: value.isdecimal() and 1 <= int(value) <= 128,
     "download-limit": lambda value: bool(re.fullmatch(r"[1-9][0-9]{0,3}[MG]bit", value)),
-    "transport": lambda value: value in ("sircl", "prepared", "nccl"),
+    "transport": lambda value: value in ("libsircl", "sircl", "prepared", "nccl"),
 }
 
 

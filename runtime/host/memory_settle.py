@@ -144,8 +144,9 @@ def settle(
     display_name, flag_name, _ = _contract_labels(contract, engine)
     effective_utilization = None if (contract is not None and not contract.enforce_utilization) else utilization
     hosts = list(dict.fromkeys(hosts))
-    for host in hosts:
-        run(host, DROP_CACHES)
+    if contract is None or contract.drop_caches:
+        for host in hosts:
+            run(host, DROP_CACHES)
 
     def reading():
         values = []
@@ -179,8 +180,9 @@ def settle(
         + "): " + ", ".join(f"{row['host']} {row['available_gib']:.2f} GiB available" for row in rows) + ".")
     short = [row for row in rows if row["asks_gib"] is not None and row["available_gib"] < row["asks_gib"]]
     if short:
+        after = " after dropping caches" if (contract is None or contract.drop_caches) else ""
         raise MemoryShort(
-            f"Not starting: available memory after dropping caches is below what {display_name} asks for at startup "
+            f"Not starting: available memory{after} is below what {display_name} asks for at startup "
             f"({flag_name} of the total) on " + ", ".join(
                 f"{row['host']} ({row['available_gib']:.2f} of {row['total_gib']:.2f} GiB available, {display_name} "
                 f"asks {row['asks_gib']:.2f} GiB)" for row in short)

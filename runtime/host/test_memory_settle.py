@@ -252,3 +252,40 @@ def test_generic_container_settles_without_crashing_on_missing_vllm_flags(monkey
         SimpleNamespace(command=tuple(cmd), environment={})])
     REAL_SETTLE_MEMORY(tmp_path, run=lambda host, argv: "")
     assert seen["utilization"] is None and seen["contract"].engine == "generic" and not seen["contract"].drop_caches
+
+
+def test_contract_with_drop_caches_false_and_enforce_utilization_true_skips_cache_drop():
+    from runtime.common.engine_adapter import MemorySettleContract
+
+    contract = MemorySettleContract(
+        engine="custom",
+        display_name="CustomEngine",
+        drop_caches=False,
+        enforce_utilization=True,
+        utilization_flags=("--mem-fraction",),
+        supports_sparkcache=False,
+        requested_utilization=0.85,
+    )
+    sparks = Sparks({"operator@192.0.2.10": [115 * GIB], "operator@192.0.2.11": [116 * GIB]})
+    sleep, now = clock()
+    said = []
+    rows = memory_settle.settle(
+        ["operator@192.0.2.10", "operator@192.0.2.11"], 0.85,
+        run=sparks.run, sleep=sleep, now=now, say=said.append, contract=contract,
+    )
+    assert all(argv != memory_settle.DROP_CACHES for _, argv in sparks.calls)
+    assert any(argv == memory_settle.MEMINFO for _, argv in sparks.calls)
+    assert [row["available_gib"] for row in rows] == [115.0, 116.0] and all(row["settled"] for row in rows)
+
+    # Utilization enforcement still refuses a Spark below the requested share, without claiming caches dropped.
+    short_sparks = Sparks({"operator@192.0.2.10": [115 * GIB], "operator@192.0.2.11": [80 * GIB]})
+    sleep2, now2 = clock()
+    with pytest.raises(memory_settle.MemoryShort) as refused:
+        memory_settle.settle(
+            ["operator@192.0.2.10", "operator@192.0.2.11"], 0.85,
+            run=short_sparks.run, sleep=sleep2, now=now2, say=lambda line: None, contract=contract,
+        )
+    assert all(argv != memory_settle.DROP_CACHES for _, argv in short_sparks.calls)
+    assert "after dropping caches" not in str(refused.value)
+    assert "CustomEngine" in str(refused.value) and "--mem-fraction" in str(refused.value)
+
