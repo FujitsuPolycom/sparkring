@@ -193,7 +193,7 @@ size_t sccl_engine_receipt(sccl_engine *e, char *out, size_t len) {
              ",\"oneshot_max_bytes\":%" PRIu64 ",\"wait_regime\":\"%s\",\"fail_stop\":%s,"
              "\"progress_cpus\":\"%s\",\"pair_exchange\":{\"ops\":%" PRIu64 ",\"bytes\":%" PRIu64
              "},\"pair_plan\":%s,\"cycle_plan\":%s,\"ring_only\":%s,\"link_blocks\":{\"session\":%u,\"reduce\":%u,"
-             "\"gather\":%u,\"scatter\":%u,\"ops_by_blocks\":{",
+             "\"gather\":%u,\"scatter\":%u,\"bcast\":%u,\"ops_by_blocks\":{",
              (int)getpid(), e->receipt_id, e->rank, e->world, e->position, e->lanes, e->device,
              sccl_quarantined_bytes(),
              e->world == 1 ? "none" : e->transport->name, sccl_kp_hash(), sccl_kp_fold_hash(), sccl_kp_links_hash(),
@@ -203,7 +203,7 @@ size_t sccl_engine_receipt(sccl_engine *e, char *out, size_t len) {
              atomic_load(&e->exchange_bytes), e->shared.pair_plan ? "true" : "false",
              e->shared.cycle_plan ? "true" : "false", e->shared.ring_only ? "true" : "false", e->shared.link_blocks,
              e->shared.coll_blocks[COLL_REDUCE], e->shared.coll_blocks[COLL_GATHER],
-             e->shared.coll_blocks[COLL_SCATTER]);
+             e->shared.coll_blocks[COLL_SCATTER], e->shared.coll_blocks[COLL_BCAST]);
   int first = 1;
   for (int b = 1; b <= 64; ++b) {
     uint64_t n = atomic_load_explicit(&e->ops_by_blocks[b], memory_order_relaxed);
@@ -226,13 +226,14 @@ size_t sccl_engine_receipt(sccl_engine *e, char *out, size_t len) {
                   "},\"all_gather\":{\"calls\":%" PRIu64 ",\"ops\":%" PRIu64 ",\"bytes\":%" PRIu64
                   ",\"padded\":%" PRIu64 "},\"reduce_scatter\":{\"calls\":%" PRIu64 ",\"ops\":%" PRIu64
                   ",\"bytes\":%" PRIu64 ",\"padded\":%" PRIu64 "},\"broadcast\":{\"calls\":%" PRIu64
-                  "},\"reduce\":{\"calls\":%" PRIu64 "},\"all_to_all\":{\"calls\":%" PRIu64 ",\"ops\":%" PRIu64
+                  ",\"bytes\":%" PRIu64 "},\"reduce\":{\"calls\":%" PRIu64 "},\"all_to_all\":{\"calls\":%" PRIu64 ",\"ops\":%" PRIu64
                   ",\"bytes\":%" PRIu64 ",\"padded\":%" PRIu64 "},\"gather\":{\"calls\":%" PRIu64
                   "},\"scatter\":{\"calls\":%" PRIu64 "},\"fold\":{\"ops\":{",
              atomic_load(&e->padded_tails), atomic_load(&e->staged_unaligned), atomic_load(&e->local_copies),
              atomic_load(&e->gather_calls), atomic_load(&e->gather_ops), atomic_load(&e->gather_bytes),
              atomic_load(&e->gather_padded), atomic_load(&e->scatter_calls), atomic_load(&e->scatter_ops),
              atomic_load(&e->scatter_bytes), atomic_load(&e->scatter_padded), atomic_load(&e->broadcast_calls),
+             atomic_load(&e->broadcast_bytes),
              atomic_load(&e->reduce_calls), atomic_load(&e->alltoall_calls), atomic_load(&e->alltoall_ops),
              atomic_load(&e->alltoall_bytes), atomic_load(&e->alltoall_padded), atomic_load(&e->gather_root_calls),
              atomic_load(&e->scatter_root_calls));

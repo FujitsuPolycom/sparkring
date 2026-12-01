@@ -33,4 +33,21 @@ static inline int sccl_large_reduce_plan(uint64_t body, uint64_t world, int ring
   return SCCL_LARGE_CHAIN;
 }
 
+/* Maximum bytes carried by one ring broadcast op (1 GiB): for world >= 3 its per-stripe chunk
+ * ceil((tile / 16) / (world - 1)) * 16 is at most 512 MiB, well below the link protocol's 2^31-byte limit. */
+#define SCCL_RING_BCAST_MAX_TILE (1ull << 30)
+
+/* Per-stripe chunk bytes for one ring broadcast op of `body` bytes (a positive multiple of 16, at most
+ * SCCL_RING_BCAST_MAX_TILE) over `world` >= 3 ranks: ceil((body / 16) / (world - 1)) * 16. Returns 0 on
+ * invalid arguments. */
+static inline uint64_t sccl_ring_bcast_chunk(uint64_t body, uint64_t world) {
+  if (!body || body % SCCL_PLAN_PACK || world < 3 || body > SCCL_RING_BCAST_MAX_TILE) return 0;
+  uint64_t packs = body / SCCL_PLAN_PACK;
+  uint64_t stripes = world - 1;
+  uint64_t chunk_packs = (packs + stripes - 1) / stripes;
+  uint64_t chunk = chunk_packs * SCCL_PLAN_PACK;
+  if (!chunk || chunk >= (1ull << 31) || !sccl_packs_fit(body)) return 0;
+  return chunk;
+}
+
 #endif

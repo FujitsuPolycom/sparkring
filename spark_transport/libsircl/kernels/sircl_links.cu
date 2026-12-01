@@ -383,7 +383,7 @@ constexpr int kRingStaggerShift = 8, kRingGatherStaggerShift = 16;
  * arrivals of the ring all-gather (12) and all-reduce (13). */
 constexpr int kWordSeq = 4, kWordGatherTail = 5, kWordScatterTail = 6, kWordRingScatterTail = 7;
 constexpr int kWordOwn2 = 8, kWordIn2 = 9, kWordOwn3 = 10, kWordIn3 = 11;
-constexpr int kWordRingGatherTail = 12, kWordRingReduceTail = 13;
+constexpr int kWordRingGatherTail = 12, kWordRingReduceTail = 13, kWordRingBcastTail = 14;
 enum RingMode { kRingGather = 0, kRingScatter = 1, kRingReduce = 2 };
 
 /* Launch parameters of every link collective (one struct, passed by value; src/kernelpack.h mirrors it as
@@ -1095,12 +1095,173 @@ __device__ __forceinline__ void ring_exchange(const LinkParams &p) {
   }
 }
 
+/* Pipelined ring broadcast over link 2 (kOpRingScatter, stagger 0): the root (ring index `reserved`)
+ * streams `stride_packs` 16-byte packs partitioned into `world - 1` stripes of `chunk_packs` packs in
+ * pieces of `piece_packs` packs (`items = pieces * (world - 1)`). Every active hop carries exact 1x message
+ * volume (`root -> root+1 -> ... -> root+W-1`); the tail rank (`dist == world - 1`) sets kOpOwnFlagsOnly so
+ * its closing edge to root sends 4-byte flags only (0 payload bytes), and root's second role drains those
+ * flags to return credit. Two roles of `blocks_per_role` blocks:
+ *   dist == 0 (root):            role 0 stages input into link 2 own slots (and copies to output when
+ *                                output != 0); role 1 drains flags-only inbound items from ring_prev;
+ *   1 <= dist <= world - 2:      role 0 reads link 2 inbound slot, stores to output and link 2 own slot,
+ *                                and publishes ready + consumed; role 1 idle;
+ *   dist == world - 1 (tail):    role 1 reads link 2 inbound slot into output and publishes consumed;
+ *                                role 0 block 0 waits for all flags-only outbound completions (LK_SENT). */
+template <int UNROLL>
+__device__ __forceinline__ void bcast_root_send(const LinkCtx &c, int sub, uint32_t own2) {
+  const LinkParams &p = *c.p;
+  const int32_t per_round = p.world - 1, pieces = c.pieces(), items = pieces * per_round;
+  const bool to_out = p.output != 0;
+  for (int32_t i = sub; i < items; i += p.blocks_per_role) {
+    const uint32_t g = own2 + (uint32_t)i;
+    c.wait_own_slot(2, g);
+    __syncthreads();
+    if (c.poisoned()) break;
+    c.trace.record(c.thread, kTraceKernelSlot, kTraceLinkStream + 2, g + 1u);
+    const int32_t t = i / per_round, r = i - t * per_round;
+    const int32_t piece_first = t * p.piece_packs, wire_count = c.piece_count(piece_first);
+    const int64_t msg_first = (int64_t)r * p.chunk_packs + piece_first;
+    const int32_t valid = msg_first < (int64_t)p.stride_packs
+                              ? ((int64_t)p.stride_packs - msg_first < wire_count
+                                     ? (int32_t)((int64_t)p.stride_packs - msg_first)
+                                     : wire_count)
+                              : 0;
+    if (valid > 0) {
+      link_pass<F32, UNROLL, 1, false, false, false>(
+          c.thread, c.threads, c.pack(p.input, msg_first), 0, 0, c.g.send_slot(2, g % (uint32_t)c.g.slots),
+          to_out ? c.pack(p.output, msg_first) : 0, to_out, valid, c.zero);
+    }
+    __syncthreads();
+    c.publish_ready(2, g);
+    c.trace.record(c.thread, kTraceKernelReady, kTraceLinkStream + 2, g + 1u);
+  }
+}
+
+__device__ __forceinline__ void bcast_root_drain(const LinkCtx &c, int sub, uint32_t in2) {
+  const LinkParams &p = *c.p;
+  const int32_t items = c.pieces() * (p.world - 1), peer = c.place(-1);
+  for (int32_t i = sub; i < items; i += p.blocks_per_role) {
+    const uint32_t g = in2 + (uint32_t)i;
+    c.wait_inbound(2, g, peer);
+    c.trace.flags(c.thread, kTraceLinkStream + 2, g + 1u);
+    __syncthreads();
+    if (c.poisoned()) break;
+    c.publish_consumed(2, g);
+    c.trace.record(c.thread, kTraceKernelConsumed, kTraceLinkStream + 2, g + 1u);
+  }
+}
+
+template <int UNROLL>
+__device__ __forceinline__ void bcast_middle(const LinkCtx &c, int sub, uint32_t own2, uint32_t in2) {
+  const LinkParams &p = *c.p;
+  const int32_t per_round = p.world - 1, pieces = c.pieces(), items = pieces * per_round;
+  const int32_t peer = c.place(-1);
+  for (int32_t i = sub; i < items; i += p.blocks_per_role) {
+    const uint32_t g_in = in2 + (uint32_t)i, g_own = own2 + (uint32_t)i;
+    c.wait_inbound(2, g_in, peer);
+    c.trace.flags(c.thread, kTraceLinkStream + 2, g_in + 1u);
+    c.wait_own_slot(2, g_own);
+    __syncthreads();
+    if (c.poisoned()) break;
+    c.trace.record(c.thread, kTraceKernelSlot, kTraceLinkStream + 2, g_own + 1u);
+    const int32_t t = i / per_round, r = i - t * per_round;
+    const int32_t piece_first = t * p.piece_packs, wire_count = c.piece_count(piece_first);
+    const int64_t msg_first = (int64_t)r * p.chunk_packs + piece_first;
+    const int32_t valid = msg_first < (int64_t)p.stride_packs
+                              ? ((int64_t)p.stride_packs - msg_first < wire_count
+                                     ? (int32_t)((int64_t)p.stride_packs - msg_first)
+                                     : wire_count)
+                              : 0;
+    if (valid > 0) {
+      link_pass<F32, UNROLL, 1, true, false, false>(
+          c.thread, c.threads, c.g.recv_slot(2, g_in % (uint32_t)c.g.slots), 0, 0,
+          c.g.send_slot(2, g_own % (uint32_t)c.g.slots), c.pack(p.output, msg_first), true, valid, c.zero);
+    }
+    __syncthreads();
+    if (c.thread == 0) {
+      fence_sc_sys();
+      st_relaxed_sys(c.g.ready_word(2, g_own % (uint32_t)c.g.slots), g_own + 1u);
+      st_relaxed_sys(c.g.consumed_word(2, g_in % (uint32_t)c.g.slots), g_in + 1u);
+    }
+    c.trace.record(c.thread, kTraceKernelReady, kTraceLinkStream + 2, g_own + 1u);
+    c.trace.record(c.thread, kTraceKernelConsumed, kTraceLinkStream + 2, g_in + 1u);
+  }
+}
+
+template <int UNROLL>
+__device__ __forceinline__ void bcast_tail_recv(const LinkCtx &c, int sub, uint32_t in2) {
+  const LinkParams &p = *c.p;
+  const int32_t per_round = p.world - 1, pieces = c.pieces(), items = pieces * per_round;
+  const int32_t peer = c.place(-1);
+  for (int32_t i = sub; i < items; i += p.blocks_per_role) {
+    const uint32_t g = in2 + (uint32_t)i;
+    c.wait_inbound(2, g, peer);
+    c.trace.flags(c.thread, kTraceLinkStream + 2, g + 1u);
+    __syncthreads();
+    if (c.poisoned()) break;
+    const int32_t t = i / per_round, r = i - t * per_round;
+    const int32_t piece_first = t * p.piece_packs, wire_count = c.piece_count(piece_first);
+    const int64_t msg_first = (int64_t)r * p.chunk_packs + piece_first;
+    const int32_t valid = msg_first < (int64_t)p.stride_packs
+                              ? ((int64_t)p.stride_packs - msg_first < wire_count
+                                     ? (int32_t)((int64_t)p.stride_packs - msg_first)
+                                     : wire_count)
+                              : 0;
+    if (valid > 0) {
+      link_pass<F32, UNROLL, 1, true, false, false>(
+          c.thread, c.threads, c.g.recv_slot(2, g % (uint32_t)c.g.slots), 0, 0, c.pack(p.output, msg_first), 0, false,
+          valid, c.zero);
+      __syncthreads();
+    }
+    c.publish_consumed(2, g);
+    c.trace.record(c.thread, kTraceKernelConsumed, kTraceLinkStream + 2, g + 1u);
+  }
+}
+
+__device__ __forceinline__ void bcast_tail_wait_sent(const LinkCtx &c, uint32_t own2, uint32_t items) {
+  const LinkParams &p = *c.p;
+  const uint32_t target = own2 + items;
+  if (c.thread == c.threads - 1 &&
+      spin_until_ge_timed_sys(c.g.sent_word(2), target, p.spin_limit, c.limit_us))
+    fail(p.ctrl_base, p.poison, (uint32_t)p.rank, 255u, kErrorChainSlot, target);
+  __syncthreads();
+}
+
+template <int UNROLL>
+__device__ __forceinline__ void ring_bcast(const LinkParams &p) {
+  LinkCtx c = link_context(p);
+  const int bid = (int)blockIdx.x, role = bid / p.blocks_per_role, sub = bid - role * p.blocks_per_role;
+  if (c.poisoned()) return;
+  const uint32_t own2 = ld_relaxed_gpu(p.counters + 4u * kWordOwn2), in2 = ld_relaxed_gpu(p.counters + 4u * kWordIn2);
+  const uint32_t seq = ld_relaxed_gpu(p.counters + 4u * kWordSeq) + 1u;
+  const int32_t dist = (p.index - p.reserved + p.world) % p.world;
+  const bool is_tail = dist == p.world - 1;
+  post_link_op(c, seq, kOpRingScatter | (is_tail ? kOpOwnFlagsOnly : 0u));
+  c.limit_us = ld_relaxed_sys(p.ctrl_base + 4u * kCtrlWaitLimitUs);
+  const uint32_t items = (uint32_t)c.pieces() * (uint32_t)(p.world - 1);
+  if (dist == 0) {
+    if (role == 0) bcast_root_send<UNROLL>(c, sub, own2);
+    if (role == 1) bcast_root_drain(c, sub, in2);
+  } else if (is_tail) {
+    if (role == 0 && sub == 0) bcast_tail_wait_sent(c, own2, items);
+    if (role == 1) bcast_tail_recv<UNROLL>(c, sub, in2);
+  } else {
+    if (role == 0) bcast_middle<UNROLL>(c, sub, own2, in2);
+  }
+  if (last_block(c, kWordRingBcastTail)) {
+    st_release_gpu(p.counters + 4u * kWordOwn2, own2 + items);
+    st_release_gpu(p.counters + 4u * kWordIn2, in2 + items);
+    st_release_gpu(p.counters + 4u * kWordSeq, seq);
+  }
+}
+
 }  // namespace sircl_links
 
 /* Link collective entries, unroll 1-8, each taking one sccl_link_args (src/kernelpack.h):
  *   sircl_link_gather_u<U>               chain all-gather, 4 * blocks_per_role blocks
  *   sircl_link_scatter_<dtype>_u<U>      chain reduce-scatter, 2 * blocks_per_role blocks
  *   sircl_ring_gather_u<U>               ring all-gather, 2 * blocks_per_role blocks
+ *   sircl_ring_bcast_u<U>                ring broadcast, 2 * blocks_per_role blocks
  *   sircl_ring_exchange_u<U>             pair exchange (the ring all-gather on the wire), 3 * blocks_per_role
  *   sircl_ring_exchange_reduce_<dtype>_u<U>  the pair exchange's reduce-to-root form, 3 * blocks_per_role
  *   sircl_ring_scatter_<dtype>_u<U>      ring reduce-scatter, 2 * blocks_per_role blocks
@@ -1117,6 +1278,10 @@ __device__ __forceinline__ void ring_exchange(const LinkParams &p) {
   extern "C" __global__ void __launch_bounds__(512, 1)                                                            \
       sircl_ring_gather_u##U(const __grid_constant__ sircl_links::LinkParams p) {                               \
     sircl_links::ring_collective<sircl::F32, U, sircl_links::kRingGather>(p);                                   \
+  }                                                                                                              \
+  extern "C" __global__ void __launch_bounds__(512, 1)                                                            \
+      sircl_ring_bcast_u##U(const __grid_constant__ sircl_links::LinkParams p) {                                \
+    sircl_links::ring_bcast<U>(p);                                                                               \
   }                                                                                                              \
   extern "C" __global__ void __launch_bounds__(512, 1)                                                            \
       sircl_ring_exchange_u##U(const __grid_constant__ sircl_links::LinkParams p) {                             \

@@ -27,7 +27,7 @@ SCCL_INTERNAL const p2p_ops p2p_emulation_ops = P2P_OPS(emu);
 
 
 SCCL_INTERNAL const char *const link_kind_names[SCCL_LINK_KINDS] = {
-    "chain_gather", "chain_scatter", "ring_gather", "ring_scatter", "ring_reduce"};
+    "chain_gather", "chain_scatter", "ring_gather", "ring_scatter", "ring_reduce", "ring_bcast"};
 SCCL_INTERNAL const char *const type_names[SCCL_FOLD_DTYPES] = {
     "int8",    "uint8",   "int32",    "uint32",     "int64",      "uint64",
     "float16", "float32", "float64",  "bfloat16",   "float8e4m3", "float8e5m2"};

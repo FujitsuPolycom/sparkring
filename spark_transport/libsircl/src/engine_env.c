@@ -1,8 +1,8 @@
 /* Engine environment parsing and shared settings validation. */
 #include "engine_internal.h"
 
-static const uint64_t default_chain_mins[COLLECTIVES] = {8u << 20, 8u << 20, 4u << 20};
-static const uint64_t default_ring_mins[COLLECTIVES] = {4u << 20, 8u << 20, 4u << 20};
+static const uint64_t default_chain_mins[COLLECTIVES] = {8u << 20, 8u << 20, 4u << 20, 0};
+static const uint64_t default_ring_mins[COLLECTIVES] = {4u << 20, 8u << 20, 4u << 20, DEFAULT_BCAST_RING_MIN_BYTES};
 
 /* -- settings -------------------------------------------------------------------------------- */
 
@@ -60,6 +60,22 @@ static int schedule_setting(const char *name, uint32_t *out, char *err, size_t l
   return 0;
 }
 
+/* A broadcast schedule variable: pieces (unset), auto or ring. */
+static int bcast_schedule_setting(const char *name, uint32_t *out, char *err, size_t len) {
+  const char *text = sccl_env(name);
+  if (!text || !*text || !strcmp(text, "pieces")) {
+    *out = SCHEDULE_PIECES;
+  } else if (!strcmp(text, "auto")) {
+    *out = SCHEDULE_AUTO;
+  } else if (!strcmp(text, "ring")) {
+    *out = SCHEDULE_RING;
+  } else {
+    put_error(err, len, "%s=%s: one of pieces, auto, ring", name, text);
+    return -1;
+  }
+  return 0;
+}
+
 /* Per-collective minimums: the defaults, or the variable's value for every collective (SIRCL's rule). */
 static int minimum_setting(const char *name, const uint64_t *defaults, uint64_t *out, char *err, size_t len) {
   uint64_t v;
@@ -101,7 +117,8 @@ static int stagger_setting(const char *name, const shared_settings *s, int world
 static int link_settings(sccl_engine *e, shared_settings *s, int pair_plan, char *err, size_t len) {
   static const char *const piece_names[COLLECTIVES] = {"SIRCL_REDUCE_LINK_CHUNK_BYTES",
                                                        "SIRCL_GATHER_LINK_CHUNK_BYTES",
-                                                       "SIRCL_SCATTER_LINK_CHUNK_BYTES"};
+                                                       "SIRCL_SCATTER_LINK_CHUNK_BYTES",
+                                                       "SIRCL_BCAST_LINK_CHUNK_BYTES"};
   uint64_t v, configured[COLLECTIVES], session_piece, wanted = 0;
   uint32_t slots_default = 2u * (uint32_t)e->world;
   if (slots_default < MIN_DEFAULT_LINK_SLOTS) slots_default = MIN_DEFAULT_LINK_SLOTS;
@@ -142,9 +159,9 @@ static int link_settings(sccl_engine *e, shared_settings *s, int pair_plan, char
   const char *blocks = sccl_env("SIRCL_LINK_BLOCKS");
   s->blocks_set = blocks && *blocks;
   static const char *const block_names[COLLECTIVES] = {"LIBSIRCL_REDUCE_LINK_BLOCKS", "LIBSIRCL_GATHER_LINK_BLOCKS",
-                                                       "LIBSIRCL_SCATTER_LINK_BLOCKS"};
+                                                       "LIBSIRCL_SCATTER_LINK_BLOCKS", "LIBSIRCL_BCAST_LINK_BLOCKS"};
   static const char *const sircl_block_names[COLLECTIVES] = {"SIRCL_REDUCE_LINK_BLOCKS", "SIRCL_GATHER_LINK_BLOCKS",
-                                                             "SIRCL_SCATTER_LINK_BLOCKS"};
+                                                             "SIRCL_SCATTER_LINK_BLOCKS", "SIRCL_BCAST_LINK_BLOCKS"};
   for (int c = 0; c < COLLECTIVES; ++c) {
     /* LIBSIRCL_<collective>_LINK_BLOCKS, else SIRCL's SIRCL_<collective>_LINK_BLOCKS. */
     const char *own = sccl_env(block_names[c]);
@@ -456,7 +473,8 @@ SCCL_INTERNAL int read_settings(sccl_engine *e, int emulation, char *err, size_t
   /* The chain schedule (SIRCL's settings and defaults); the pieces schedule unless chosen. */
   if (schedule_setting("SIRCL_LARGE_SCHEDULE", &s->large_schedule, err, len) ||
       schedule_setting("SIRCL_GATHER_SCHEDULE", &s->gather_schedule, err, len) ||
-      schedule_setting("SIRCL_SCATTER_SCHEDULE", &s->scatter_schedule, err, len))
+      schedule_setting("SIRCL_SCATTER_SCHEDULE", &s->scatter_schedule, err, len) ||
+      bcast_schedule_setting("SIRCL_BCAST_SCHEDULE", &s->bcast_schedule, err, len))
     return -1;
   if (env_u64("SIRCL_CHAIN_SLOTS", DEFAULT_CHAIN_SLOTS, 2, 32, &v, err, len)) return -1;
   s->chain_slots = (uint32_t)v;
@@ -525,7 +543,7 @@ SCCL_INTERNAL int read_settings(sccl_engine *e, int emulation, char *err, size_t
   }
   if (s->ring_only && e->world > 1) {
     static const char *const sched_names[COLLECTIVES] = {"SIRCL_LARGE_SCHEDULE", "SIRCL_GATHER_SCHEDULE",
-                                                         "SIRCL_SCATTER_SCHEDULE"};
+                                                         "SIRCL_SCATTER_SCHEDULE", "SIRCL_BCAST_SCHEDULE"};
     for (int c = 0; c < COLLECTIVES; ++c) {
       const char *val = sccl_env(sched_names[c]);
       if (val && *val && strcmp(val, "ring")) {
@@ -537,10 +555,14 @@ SCCL_INTERNAL int read_settings(sccl_engine *e, int emulation, char *err, size_t
     s->large_schedule = SCHEDULE_RING;
     s->gather_schedule = SCHEDULE_RING;
     s->scatter_schedule = SCHEDULE_RING;
+    s->bcast_schedule = SCHEDULE_RING;
     for (int c = 0; c < COLLECTIVES; ++c) s->ring_mins[c] = 0;
   }
+  int will_ring = (ring_plan && *ring_plan) || pair_plan || (s->ring_only && e->world > 1);
+  int bcast_links = e->world >= 3 &&
+                    (s->bcast_schedule == SCHEDULE_RING || (s->bcast_schedule == SCHEDULE_AUTO && will_ring));
   int links = s->gather_schedule != SCHEDULE_PIECES || s->scatter_schedule != SCHEDULE_PIECES ||
-              s->large_schedule == SCHEDULE_RING;
+              s->large_schedule == SCHEDULE_RING || bcast_links;
   if ((s->large_schedule != SCHEDULE_PIECES || links) && s->threads < SCCL_LINK_MIN_THREADS) {
     put_error(err, len, "the chain and link schedules need at least %d threads per block (SIRCL_THREADS)",
               SCCL_LINK_MIN_THREADS);
@@ -562,7 +584,7 @@ SCCL_INTERNAL int read_settings(sccl_engine *e, int emulation, char *err, size_t
   if (p2p_settings(e, s, err, len)) return -1;
   e->link_on = e->world > 1 && links;
   if (!s->ring_on && (s->large_schedule == SCHEDULE_RING || s->gather_schedule == SCHEDULE_RING ||
-                      s->scatter_schedule == SCHEDULE_RING)) {
+                      s->scatter_schedule == SCHEDULE_RING || s->bcast_schedule == SCHEDULE_RING)) {
     put_error(err, len, "a ring schedule needs the ring plan of the layout: LIBSIRCL_RING_WINDOW on every rank "
                         "(tools/site_routes.py prints it when the ring can run)");
     return -1;
@@ -617,13 +639,19 @@ SCCL_INTERNAL int read_settings(sccl_engine *e, int emulation, char *err, size_t
   }
   if (cycle) {
     const char *gather = sccl_env("SIRCL_GATHER_SCHEDULE"), *scatter = sccl_env("SIRCL_SCATTER_SCHEDULE");
+    const char *bcast = sccl_env("SIRCL_BCAST_SCHEDULE");
     const char *ring_min = sccl_env("SIRCL_RING_MIN_BYTES"), *chain_min = sccl_env("SIRCL_CHAIN_MIN_BYTES");
     s->cycle_plan = 1;
     s->large_schedule = SCHEDULE_RING;
     if (!gather || !*gather) s->gather_schedule = SCHEDULE_RING;
     if (!scatter || !*scatter) s->scatter_schedule = SCHEDULE_RING;
-    if (!ring_min || !*ring_min)
-      for (int c = 0; c < COLLECTIVES; ++c) s->ring_mins[c] = CYCLE_RING_MIN_BYTES;
+    if (!bcast || !*bcast) s->bcast_schedule = SCHEDULE_RING;
+    if (!ring_min || !*ring_min) {
+      s->ring_mins[COLL_REDUCE] = CYCLE_RING_MIN_BYTES;
+      s->ring_mins[COLL_GATHER] = CYCLE_RING_MIN_BYTES;
+      s->ring_mins[COLL_SCATTER] = CYCLE_RING_MIN_BYTES;
+      s->ring_mins[COLL_BCAST] = CYCLE_BCAST_RING_MIN_BYTES;
+    }
     /* Below the ring minimum the pieces stay, not the chain (whose minimums are at or below it). */
     if (!chain_min || !*chain_min)
       for (int c = 0; c < COLLECTIVES; ++c)
@@ -668,6 +696,7 @@ SCCL_INTERNAL const char *settings_difference(const shared_settings *a, const sh
   SAME(chain_chunk, "SIRCL_CHAIN_CHUNK_BYTES");
   SAME(gather_schedule, "SIRCL_GATHER_SCHEDULE");
   SAME(scatter_schedule, "SIRCL_SCATTER_SCHEDULE");
+  SAME(bcast_schedule, "SIRCL_BCAST_SCHEDULE");
   SAME(link_slots, "SIRCL_LINK_SLOTS");
   SAME(link_slot_bytes, "SIRCL_LINK_SLOT_BYTES");
   SAME(ring_on, "the ring plan (LIBSIRCL_RING_WINDOW)");

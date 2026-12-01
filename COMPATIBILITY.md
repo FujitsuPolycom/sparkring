@@ -94,8 +94,10 @@ GB10 `sm_121`) launched through `runtime/common/stock_image.py` and
   emulation; multi-Spark GB10 hardware sleep-mode verification pending); NCCL
   device-API communicators and remaining host functions (shrink/grow, memory
   stats, config-suffixed collectives, and parameter bindings) return
-  `ncclInvalidUsage`. `ncclBroadcast` lacks a ring schedule (1.9–5.3 GB/s at
-  256 MiB on 4–8 Sparks).
+  `ncclInvalidUsage`. Pipelined ring `ncclBroadcast` (`SIRCL_BCAST_SCHEDULE=ring|auto`,
+  enabled automatically ≥ 1 MiB under `cycle_plan` and for all sizes under
+  `LIBSIRCL_RING_ONLY=1`) is **Verified on CI / Emulation** (2/4/8 ranks, closed cycle,
+  relayed ring windows, CUDA graphs); live 4–8× GB10 hardware timing pending.
 - **`--ring-only` boundary**: Requires a direct-cable pair or closed cycle;
   refuses open chains and partial arcs that need ConnectX relays.
 - **Scope honesty**: Functional and microbenchmark checks on 4× GB10 establish

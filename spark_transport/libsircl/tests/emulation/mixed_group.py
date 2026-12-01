@@ -57,12 +57,13 @@ DTYPE_CODES = {"float32": 0, "float16": 1, "bfloat16": 2}
 ONESHOT, TWOSHOT = 0, 1
 # Link collective kinds of the link pack (SCCL_LINK_* and SCCL_RING_* in src/kernelpack.h), the roles of
 # each kind's grid, and the most threads per block its entries are built for.
-LINK_GATHER, LINK_SCATTER, RING_GATHER, RING_SCATTER, RING_REDUCE = range(5)
+LINK_GATHER, LINK_SCATTER, RING_GATHER, RING_SCATTER, RING_REDUCE, RING_BCAST = range(6)
 # The kp shim's kind of the two-pass ring all-reduce (LIBSIRCL_RING_REDUCE_PASSES=2 selects it).
-RING_REDUCE_TWO_PASS = 5
-LINK_ROLES = {LINK_GATHER: 4, LINK_SCATTER: 2, RING_GATHER: 2, RING_SCATTER: 2, RING_REDUCE: 3}
+RING_REDUCE_TWO_PASS = 6
+LINK_ROLES = {LINK_GATHER: 4, LINK_SCATTER: 2, RING_GATHER: 2, RING_SCATTER: 2, RING_REDUCE: 3, RING_BCAST: 2}
 LINK_KIND_NAMES = {LINK_GATHER: "chain all-gather", LINK_SCATTER: "chain reduce-scatter",
-                   RING_GATHER: "ring all-gather", RING_SCATTER: "ring reduce-scatter", RING_REDUCE: "ring all-reduce"}
+                   RING_GATHER: "ring all-gather", RING_SCATTER: "ring reduce-scatter", RING_REDUCE: "ring all-reduce",
+                   RING_BCAST: "ring broadcast"}
 LINK_MAX_THREADS = 512
 LINK_MAX_WORLD = 8
 LINK_KEYS = ("link-gather", "link-scatter", "link-ring")

@@ -742,6 +742,7 @@ if c.value: l.ncclCommAbort(c)
         cases = [
             ({"SIRCL_LARGE_SCHEDULE": "pieces"}, "conflicts with SIRCL_LARGE_SCHEDULE=pieces"),
             ({"SIRCL_GATHER_SCHEDULE": "chain"}, "conflicts with SIRCL_GATHER_SCHEDULE=chain"),
+            ({"SIRCL_BCAST_SCHEDULE": "pieces"}, "conflicts with SIRCL_BCAST_SCHEDULE=pieces"),
             ({"LIBSIRCL_RING_WINDOW": "32768"}, "LIBSIRCL_RING_WINDOW must be 0 or unset"),
             ({"LIBSIRCL_RELAYED_LANES": "1=1"}, "does not use relays"),
         ]
@@ -752,6 +753,54 @@ if c.value: l.ncclCommAbort(c)
                 data = json.loads(out.stdout)
                 self.assertNotEqual(data["result"], 0)
                 self.assertIn(needle, data["local"])
+
+    def test_bcast_schedule_settings_and_refusals(self):
+        """SIRCL_BCAST_SCHEDULE accepts pieces, auto, or ring; refuses invalid values and ring without
+        LIBSIRCL_RING_WINDOW; auto succeeds without a ring plan; broadcast chunk/block overrides validate cleanly."""
+        single = '''u=U(); assert l.ncclGetUniqueId(C.byref(u))==0
+c=C.c_void_p(); r=l.ncclCommInitRank(C.byref(c),1,u,0)
+receipt=None
+if r==0:
+    need=C.c_size_t(0); assert l.sirclGetReceipt(c,None,0,C.byref(need))==0
+    buf=C.create_string_buffer(need.value+1); assert l.sirclGetReceipt(c,buf,len(buf),C.byref(need))==0
+    receipt=json.loads(buf.value.decode())
+print(json.dumps({"r":r,"err":l.ncclGetLastError(None).decode(),"receipt":receipt}))
+if c.value: l.ncclCommDestroy(c)
+'''
+        base = {"LIBSIRCL_BOOTSTRAP_ONLY": "", "LIBSIRCL_TRANSPORT": "verbs", "LD_LIBRARY_PATH": str(FAKE_DRIVER)}
+        for value in ("pieces", "auto"):
+            with self.subTest(value=value):
+                out = run(single, {**base, "SIRCL_BCAST_SCHEDULE": value})
+                self.assertEqual(out.returncode, 0, out.stderr)
+                data = json.loads(out.stdout)
+                self.assertEqual(data["r"], 0, data["err"])
+                self.assertEqual(data["receipt"]["broadcast"]["calls"], 0)
+                self.assertEqual(data["receipt"]["broadcast"]["bytes"], 0)
+        # ring requires LIBSIRCL_RING_WINDOW; with it set, ring + chunk/block overrides succeed.
+        out = run(single, {**base, "SIRCL_BCAST_SCHEDULE": "ring"})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        data = json.loads(out.stdout)
+        self.assertNotEqual(data["r"], 0)
+        self.assertIn("LIBSIRCL_RING_WINDOW", data["err"])
+
+        out = run(single, {**base, "SIRCL_BCAST_SCHEDULE": "ring", "LIBSIRCL_RING_WINDOW": "0",
+                           "SIRCL_BCAST_LINK_CHUNK_BYTES": "262144", "LIBSIRCL_BCAST_LINK_BLOCKS": "2"})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        data = json.loads(out.stdout)
+        self.assertEqual(data["r"], 0, data["err"])
+        self.assertEqual(data["receipt"]["link_blocks"]["bcast"], 2)
+
+        # Invalid values are refused naming the variable.
+        for extra, needle in (({"SIRCL_BCAST_SCHEDULE": "chain"}, "SIRCL_BCAST_SCHEDULE=chain: one of pieces, auto, ring"),
+                              ({"SIRCL_BCAST_SCHEDULE": "tree"}, "SIRCL_BCAST_SCHEDULE=tree: one of pieces, auto, ring"),
+                              ({"SIRCL_BCAST_LINK_CHUNK_BYTES": "17"}, "SIRCL_BCAST_LINK_CHUNK_BYTES"),
+                              ({"LIBSIRCL_BCAST_LINK_BLOCKS": "65"}, "LIBSIRCL_BCAST_LINK_BLOCKS")):
+            with self.subTest(**extra):
+                out = run(single, {**base, **extra})
+                self.assertEqual(out.returncode, 0, out.stderr)
+                data = json.loads(out.stdout)
+                self.assertNotEqual(data["r"], 0)
+                self.assertIn(needle, data["err"])
 
 
 if __name__ == "__main__":
