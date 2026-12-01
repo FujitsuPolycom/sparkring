@@ -85,6 +85,8 @@ HOST_LIBRARY_ROOT = "/var/lib/sparkring/libsircl"
 SITE_ROUTES_TOOL = "spark_transport/libsircl/tools/site_routes.py"
 SITE_ROUTES = ROOT / SITE_ROUTES_TOOL
 SIRCL_ROOT = ROOT / "spark_transport" / "sircl"
+# Session share used when reserving P2P windows on dense relayed rings (e.g., ring:8) for >2-rank P2P groups.
+P2P_RESERVE_SESSION_SHARE = 0.95
 # The routing settings site_routes.py prints for a rank.
 # The kernel packs every libsircl build carries (runtime/images/libsircl_layer.py builds each from its CUDA
 # source); a layer receipt that records another set describes another libsircl build.
@@ -270,7 +272,7 @@ def choose(image_value, document, *, nccl=None, ring_only=False):
 
 # The routing settings.
 
-def site_routes(document, layout, lanes, *, ring_only=False, run=subprocess.run):
+def site_routes(document, layout, lanes, *, ring_only=False, session_share=None, run=subprocess.run):
     """libsircl's ``tools/site_routes.py --json`` for ``layout``, with the fabric document's device names.
 
     The tool runs in its own interpreter with SIRCL's package on
@@ -288,6 +290,8 @@ def site_routes(document, layout, lanes, *, ring_only=False, run=subprocess.run)
         command = [sys.executable, "-B", "-s", str(SITE_ROUTES), "--layout", layout, "--lanes", str(lanes), "--json"]
         if ring_only:
             command.append("--ring-only")
+        elif session_share is not None:
+            command += ["--session-share", str(session_share)]
         done = run(command, capture_output=True, text=True, env=environment, cwd=directory, timeout=120)
     if done.returncode:
         detail = (done.stderr or done.stdout or "").strip().splitlines()
@@ -306,7 +310,7 @@ def peer_routes(text):
     return result
 
 
-def group(document, positions, *, dcp=1, ring_only=False, run=subprocess.run):
+def group(document, positions, *, dcp=1, ring_only=False, reserve_p2p=False, run=subprocess.run):
     """``(group, devices, routes, planner)`` of a libsircl group on ``positions`` of ``document``.
 
     The installer's route code places the group (``transport.group_topology``,
@@ -316,6 +320,11 @@ def group(document, positions, *, dcp=1, ring_only=False, run=subprocess.run):
     settings for the group's explicit layout. With ``ring_only=True``, only
     direct-cable pairs and whole cycles are accepted and every rank connects
     only to its ring neighbors (``LIBSIRCL_RING_ONLY=1``, no relay table).
+    With ``reserve_p2p=True`` (outside ``ring_only``), if default forward
+    windows leave any relayed pair without a point-to-point channel window,
+    ``site_routes.py`` is re-run with ``--session-share 0.95`` so multi-rank
+    P2P communicators (``pp > 2`` with ``LIBSIRCL_P2P_CHANNELS=on``) receive
+    relayed P2P windows.
     """
     _require(dcp == 1, f"the profile sets decode-context parallelism {dcp}; no libsircl evidence covers vLLM's "
                        "decode-context-parallel groups, so libsircl runs profiles without it")
@@ -325,6 +334,9 @@ def group(document, positions, *, dcp=1, ring_only=False, run=subprocess.run):
     shape, size = topology.fabric.kind, len(topology.members)
     explicit = topology.session_layout()
     planned = site_routes(document, explicit, topology.lane_count, ring_only=ring_only, run=run)
+    if reserve_p2p and not ring_only and planned.get("p2p_unavailable"):
+        planned = site_routes(document, explicit, topology.lane_count, ring_only=False,
+                              session_share=P2P_RESERVE_SESSION_SHARE, run=run)
     _require(len(planned["ranks"]) == size, f"{SITE_ROUTES_TOOL} planned {len(planned['ranks'])} ranks, not {size}")
     value = {"layout": layout, "positions": [int(position) for position in positions], "shape": shape, "size": size,
              "name": transport.group_name(shape, size), "max_relays": 0 if ring_only else topology.max_relays(),

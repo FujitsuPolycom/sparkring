@@ -72,16 +72,16 @@ OWNED_ARGUMENTS = ("--model", "--tensor-parallel-size", "-tp", "--nnodes", "--no
                    libsircl.CUSTOM_ALL_REDUCE_OFF)
 SGLANG_OWNED_ARGUMENTS = ("--model-path", "--tp-size", "--tensor-parallel-size", "--tp", "--nnodes", "--node-rank",
                           "--dist-init-addr", "--host", "--port", libsircl.CUSTOM_ALL_REDUCE_OFF)
-SGLANG_REFUSED_FLAGS = ("--enable-dp-attention", "--enable-dp-lm-head", "--disaggregation-mode",
-                        "--enable-memory-saver", "--enable-symm-mem", "--enable-torch-symm-mem", "--enable-mscclpp",
-                        "--enable-flashinfer-allreduce-fusion", "--flashinfer-allreduce-fusion-backend")
-# Expert parallelism runs at the tensor width: SGLang makes the expert group the tensor-parallel group
-# itself when --ep-size equals --tp-size (parallel_state.py, "if moe_ep_size == tensor_model_parallel_size:
-# _MOE_EP = _TP"), so it adds no communicator, and the deployment's own ring carries it. A narrower width
-# forms groups of every moe_tp-th rank, which no ring order connects (parallel_groups.assignment finds none).
+SGLANG_REFUSED_FLAGS = ("--disaggregation-mode", "--enable-memory-saver", "--enable-symm-mem",
+                        "--enable-torch-symm-mem", "--enable-mscclpp", "--enable-flashinfer-allreduce-fusion",
+                        "--flashinfer-allreduce-fusion-backend")
+# Parallelism flags parsed by SGLang's launch_server and validated via parallel_groups.
+# Expert parallelism aliases _TP when --ep-size equals the derived --tp-size; narrower widths
+# dividing --tp-size run over ConnectX relays on full rings (with --moe-a2a-backend none) and
+# remain refused under --ring-only whenever their strided/open-arc subgroups fail ring closure.
 SGLANG_EP_FLAGS = ("--ep-size", "--expert-parallel-size", "--ep")
-SGLANG_PP_FLAGS = ("--pp-size", "--pipeline-parallel-size")
-SGLANG_DP_FLAGS = ("--dp-size", "--data-parallel-size")
+SGLANG_PP_FLAGS = ("--pp-size", "--pipeline-parallel-size", "--pp")
+SGLANG_DP_FLAGS = ("--dp-size", "--data-parallel-size", "--dp")
 # The MoE dispatch backend PyNccl alone carries: SGLang's own all-gatherv and reduce_scatterv, grouped
 # broadcasts and reductions. Every other backend dispatches through DeepEP's NVSHMEM, NIXL, Mooncake, MORI
 # or FlashInfer's symmetric memory, none of which an image without them can run.
@@ -109,9 +109,20 @@ class SglangParallelPlan:
     moe_dp: int = 1
     attn_cp: int = 1
     enable_dp_attention: bool = False
+    enable_dp_lm_head: bool = False
     groups: tuple[parallel_groups.Group, ...] = ()
     ring_problems: tuple[str, ...] = ()
     ring_assignment: dict[int, int] | None = None
+
+    @property
+    def needs_p2p_channels(self) -> bool:
+        """Whether SGLang creates a >2-rank P2P group requiring ``LIBSIRCL_P2P_CHANNELS=on``.
+
+        Two-rank pipeline groups (``pp == 2``) carry point-to-point natively in ``libsircl``;
+        pipeline depths of three or more stages (``pp > 2``) require P2P channels and relayed
+        P2P window reservations.
+        """
+        return self.pp > 2
 
 
 class StockImageError(libsircl.LibsirclError):
@@ -285,7 +296,14 @@ def _parse_sglang_widths(arguments):
             continue
         values[key] = count
     values["enable_dp_attention"] = _has_flag(arguments, "--enable-dp-attention")
+    values["enable_dp_lm_head"] = _has_flag(arguments, "--enable-dp-lm-head")
     return values, problems
+
+
+def sglang_needs_p2p_channels(arguments):
+    """Whether SGLang arguments request ``pp > 2``, needing ``LIBSIRCL_P2P_CHANNELS=on`` and P2P windows."""
+    widths, parse_problems = _parse_sglang_widths(arguments)
+    return not parse_problems and widths["pp"] > 2
 
 
 def sglang_parallel_plan(arguments, size, *, positions=None, ring_only=False):
@@ -305,6 +323,9 @@ def sglang_parallel_plan(arguments, size, *, positions=None, ring_only=False):
     moe_dp = widths["moe_dp"]
     attn_cp = widths["attn_cp"]
     enable_dp_attention = widths["enable_dp_attention"]
+    enable_dp_lm_head = widths["enable_dp_lm_head"]
+    _require(not enable_dp_attention or dp > 1, "--enable-dp-attention requires --dp-size > 1")
+    _require(not enable_dp_lm_head or dp > 1, "--enable-dp-lm-head requires --dp-size > 1")
     divisor = pp if enable_dp_attention else dp * pp
     _require(
         size % divisor == 0,
@@ -336,20 +357,23 @@ def sglang_parallel_plan(arguments, size, *, positions=None, ring_only=False):
         moe_dp=moe_dp,
         attn_cp=attn_cp,
         enable_dp_attention=enable_dp_attention,
+        enable_dp_lm_head=enable_dp_lm_head,
         groups=groups,
         ring_problems=ring_problems,
         ring_assignment=ring_assignment,
     )
 
 
-def expert_parallel_problems(arguments, size, *, positions=None):
+def expert_parallel_problems(arguments, size, *, positions=None, ring_only=False):
     """Why this expert width cannot run on the deployment's ring; empty when it can.
 
     Backed by ``parallel_groups.sglang_groups`` and ``parallel_groups.arc_problems``:
-    SGLang aliases ``_MOE_EP = _TP`` only when ``--ep-size`` equals the derived
-    tensor-parallel width ``tp = size // (pp * (1 if enable_dp_attention else dp))``.
-    Every narrower width forms strided or open-arc expert groups whose
-    communicators fail ring closure under ``LIBSIRCL_RING_ONLY=1``.
+    ``--ep-size`` (times ``--moe-dp-size``) must divide the derived tensor-parallel
+    width ``tp = size // (pp * (1 if enable_dp_attention else dp))``. On full rings
+    with ConnectX relays enabled (``ring_only=False``), narrower widths dividing ``tp``
+    are carried by full-ring routes (with ``--moe-a2a-backend none``). Under
+    ``--ring-only`` (``LIBSIRCL_RING_ONLY=1``), narrower widths whose ``moe_ep`` or
+    ``moe_tp`` subgroups do not close on direct cables are refused.
     """
     widths, parse_problems = _parse_sglang_widths(arguments)
     ep = widths["ep"]
@@ -358,68 +382,100 @@ def expert_parallel_problems(arguments, size, *, positions=None):
     if ep <= 1:
         return []
     if size is None:
-        return [f"expert parallelism {ep} runs at the deployment's tensor width, which the plan sets from the "
-                "group's Spark count; this check has no group to compare it with"]
+        return [f"expert parallelism {ep} runs at or below the deployment's tensor width, which the plan sets from "
+                "the group's Spark count; this check has no group to compare it with"]
     pp = widths["pp"]
     dp = widths["dp"]
-    divisor = pp if widths["enable_dp_attention"] else dp * pp
-    if size % divisor != 0:
+    moe_dp = widths["moe_dp"]
+    enable_dp_attention = widths["enable_dp_attention"]
+    divisor = pp if enable_dp_attention else dp * pp
+    if size < 1 or size % divisor != 0:
         return [f"expert parallelism {ep} against a group of {size} Sparks: group size is not divisible by "
-                f"pipeline parallelism {pp}" + ("" if widths["enable_dp_attention"] else f" x data parallelism {dp}")]
+                f"pipeline parallelism {pp}" + ("" if enable_dp_attention else f" x data parallelism {dp}")]
     tp = size // divisor
+    if ep > tp:
+        detail = f"group of {size} Sparks"
+        if pp > 1:
+            detail += f" with pipeline parallelism {pp}"
+        if dp > 1 and not enable_dp_attention:
+            detail += f" and data parallelism {dp}"
+        return [f"expert parallelism {ep} exceeds tensor width {tp} ({detail}): "
+                f"--ep-size must divide tensor width {tp} (at most --ep-size {tp})"]
+    if tp % (ep * moe_dp) != 0:
+        factor = f"moe_ep {ep} x moe_dp {moe_dp}" if moe_dp > 1 else f"--ep-size {ep}"
+        return [f"expert parallelism {ep} against tensor width {tp} (group of {size} Sparks): "
+                f"{factor} must divide tensor width {tp}"]
     if ep == tp:
-        try:
-            plan = sglang_parallel_plan(arguments, size, positions=positions)
-        except StockImageError as error:
-            return [f"expert parallelism {ep} against tensor width {tp}: {error}"]
-        tp_sets = {group.ranks for group in plan.groups if group.name == "tp"}
-        ep_sets = {group.ranks for group in plan.groups if group.name == "moe_ep"}
-        if ep_sets <= tp_sets:
-            return []
-        return [f"expert parallelism {ep} does not alias the tensor-parallel groups {sorted(tp_sets)}"]
-    if pp > 1:
-        return [f"expert parallelism {ep} against tensor width {tp} (group of {size} Sparks with pipeline "
-                f"parallelism {pp}): the expert group aliases the tensor-parallel group only at --ep-size {tp}"]
-    return [f"expert parallelism {ep} against a group of {size} Sparks: the plan sets the tensor width to the "
-            f"group's Spark count, so the expert group is the deployment's ring only at --ep-size {tp}"]
+        return []
+    if not ring_only:
+        return []
+    try:
+        plan = sglang_parallel_plan(arguments, size, positions=positions, ring_only=True)
+    except StockImageError as error:
+        return [f"expert parallelism {ep} against tensor width {tp}: {error}"]
+    ep_ring_problems = [
+        problem for problem in plan.ring_problems
+        if any(token in problem for token in ("moe_ep", "moe_tp"))
+    ]
+    if ep_ring_problems:
+        return [
+            f"expert parallelism {ep} against tensor width {tp} under --ring-only: {problem}"
+            for problem in ep_ring_problems
+        ]
+    return []
 
 
 def sglang_parallel_problems(arguments, size, *, positions=None, ring_only=False):
-    """Single authoritative parallelism refusal check for SGLang stock-image plans.
+    """Single authoritative parallelism validation for SGLang stock-image plans.
 
-    Refuses unsupported pipeline/data parallelism in one place without emitting
-    contradictory EP diagnostics, and validates all supported TP/EP/MoE/CP
-    process-group shapes through ``parallel_groups``.
+    Validates TP, PP, DP, DP-attention/DP-LM-head, EP, MoE-DP, and Attn-CP
+    widths and process-group shapes through ``parallel_groups``, enforcing ring
+    closure under ``--ring-only`` while permitting valid multi-group layouts on
+    full rings with ConnectX relays.
     """
     widths, problems = _parse_sglang_widths(arguments)
     pp, dp, ep = widths["pp"], widths["dp"], widths["ep"]
     moe_dp, attn_cp = widths["moe_dp"], widths["attn_cp"]
-    if pp > 1:
-        problems.append(f"pipeline parallelism {pp} is not covered by libsircl stock-image SGLang plans")
-    if dp > 1:
-        problems.append(f"data parallelism {dp} is not covered by libsircl stock-image SGLang plans")
-    if pp > 1 or dp > 1:
-        # Unsupported PP/DP is already refused above; avoid contradictory EP checks against an unsupported shape.
+    enable_dp_attention = widths["enable_dp_attention"]
+    enable_dp_lm_head = widths["enable_dp_lm_head"]
+    if enable_dp_attention and dp <= 1:
+        problems.append("--enable-dp-attention requires --dp-size > 1")
+    if enable_dp_lm_head and dp <= 1:
+        problems.append("--enable-dp-lm-head requires --dp-size > 1")
+    if problems:
         return problems
     if size is None:
+        if pp > 1:
+            problems.append(f"pipeline parallelism {pp} requires a group size to validate against the ring")
+        if dp > 1:
+            problems.append(f"data parallelism {dp} requires a group size to validate against the ring")
         if ep > 1:
-            problems += expert_parallel_problems(arguments, None)
+            problems += expert_parallel_problems(arguments, None, ring_only=ring_only)
         if moe_dp > 1:
             problems.append(f"MoE data parallelism {moe_dp} requires a group size to validate against the ring")
         if attn_cp > 1:
             problems.append(f"attention context parallelism {attn_cp} requires a group size to validate against the ring")
         return problems
-    ep_issues = expert_parallel_problems(arguments, size, positions=positions)
+    divisor = pp if enable_dp_attention else dp * pp
+    if size < 1 or size % divisor != 0:
+        problems.append(
+            f"a group of {size} Sparks is not divisible by pipeline parallelism {pp}"
+            + ("" if enable_dp_attention else f" x data parallelism {dp}")
+        )
+        return problems
+    ep_issues = expert_parallel_problems(arguments, size, positions=positions, ring_only=ring_only)
     if ep_issues:
         problems += ep_issues
-        return problems
     try:
         plan = sglang_parallel_plan(arguments, size, positions=positions, ring_only=ring_only)
     except StockImageError as error:
-        problems.append(str(error))
+        if not problems:
+            problems.append(str(error))
         return problems
-    if (ring_only or moe_dp > 1 or attn_cp > 1) and plan.ring_problems:
-        problems.extend(plan.ring_problems)
+    if ring_only and plan.ring_problems:
+        for issue in plan.ring_problems:
+            if not any(issue in existing for existing in problems):
+                problems.append(issue)
     return problems
 
 

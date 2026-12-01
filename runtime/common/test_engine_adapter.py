@@ -121,10 +121,47 @@ def test_sglang_adapter_command_env_injection_health_and_parallelism():
     # Parallelism validation via parallel_groups
     valid_ep = adapter.validate_parallelism(["--ep-size", "4"], size=4, ring_only=True)
     assert valid_ep.ok and valid_ep.tp == 4 and valid_ep.ep == 4
+    valid_ep_full = adapter.validate_parallelism(["--ep-size", "2"], size=4, ring_only=False)
+    assert valid_ep_full.ok and valid_ep_full.tp == 4 and valid_ep_full.ep == 2
     invalid_ep = adapter.validate_parallelism(["--ep-size", "2"], size=4, ring_only=True)
     assert not invalid_ep.ok and any("expert parallelism 2" in p for p in invalid_ep.problems)
-    invalid_pp = adapter.validate_parallelism(["--pp-size", "2"], size=4)
-    assert not invalid_pp.ok and any("pipeline parallelism 2" in p for p in invalid_pp.problems)
+    # TP2 x PP2 on 4 Sparks: valid on full-ring, fails --ring-only on identity order, succeeds on cable order.
+    valid_pp = adapter.validate_parallelism(["--pp-size", "2"], size=4, ring_only=False)
+    assert valid_pp.ok and valid_pp.tp == 2 and valid_pp.pp == 2 and valid_pp.ring_assignment is not None
+    ring_pp_bad = adapter.validate_parallelism(["--pp-size", "2"], size=4, positions=[0, 1, 2, 3], ring_only=True)
+    assert not ring_pp_bad.ok and any("pp" in p for p in ring_pp_bad.problems)
+    ring_pp_ok = adapter.validate_parallelism(["--pp-size", "2"], size=4, positions=[0, 1, 3, 2], ring_only=True)
+    assert ring_pp_ok.ok and ring_pp_ok.tp == 2 and ring_pp_ok.pp == 2
+    # TP4 x PP2 on 8 Sparks: valid on full-ring, refused on --ring-only.
+    pp2_8 = adapter.validate_parallelism(["--pp-size", "2"], size=8, ring_only=False)
+    assert pp2_8.ok and pp2_8.tp == 4 and pp2_8.pp == 2 and pp2_8.ring_assignment is None
+    assert not adapter.validate_parallelism(["--pp-size", "2"], size=8, ring_only=True).ok
+    # TP2 x DP2 & DP2 + --enable-dp-attention geometry.
+    dp2 = adapter.validate_parallelism(["--dp-size", "2"], size=4, ring_only=True)
+    assert dp2.ok and dp2.tp == 2 and dp2.dp == 2
+    dpa = adapter.validate_parallelism(["--dp-size", "2", "--enable-dp-attention"], size=4, ring_only=True)
+    assert dpa.ok and dpa.tp == 4 and dpa.dp == 2
+    bad_dpa = adapter.validate_parallelism(["--enable-dp-attention"], size=4)
+    assert not bad_dpa.ok and any("--dp-size > 1" in p for p in bad_dpa.problems)
+    bad_pp = adapter.validate_parallelism(["--pp-size", "3"], size=4)
+    assert not bad_pp.ok and any("not divisible" in p for p in bad_pp.problems)
+    # Multi-rank PP (>2) enables LIBSIRCL_P2P_CHANNELS=on; pp==2 uses native 2-rank P2P.
+    pp2_spec = adapter.build_container_spec(
+        image(), found, ["--pp-size", "2"],
+        name="sr-stock-sglang-pp2", reference=SGLANG_REFERENCE, rank=0, row=rows[0],
+        master=rows[0]["fabric_ip"], size=4, routes=routes[0], host_library=LIBRARY,
+        version="0.6.0", model_path="/srv/models/m", directory="/var/lib/sparkring/stock/sr-stock-sglang-pp2",
+    )
+    assert pp2_spec.command[pp2_spec.command.index("--tp-size") + 1] == "2"
+    assert "LIBSIRCL_P2P_CHANNELS" not in pp2_spec.environment
+    pp4_spec = adapter.build_container_spec(
+        image(), found, ["--pp-size", "4"],
+        name="sr-stock-sglang-pp4", reference=SGLANG_REFERENCE, rank=0, row=rows[0],
+        master=rows[0]["fabric_ip"], size=4, routes=routes[0], host_library=LIBRARY,
+        version="0.6.0", model_path="/srv/models/m", directory="/var/lib/sparkring/stock/sr-stock-sglang-pp4",
+    )
+    assert pp4_spec.command[pp4_spec.command.index("--tp-size") + 1] == "1"
+    assert pp4_spec.environment["LIBSIRCL_P2P_CHANNELS"] == "on"
 
 
 def test_generic_container_adapter_runs_arbitrary_nccl_workloads_without_vllm_or_sglang_flags():

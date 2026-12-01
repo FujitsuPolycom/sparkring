@@ -31,7 +31,8 @@ companion projects.
 
 | Workload / Runtime | Transport Layer | Supported Topologies | Status | Measured Silicon / Evidence |
 |---|---|---|---|---|
-| **Stock SGLang `0.5.23`** (`lmsysorg/sglang:v0.5.23-cu130-runtime`, PyTorch `2.14.1+cu130`, `SglangAdapter`) | `libsircl 0.6.0` (`LD_PRELOAD` + `SGLANG_NCCL_SO_PATH` + `libnccl.so.2` shadow mounts) | Closed Ring, `--ring-only`, Open Chain | **Verified on 4× GB10** | Closed 4-Spark ring (`Qwen3-0.6B`, TP4, 58 prefill + 52 decode CUDA graphs): `/health`, `/health_generate`, `/v1/models`, exact deterministic chat output, **149.8 tok/s** single-stream (0.240 s for 36 tokens), 4/4 healthy receipts (~430K RDMA writes/rank). Same image with `--ring-only` (zero relays): exact output, **68.8 tok/s** (0.524 s), 4/4 healthy receipts. Functional serving verification (not a full A/B). |
+| **Stock SGLang `0.5.23`** (`lmsysorg/sglang:v0.5.23-cu130-runtime`, PyTorch `2.14.1+cu130`, `SglangAdapter`) | `libsircl 0.6.0` (`LD_PRELOAD` + `SGLANG_NCCL_SO_PATH` + `libnccl.so.2` shadow mounts) | Closed Ring, `--ring-only`, Open Chain (TP-only / TP+EP at group width) | **Verified on 4× GB10** | Closed 4-Spark ring (`Qwen3-0.6B`, TP4, 58 prefill + 52 decode CUDA graphs): `/health`, `/health_generate`, `/v1/models`, exact deterministic chat output, **149.8 tok/s** single-stream (0.240 s for 36 tokens), 4/4 healthy receipts (~430K RDMA writes/rank). Same image with `--ring-only` (zero relays): exact output, **68.8 tok/s** (0.524 s), 4/4 healthy receipts. Functional serving verification (not a full A/B). |
+| **Stock SGLang Multi-Group Plans** (`--pp-size`, `--dp-size`, `--enable-dp-attention`, `--enable-dp-lm-head`, full-ring `--ep-size < --tp-size`, `SglangAdapter`) | `libsircl 0.6.0` (`LD_PRELOAD` + `SGLANG_NCCL_SO_PATH` + shadow mounts; `LIBSIRCL_P2P_CHANNELS=on` + P2P windows when `pp > 2`) | Full Ring (`TP×PP`, `TP×DP`, `DP-attention`, narrower `EP`); `--ring-only` only where `parallel_groups` closes on direct cables | **Verified on CI / Emulation** | **CPU/contract-verified, awaiting live 4×/8× GB10 qualification**: `stock_image` preflight, `parallel_groups` process-group geometry & `--ring-only` closure checks, `SglangAdapter` command/env generation (`TP2×PP2`, `TP4×PP2`, `TP1×PP4`, `TP2×PP4`, `TP2×DP2`, `DP2` + `--enable-dp-attention`, full-ring `--ep-size`), and `site_routes.py` P2P window reservation (`--session-share 0.95` on 8-Spark rings when `pp > 2`) pass offline CI tests; live multi-Spark hardware serving qualification is pending. |
 | **PyTorch `torch.distributed`** (unmodified `ProcessGroupNCCL`, PyTorch `2.13.0+cu130`) | `libsircl 0.6.0` (`LD_PRELOAD` + shadow mounts) | Closed Ring, `--ring-only`, Open Chain, Pair | **Verified on 4× GB10** | Closed 4-Spark ring (`cycle_plan=true`, 1-hop ConnectX-7 relays): 8 KiB bf16 all-reduce **12.6–13.2 µs**, 64 MiB **4,224 µs (23.83 GB/s busbw)**, 5 CUDA-graph replays exact, teardown **0.15–0.17 s**. With `--ring-only` (zero relays): 8 KiB **196.1–196.5 µs**, 64 MiB **4,222 µs (23.84 GB/s busbw)**, teardown **0.15 s**. |
 | **`libsircl` Collectives (`nccl-tests` v2.21.1 + bit-exact suite)** | `libsircl 0.6.0` (`libnccl.so.2`, API 22705) | Pair, Open Chain, Closed Ring (4 & 8), `--ring-only` | **Verified on 4× GB10** | 4-Spark ring ([record](performance/records/transport/libsircl-ring4-image-1a8c10354eb0-20261010.md)): 4 KiB all-reduce **18.5–25.6 µs**, 256 MiB **24.25–24.31 GB/s**, all-gather **24.20 GB/s**, reduce-scatter **23.29 GB/s**, `#wrong 0`. 8-Spark ring ([record](performance/records/transport/libsircl-ring8-image-1a8c10354eb0-20261009.md)): 4 KiB **29.1 µs** (vs NCCL 2.32.3 **120.3 µs**), 256 MiB **24.32–24.35 GB/s** (vs NCCL **23.56 GB/s**). Open 4-Spark chain (`path:4-7`): `#wrong 0` across collectives + P2P channels ([`STATUS.md`](spark_transport/libsircl/STATUS.md)). |
 | **MoE Expert Parallelism (`SIRCL-EP`, vLLM + B12X)** | `libsircl_ep.so` over `libsircl` CUDA-graph P2P channels (`LIBSIRCL_P2P_CHANNELS=on`) | Closed Ring, Open Chain (4+ Sparks) | **Verified on 4× GB10** | `DeepSeek-V4.1-Flash` `DP4+EP4` on 4-Spark ring ([`STATUS.md`](spark_transport/libsircl/STATUS.md)): microbenchmark (`H=5120, E=384, K=6`) `B=1` **71.07 µs** (1.63× vs fixed P2P), `B=128` **489.60 µs** (1.09× vs AgRs); end-to-end decode `C1/C4/C8/C16` = **17.96 / 52.16 / 91.32 / 163.72 tok/s** (+7.2% to +15.8% over AgRs), 0 RDMA payload bytes on all-local routing inside frozen CUDA graphs. Split `libsircl_ep.so` ABI also **Verified on CI / Emulation**. |
@@ -80,12 +81,17 @@ GB10 `sm_121`) launched through `runtime/common/stock_image.py` and
 
 ## Known Limitations & Unsupported Configurations
 
-- **Stock-image SGLang refusals (`runtime/common/stock_image.py`)**: Pipeline
-  and data parallelism (`--pp-size > 1`, `--dp-size > 1`), `--enable-dp-attention`,
-  expert parallelism narrower than tensor width (`--ep-size != --tp-size`),
-  non-`none` `--moe-a2a-backend` (DeepEP/NVSHMEM/NIXL/Mooncake/MORI),
-  disaggregation, memory saver, symmetric memory, MSCCL++, FlashInfer all-reduce
-  fusion, and `--load-format instanttensor` are explicitly refused at preflight.
+- **Stock-image SGLang refusals (`runtime/common/stock_image.py`)**: Multi-group
+  plans (`--pp-size`, `--dp-size`, `--enable-dp-attention` / `--enable-dp-lm-head`
+  with `--dp-size > 1`, and full-ring `--ep-size` dividing `--tp-size` under
+  `--moe-a2a-backend none`) are planned and validated through `parallel_groups`
+  (CPU/contract-verified; awaiting live 4×/8× GB10 qualification). Preflight
+  continues to refuse invalid/non-divisible widths, `--enable-dp-attention` /
+  `--enable-dp-lm-head` without `--dp-size > 1`, strided or open-arc subgroups
+  under `--ring-only`, non-`none` `--moe-a2a-backend`
+  (DeepEP/NVSHMEM/NIXL/Mooncake/MORI/FlashInfer), disaggregation, memory saver
+  (`ncclCommSuspend`/`Resume`), symmetric memory, MSCCL++, FlashInfer all-reduce
+  fusion, `--load-format instanttensor`, and `SGLANG_DISABLE_PYNCCL`.
 - **`libsircl` API boundaries ([`spark_transport/libsircl/STATUS.md`](spark_transport/libsircl/STATUS.md))**:
   40 of 73 NCCL 2.32.3 host functions are implemented (including
   `ncclCommSuspend` / `ncclCommResume`, `ncclRedOpCreatePreMulSum` /

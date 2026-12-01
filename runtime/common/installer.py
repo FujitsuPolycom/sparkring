@@ -578,6 +578,12 @@ def specifications(lock, *, receipt=None, local=False, only_rank=None):
         if health_url and engine_adapter.HEALTH_URL_ENV not in extra_env:
             extra_env[engine_adapter.HEALTH_URL_ENV] = health_url
         target_ranks = [only_rank] if only_rank is not None else list(range(len(rows)))
+        raw_positions = stock.get("positions")
+        ring_positions = (
+            list(raw_positions)
+            if isinstance(raw_positions, (list, tuple)) and sorted(raw_positions) == list(range(len(rows)))
+            else list(range(len(rows)))
+        )
         specs = []
         for rank in target_ranks:
             row = rows[rank]
@@ -597,7 +603,7 @@ def specifications(lock, *, receipt=None, local=False, only_rank=None):
                 model_path=stock.get("model_path"),
                 directory=stock["directory"],
                 gid_index=stock.get("gid_index"),
-                positions=stock.get("positions"),
+                positions=ring_positions,
                 ring_only=bool(stock.get("ring_only", False)),
                 engine=adapter.name,
                 extra_env=extra_env or None,

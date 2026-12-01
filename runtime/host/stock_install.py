@@ -74,7 +74,7 @@ def _ssh(invoke, host, command, data=None):
                          field="image") from None
 
 
-def survey(invoke, rows, reference, library, version, arguments):
+def survey(invoke, rows, reference, library, version, arguments, *, positions=None, ring_only=False):
     """Each Spark's image record, library digest, facts and binding, and the problems ``preflight`` finds."""
     reports, problems = [], {}
     for rank, row in enumerate(rows):
@@ -83,7 +83,7 @@ def survey(invoke, rows, reference, library, version, arguments):
         digest = _ssh(invoke, host, ["sha256sum", library]).split()[0]
         facts = stock_image.parse(_ssh(invoke, host, stock_image.probe_command(reference, library, version),
                                        data=stock_image.PROBE_SOURCE))
-        found = stock_image.preflight(image, facts, arguments, size=len(rows))
+        found = stock_image.preflight(image, facts, arguments, size=len(rows), positions=positions, ring_only=ring_only)
         bound = None
         if not found:
             bound = stock_image.parse(_ssh(invoke, host, stock_image.probe_command(
@@ -121,15 +121,21 @@ def plan(args, arguments, *, state, invoke):
     except ValueError as error:
         _needs(str(error), "placement")
     positions = list(placement) if placement is not None else list(range(len(cluster["plan"]["spec"]["hosts"])))
+    reserve_p2p = (not ring_only) and stock_image.sglang_needs_p2p_channels(list(arguments))
     try:
-        group, devices, routes, planner = libsircl.group(document, positions, ring_only=ring_only)
+        group, devices, routes, planner = libsircl.group(
+            document, positions, ring_only=ring_only, reserve_p2p=reserve_p2p,
+        )
     except transport.TransportError as error:
         _needs(f"--transport libsircl cannot run on positions {positions}: {error}", "placement")
     reference_document = (relays.group_reference(state, cluster)
                           if (not ring_only and placements.relayed(layout, placement)) else None)
     site = controller.model_site(cluster, "stock-libsircl", "main", placement, fabric=reference_document)
     rows = site["hosts"]
-    reports, problems = survey(invoke, rows, reference, library, version, list(arguments))
+    ring_positions = list(positions) if sorted(positions) == list(range(len(rows))) else list(range(len(rows)))
+    reports, problems = survey(
+        invoke, rows, reference, library, version, list(arguments), positions=ring_positions, ring_only=ring_only,
+    )
     if problems:
         lines = [f"{where}: {problem}" for where, found in problems.items() for problem in found]
         _needs("The stock image cannot run with libsircl here: " + "; ".join(lines), "image",
@@ -151,7 +157,7 @@ def plan(args, arguments, *, state, invoke):
         spec = stock_image.rank_spec(image, report["facts"], list(arguments), name=name, reference=image["Id"],
                                      rank=rank, row=row, master=master, size=len(rows), routes=routes[rank],
                                      host_library=library, version=version, model_path=model,
-                                     directory=spark_directory)
+                                     directory=spark_directory, positions=ring_positions, ring_only=ring_only)
         compose = f"compose.rank{rank}.yaml"
         files[compose] = stock_image.compose_text(spec, image["Id"])
         host = shlex.quote(row["host"])

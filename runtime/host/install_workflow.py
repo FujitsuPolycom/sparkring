@@ -1875,8 +1875,15 @@ def execute_stock_engine(args, arguments, *, state, invoke):
     except ValueError as error:
         _stock_needs(str(error), "placement")
     positions = list(placement) if placement is not None else list(range(len(cluster["plan"]["spec"]["hosts"])))
+    reserve_p2p = (
+        not ring_only
+        and adapter.name == "sglang"
+        and stock_image.sglang_needs_p2p_channels(list(arguments))
+    )
     try:
-        group, devices, routes, planner = libsircl.group(document, positions, ring_only=ring_only)
+        group, devices, routes, planner = libsircl.group(
+            document, positions, ring_only=ring_only, reserve_p2p=reserve_p2p,
+        )
     except transports.TransportError as error:
         _stock_needs(f"--transport libsircl cannot run on positions {positions}: {error}", "placement")
 
@@ -1884,6 +1891,7 @@ def execute_stock_engine(args, arguments, *, state, invoke):
                           if (not ring_only and placements.relayed(layout, placement)) else None)
     site = controller.model_site(cluster, f"stock-{adapter.name}", "main", placement, fabric=reference_document)
     rows = site["hosts"]
+    ring_positions = list(positions) if sorted(positions) == list(range(len(rows))) else list(range(len(rows)))
 
     def _ssh(host, command, data=None):
         try:
@@ -1900,11 +1908,11 @@ def execute_stock_engine(args, arguments, *, state, invoke):
         facts = stock_image.parse(_ssh(host, stock_image.probe_command(args.image, library, version),
                                        data=stock_image.PROBE_SOURCE))
         found_problems = stock_image.preflight(
-            image_record, facts, list(arguments), size=len(rows), positions=positions, ring_only=ring_only,
+            image_record, facts, list(arguments), size=len(rows), positions=ring_positions, ring_only=ring_only,
             engine=adapter.name,
         )
         parallel_check = adapter.validate_parallelism(
-            list(arguments), size=len(rows), positions=positions, ring_only=ring_only,
+            list(arguments), size=len(rows), positions=ring_positions, ring_only=ring_only,
         )
         for issue in parallel_check.problems:
             if issue not in found_problems:
