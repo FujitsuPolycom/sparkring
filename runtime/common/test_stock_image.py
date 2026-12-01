@@ -408,7 +408,9 @@ def test_an_sglang_image_libsircl_can_run_passes_the_preflight_and_binding():
     ({}, ["--pp-size", "2"], "pipeline parallelism 2"),
     ({}, ["--dp-size=2"], "data parallelism 2"),
     ({}, ["--ep-size", "4"], "expert parallelism 4"),
-    ({}, ["--enable-dp-attention"], "--enable-dp-attention"),
+    ({}, ["--enable-dp-attention"], "--enable-dp-attention requires --dp-size > 1"),
+    ({}, ["--enable-dp-lm-head"], "--enable-dp-lm-head requires --dp-size > 1"),
+    ({}, ["--disaggregation-mode", "prefill"], "--disaggregation-mode"),
     ({}, ["--enable-memory-saver"], "--enable-memory-saver"),
     ({}, ["--enable-symm-mem"], "--enable-symm-mem"),
     ({}, ["--enable-torch-symm-mem"], "--enable-torch-symm-mem"),
@@ -423,24 +425,127 @@ def test_an_sglang_image_or_arguments_libsircl_cannot_serve_are_refused(changes,
 
 
 def test_expert_parallel_at_the_group_width_runs_on_the_deployments_ring():
-    # The plan sets --tp-size to the group's Spark count (size // pp), so EP at that width is the
-    # tensor-parallel group itself: one communicator, no extra group, and no argument the plan owns.
+    # At --ep-size == derived --tp-size, SGLang aliases _MOE_EP = _TP (valid on both full-ring and --ring-only).
     found = sglang_facts()
     assert stock_image.preflight(image(), found, ["--enable-ep-moe", "--ep-size", "4"], size=4) == []
+    assert stock_image.preflight(image(), found, ["--enable-ep-moe", "--ep-size", "4"], size=4, ring_only=True) == []
     assert stock_image.preflight(image(), found, ["--ep", "4", "--moe-a2a-backend", "none"], size=4) == []
     assert stock_image.expert_parallel_problems(["--pp-size", "2", "--ep-size", "2"], size=4) == []
     mismatch = stock_image.expert_parallel_problems(["--pp-size", "2", "--ep-size", "4"], size=4)
     assert any("tensor width 2" in problem and "--ep-size 2" in problem for problem in mismatch), mismatch
 
 
+def test_narrower_expert_parallel_allowed_on_full_ring_and_refused_under_ring_only():
+    found = sglang_facts()
+    # Full-ring (ConnectX relays enabled): valid --ep-size dividing derived --tp-size passes with PyNccl A2A.
+    assert stock_image.preflight(image(), found, ["--ep-size", "2"], size=4, ring_only=False) == []
+    assert stock_image.preflight(image(), found, ["--ep-size", "2", "--moe-a2a-backend", "none"], size=4) == []
+    assert stock_image.preflight(image(), found, ["--ep-size", "4"], size=8, ring_only=False) == []
+    assert stock_image.preflight(image(), found, ["--ep-size", "2"], size=8, ring_only=False) == []
+    assert stock_image.preflight(image(), found, ["--pp-size", "2", "--ep-size", "2"], size=8, ring_only=False) == []
+    # Under --ring-only: strided/open-arc moe_ep subgroups cannot close on direct cables and are refused.
+    ring4 = stock_image.preflight(image(), found, ["--ep-size", "2"], size=4, ring_only=True)
+    assert any("expert parallelism 2" in p and "--ring-only" in p and "moe_ep" in p for p in ring4), ring4
+    ring8 = stock_image.preflight(image(), found, ["--ep-size", "4"], size=8, ring_only=True)
+    assert any("expert parallelism 4" in p and "--ring-only" in p and "moe_ep" in p for p in ring8), ring8
+    # Even on full-ring, non-none MoE A2A backends remain refused.
+    bad_a2a = stock_image.preflight(image(), found, ["--ep-size", "2", "--moe-a2a-backend", "deepep"], size=4)
+    assert any("--moe-a2a-backend deepep" in p for p in bad_a2a), bad_a2a
+
+
 @pytest.mark.parametrize("arguments, size, message", [
     (["--ep-size", "4"], None, "has no group to compare it with"),
-    (["--ep-size", "2"], 4, "against a group of 4 Sparks"),
-    (["--ep-size", "8"], 4, "against a group of 4 Sparks"),
+    (["--ep-size", "3"], 4, "must divide tensor width 4"),
+    (["--ep-size", "8"], 4, "exceeds tensor width 4"),
+    (["--pp-size", "2", "--ep-size", "4"], 4, "exceeds tensor width 2"),
 ])
-def test_expert_parallel_below_the_group_width_is_refused(arguments, size, message):
+def test_invalid_expert_parallel_widths_are_refused(arguments, size, message):
     problems = stock_image.preflight(image(), sglang_facts(), arguments, size=size)
     assert any("expert parallelism" in problem and message in problem for problem in problems), problems
+
+
+def test_sglang_multigroup_pp_dp_and_dp_attention_preflight_and_specs():
+    found = sglang_facts()
+    # TP2 x PP2 on 4 Sparks: allowed on full-ring; on --ring-only refused on [0,1,2,3], allowed on [0,1,3,2].
+    assert stock_image.preflight(image(), found, ["--pp-size", "2"], size=4) == []
+    assert stock_image.preflight(image(), found, ["--pipeline-parallel-size=2"], size=4) == []
+    pp2_ring_bad = stock_image.preflight(image(), found, ["--pp-size", "2"], size=4, ring_only=True)
+    assert len(pp2_ring_bad) == 2 and all("pp" in p for p in pp2_ring_bad)
+    assert stock_image.preflight(image(), found, ["--pp-size", "2"], size=4, positions=[0, 1, 3, 2],
+                                 ring_only=True) == []
+    # TP4 x PP2 on 8 Sparks: allowed on full-ring; refused under --ring-only (open 4-rank TP arcs + PP diagonals).
+    assert stock_image.preflight(image(), found, ["--pp-size", "2"], size=8) == []
+    pp2_8_ring = stock_image.preflight(image(), found, ["--pp-size", "2"], size=8, ring_only=True)
+    assert any("tp" in p and "open arc of 4" in p for p in pp2_8_ring) and any("pp" in p for p in pp2_8_ring)
+    # TP1 x PP4 on 4 Sparks & TP2 x PP4 on 8 Sparks: allowed on full-ring and enable LIBSIRCL_P2P_CHANNELS=on.
+    assert stock_image.preflight(image(), found, ["--pp-size", "4"], size=4) == []
+    assert stock_image.preflight(image(), found, ["--pp-size", "4"], size=4, ring_only=True) == []
+    assert stock_image.preflight(image(), found, ["--pp-size", "4"], size=8) == []
+    assert stock_image.preflight(image(), found, ["--pp-size", "4"], size=8, ring_only=True)
+    # TP2 x DP2 (plain DP) on 4 Sparks and TP4 x DP2 on 8 Sparks.
+    assert stock_image.preflight(image(), found, ["--dp-size", "2"], size=4) == []
+    assert stock_image.preflight(image(), found, ["--data-parallel-size=2"], size=4, ring_only=True) == []
+    assert stock_image.preflight(image(), found, ["--dp-size", "2"], size=8) == []
+    dp2_8_ring = stock_image.preflight(image(), found, ["--dp-size", "2"], size=8, ring_only=True)
+    assert any("open arc of 4" in p for p in dp2_8_ring)
+    # DP2 + --enable-dp-attention (and --enable-dp-lm-head): tp stays world // pp (4 on 4 Sparks).
+    assert stock_image.preflight(image(), found, ["--dp-size", "2", "--enable-dp-attention"], size=4) == []
+    assert stock_image.preflight(image(), found, ["--dp-size", "2", "--enable-dp-attention"], size=4,
+                                 ring_only=True) == []
+    assert stock_image.preflight(
+        image(), found, ["--dp-size", "2", "--enable-dp-attention", "--enable-dp-lm-head"], size=4,
+    ) == []
+    assert stock_image.preflight(
+        image(), found, ["--pp-size", "2", "--dp-size", "2", "--enable-dp-attention"], size=8,
+    ) == []
+    # Invalid non-divisible widths & DP-attention/LM-head without --dp-size > 1.
+    for bad_args, size, expected in (
+        (["--pp-size", "3"], 4, "not divisible by pipeline parallelism 3"),
+        (["--dp-size", "3"], 4, "not divisible by pipeline parallelism 1 x data parallelism 3"),
+        (["--dp-size", "3", "--enable-dp-attention"], 4, "not divisible by attn_dp 3"),
+        (["--pp-size", "2", "--dp-size", "4", "--enable-dp-attention"], 4, "not divisible by attn_dp 4"),
+        (["--enable-dp-attention"], 4, "--enable-dp-attention requires --dp-size > 1"),
+        (["--dp-size", "1", "--enable-dp-attention"], 4, "--enable-dp-attention requires --dp-size > 1"),
+        (["--enable-dp-lm-head"], 4, "--enable-dp-lm-head requires --dp-size > 1"),
+        (["--pp-size", "0"], 4, "positive integer"),
+        (["--dp-size", "abc"], 4, "is not a number"),
+    ):
+        problems = stock_image.preflight(image(), found, bad_args, size=size)
+        assert any(expected in p for p in problems), (bad_args, problems)
+    # Retained hardware-boundary refusals still fire even alongside valid multi-group flags.
+    for retained in (
+        ["--pp-size", "2", "--disaggregation-mode", "prefill"],
+        ["--dp-size", "2", "--enable-dp-attention", "--enable-symm-mem"],
+        ["--dp-size", "2", "--enable-dp-attention", "--enable-torch-symm-mem"],
+        ["--pp-size", "2", "--enable-mscclpp"],
+        ["--pp-size", "2", "--enable-flashinfer-allreduce-fusion"],
+        ["--pp-size", "2", "--flashinfer-allreduce-fusion-backend", "trtllm"],
+        ["--pp-size", "2", "--enable-memory-saver"],
+        ["--pp-size", "2", "--load-format", "instanttensor"],
+    ):
+        problems = stock_image.preflight(image(), found, retained, size=4)
+        assert problems, retained
+
+    # Rank specs: pp==2 uses native 2-rank P2P (no LIBSIRCL_P2P_CHANNELS); pp>2 sets LIBSIRCL_P2P_CHANNELS=on.
+    pp2_ranks, _ = specs("cycle", 4, [0, 1, 2, 3], found=found, arguments=["--pp-size", "2"])
+    assert pp2_ranks[0].command[pp2_ranks[0].command.index("--tp-size") + 1] == "2"
+    assert pp2_ranks[0].command[pp2_ranks[0].command.index("--pp-size") + 1] == "2"
+    assert "LIBSIRCL_P2P_CHANNELS" not in pp2_ranks[0].environment
+
+    pp4_ranks, _ = specs("cycle", 4, [0, 1, 2, 3], found=found, arguments=["--pp-size", "4"])
+    assert pp4_ranks[0].command[pp4_ranks[0].command.index("--tp-size") + 1] == "1"
+    assert pp4_ranks[0].command[pp4_ranks[0].command.index("--pp-size") + 1] == "4"
+    assert all(rank.environment["LIBSIRCL_P2P_CHANNELS"] == "on" for rank in pp4_ranks)
+
+    dp2_ranks, _ = specs("cycle", 4, [0, 1, 2, 3], found=found, arguments=["--dp-size", "2"])
+    assert dp2_ranks[0].command[dp2_ranks[0].command.index("--tp-size") + 1] == "2"
+    assert dp2_ranks[0].command[dp2_ranks[0].command.index("--dp-size") + 1] == "2"
+
+    dpa_ranks, _ = specs("cycle", 4, [0, 1, 2, 3], found=found,
+                         arguments=["--dp-size", "2", "--enable-dp-attention"])
+    assert dpa_ranks[0].command[dpa_ranks[0].command.index("--tp-size") + 1] == "4"
+    assert dpa_ranks[0].command[dpa_ranks[0].command.index("--dp-size") + 1] == "2"
+    assert "--enable-dp-attention" in dpa_ranks[0].command
 
 
 @pytest.mark.parametrize("backend", ["deepep", "deepep_v2", "nixl", "mooncake", "mori", "flashinfer", "megamoe"])

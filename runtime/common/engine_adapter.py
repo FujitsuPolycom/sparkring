@@ -219,15 +219,16 @@ def _extract_parallelism(
         return None
 
     tp = pick("tp", "--tensor-parallel-size", "-tp", "--tp-size", "--tp")
-    pp = pick("pp", "--pipeline-parallel-size", "-pp", "--pp-size")
-    dp = pick("dp", "--data-parallel-size", "-dp", "--dp-size")
+    pp = pick("pp", "--pipeline-parallel-size", "-pp", "--pp-size", "--pp")
+    dp = pick("dp", "--data-parallel-size", "-dp", "--dp-size", "--dp")
     ep = pick("ep", "--ep-size", "--expert-parallel-size", "--ep")
     dcp = pick("dcp", "--decode-context-parallel-size", "-dcp", setting_key="decode_context_parallel_size")
 
     if ep is None and command and stock_image._has_flag(command, "--enable-expert-parallel", "-ep"):
         ep = tp or count
     if tp is None and default_tp_from_count and count is not None:
-        divisor = (pp or 1) * (dp or 1)
+        enable_dp_attn = bool(command and stock_image._has_flag(command, "--enable-dp-attention"))
+        divisor = (pp or 1) * (1 if enable_dp_attn else (dp or 1))
         tp = count // divisor if divisor > 0 and count % divisor == 0 else count
 
     parts = []
@@ -302,6 +303,7 @@ class EngineAdapter(ABC):
         gid: int | None = None,
         gid_index: int | None = None,
         extra_env: dict[str, str] | None = None,
+        arguments: list[str] | tuple[str, ...] | None = None,
     ) -> dict[str, str]:
         """Construct the rank container's environment including ``libsircl`` and route variables."""
 
@@ -474,6 +476,7 @@ class EngineAdapter(ABC):
             gid=gid,
             gid_index=gid_index,
             extra_env=extra_env,
+            arguments=arguments,
         )
         mounts: list[Bind] = list(injection.mounts)
         if model_path is not None:
@@ -582,6 +585,7 @@ class VllmAdapter(EngineAdapter):
         gid: int | None = None,
         gid_index: int | None = None,
         extra_env: dict[str, str] | None = None,
+        arguments: list[str] | tuple[str, ...] | None = None,
     ) -> dict[str, str]:
         switches = ((facts or {}).get("vllm") or {}).get("switches") or []
         off = {key: value for key, value in libsircl.INDEPENDENT_TRANSPORTS_OFF.items() if key in switches}
@@ -798,6 +802,8 @@ class SglangAdapter(EngineAdapter):
         ]
         if plan.pp > 1 and not stock_image._has_flag(arguments, *stock_image.SGLANG_PP_FLAGS):
             distributed += ["--pp-size", str(plan.pp)]
+        if plan.dp > 1 and not stock_image._has_flag(arguments, *stock_image.SGLANG_DP_FLAGS):
+            distributed += ["--dp-size", str(plan.dp)]
         if plan.ep > 1 and not stock_image._has_flag(arguments, *stock_image.SGLANG_EP_FLAGS):
             distributed += ["--ep-size", str(plan.ep)]
         if rank == 0:
@@ -819,6 +825,7 @@ class SglangAdapter(EngineAdapter):
         gid: int | None = None,
         gid_index: int | None = None,
         extra_env: dict[str, str] | None = None,
+        arguments: list[str] | tuple[str, ...] | None = None,
     ) -> dict[str, str]:
         base = self._base_libsircl_env(image, row, routes, version, gid=gid, gid_index=gid_index)
         env = {
@@ -828,6 +835,8 @@ class SglangAdapter(EngineAdapter):
             # /proc/self/maps for the literal substring "libnccl" and crashes when only libsircl is mapped.
             "EP_SUPPRESS_NCCL_CHECK": "1",
         }
+        if arguments and stock_image.sglang_needs_p2p_channels(arguments):
+            env["LIBSIRCL_P2P_CHANNELS"] = "on"
         if extra_env:
             env.update(extra_env)
         return env
@@ -1013,6 +1022,7 @@ class GenericContainerAdapter(EngineAdapter):
         gid: int | None = None,
         gid_index: int | None = None,
         extra_env: dict[str, str] | None = None,
+        arguments: list[str] | tuple[str, ...] | None = None,
     ) -> dict[str, str]:
         env = self._base_libsircl_env(image, row, routes, version, gid=gid, gid_index=gid_index)
         env["RANK"] = str(rank)

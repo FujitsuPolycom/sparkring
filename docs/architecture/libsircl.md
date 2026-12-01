@@ -367,7 +367,7 @@ check fails:
 | PyNccl's functions | every function `NCCLLibrary` binds resolves in the library, and none is one libsircl exports only as a refusal ([tests/api_manifest.json](../../spark_transport/libsircl/tests/api_manifest.json)), except vLLM's `ncclCommSuspend` and `ncclCommResume`, which only sleep mode calls |
 | Multi-node launch | for vLLM, the CLI accepts `--nnodes`, `--node-rank`, `--master-addr`, `--master-port` and `--headless` with a `vllm` command; for SGLang, `server_args.py` carries `nnodes`, `node_rank`, `dist_init_addr`, `tp_size` and `disable_custom_all_reduce` with `sglang/launch_server.py` present |
 | torch's NCCL | torch's `libtorch_cuda.so` needs `libnccl.so.2`; a static or absent NCCL is refused, because `LD_PRELOAD` cannot redirect it |
-| Arguments | `RUNTIME_ARGUMENTS` set none of the options the plan owns and pass the runtime's refusals (for vLLM, the installer transport's [refusals](#refusals); for SGLang, pipeline and data parallelism above 1, DP attention, expert parallelism below the group's Spark count (the plan sets `--tp-size` to that count, and SGLang's expert group is the tensor-parallel group only at that width), a MoE dispatch backend other than `none`, disaggregation, memory saver, symmetric memory, MSCCL++, FlashInfer all-reduce fusion, `instanttensor` and `SGLANG_DISABLE_PYNCCL`) |
+| Arguments | `RUNTIME_ARGUMENTS` set none of the options the plan owns and pass the runtime's refusals (for vLLM, the installer transport's [refusals](#refusals); for SGLang, `parallel_groups` geometry checks for `--pp-size`, `--dp-size`, `--enable-dp-attention` / `--enable-dp-lm-head` requiring `--dp-size > 1`, `--ep-size` dividing `--tp-size` on full rings and closing on cables under `--ring-only`, plus refusals for any MoE dispatch backend other than `none`, disaggregation, memory saver, symmetric memory, MSCCL++, FlashInfer all-reduce fusion, `instanttensor` and `SGLANG_DISABLE_PYNCCL`) |
 | Same bytes | every Spark holds the same image ID and library SHA-256 |
 
 When those pass, a second probe runs on every Spark with the planned
@@ -391,9 +391,15 @@ the SONAME `libnccl.so.2`. This verifies the binding, not a collective.
   unless `RUNTIME_ARGUMENTS` give their own, a `--compilation-config` that
   turns off the communication fusions the image's vLLM has. For SGLang, the
   image's own entrypoint with `python3 -m sglang.launch_server --model-path
-  /model`, `--tp-size` and `--nnodes` equal to the group size, `--node-rank`,
-  `--dist-init-addr <master>:29511`, `--disable-custom-all-reduce`, `--host
-  0.0.0.0 --port 8000` on rank 0, and `RUNTIME_ARGUMENTS`.
+  /model`, `--tp-size` derived from the group size and any `--pp-size` /
+  `--dp-size` / `--enable-dp-attention` flags (`size // (pp * (1 if
+  enable_dp_attention else dp))`), `--nnodes` equal to the group size,
+  `--node-rank`, `--dist-init-addr <master>:29511`,
+  `--disable-custom-all-reduce`, `--host 0.0.0.0 --port 8000` on rank 0, and
+  `RUNTIME_ARGUMENTS`. When `--pp-size > 2`, every rank also receives
+  `LIBSIRCL_P2P_CHANNELS=on` and `site_routes.py` reserves relayed P2P windows
+  (for `--pp-size 2`, 2-rank communicators already carry point-to-point
+  natively).
 - **Library:** mounted read-only at
   `/opt/sparkring/libsircl/lib/libsircl.so.<version>` and shadowed read-only
   over each `libnccl.so.2` file discovered in the image, named by

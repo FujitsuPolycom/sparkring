@@ -558,3 +558,17 @@ def test_a_positions_list_traces_the_cable_ring_and_rows_are_numbered_by_index()
     assert [row["LIBSIRCL_POSITION"] for row in relaid] == ["0", "1", "2", "3"]
     # Rank 2's route map is the Spark now listed second, so the trace changed what each rank reaches.
     assert traced[2]["SIRCL_PEER_ROUTES"] != relaid[2]["SIRCL_PEER_ROUTES"]
+
+
+def test_reserve_p2p_allocates_p2p_windows_on_ring8_and_preserves_ring4_windows():
+    # On ring:8, default session share leaves relayed pairs without LIBSIRCL_P2P_WINDOWS;
+    # reserve_p2p=True re-runs site_routes.py at 0.95 so >2-rank P2P groups get relayed windows.
+    _, _, default8, _ = libsircl.group(document("cycle", 8), list(range(8)))
+    assert all("LIBSIRCL_P2P_WINDOWS" not in row for row in default8)
+    _, _, reserved8, _ = libsircl.group(document("cycle", 8), list(range(8)), reserve_p2p=True)
+    assert all("LIBSIRCL_P2P_WINDOWS" in row and row["SIRCL_P2P_CHUNK_BYTES"] == "32768" for row in reserved8)
+    # On ring:4, default session share already gives every relayed pair full 128 KiB P2P windows.
+    _, _, default4, _ = libsircl.group(document("cycle", 4), [0, 1, 2, 3])
+    _, _, reserved4, _ = libsircl.group(document("cycle", 4), [0, 1, 2, 3], reserve_p2p=True)
+    assert reserved4 == default4
+    assert all("LIBSIRCL_P2P_WINDOWS" in row for row in reserved4)

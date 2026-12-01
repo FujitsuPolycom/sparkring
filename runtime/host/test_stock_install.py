@@ -307,3 +307,44 @@ def test_engine_sglang_execute_runs_memory_settle_and_refuses_bad_parallelism(st
     up_calls = [(h, argv) for h, argv, _ in ssh_calls if argv[:4] == ["sudo", "-n", "docker", "compose"] and "up" in argv]
     assert [h for h, _ in up_calls] == [hosts[1], hosts[0]]
 
+
+def test_sglang_stock_plan_supports_pp_dp_and_dp_attention_end_to_end(stock, capsys):
+    value, _ = stock
+    hosts = [host["host"] for host in installer.read(controller.STATE / "cluster.json")["plan"]["spec"]["hosts"]]
+    for host in hosts:
+        value.facts[host] = sglang_facts()
+
+    # 2-Spark pair with --pp-size 2 -> --tp-size 1 --pp-size 2, no LIBSIRCL_P2P_CHANNELS (2-rank native P2P).
+    assert sparkring.main([
+        "install", "--image", SGLANG_REFERENCE, "--transport", "libsircl", "--engine", "sglang",
+        "--libsircl-library", LIBRARY, "--model-path", "/srv/models/m", "--plan", "--json",
+        "--", "--pp-size", "2",
+    ]) == 0
+    pp_res = json.loads(capsys.readouterr().out)
+    pp_dir = Path(pp_res["directory"]["node_a"])
+    pp_svc = yaml.safe_load((pp_dir / "compose.rank0.yaml").read_text())["services"]["model"]
+    assert pp_svc["command"][pp_svc["command"].index("--tp-size") + 1] == "1"
+    assert pp_svc["command"][pp_svc["command"].index("--pp-size") + 1] == "2"
+    assert "LIBSIRCL_P2P_CHANNELS" not in pp_svc["environment"]
+
+    # 2-Spark pair with --dp-size 2 --enable-dp-attention -> --tp-size 2 --dp-size 2 --enable-dp-attention.
+    assert sparkring.main([
+        "install", "--image", SGLANG_REFERENCE, "--transport", "libsircl", "--engine", "sglang",
+        "--libsircl-library", LIBRARY, "--model-path", "/srv/models/m", "--plan", "--json",
+        "--", "--dp-size", "2", "--enable-dp-attention",
+    ]) == 0
+    dpa_res = json.loads(capsys.readouterr().out)
+    dpa_svc = yaml.safe_load((Path(dpa_res["directory"]["node_a"]) / "compose.rank0.yaml").read_text())["services"]["model"]
+    assert dpa_svc["command"][dpa_svc["command"].index("--tp-size") + 1] == "2"
+    assert dpa_svc["command"][dpa_svc["command"].index("--dp-size") + 1] == "2"
+    assert "--enable-dp-attention" in dpa_svc["command"]
+
+    # Refuses --enable-dp-attention without --dp-size > 1 before writing any plan.
+    assert sparkring.main([
+        "install", "--image", SGLANG_REFERENCE, "--transport", "libsircl", "--engine", "sglang",
+        "--libsircl-library", LIBRARY, "--model-path", "/srv/models/m", "--plan", "--json",
+        "--", "--enable-dp-attention",
+    ]) == 3
+    refused = json.loads(capsys.readouterr().out)
+    assert "--enable-dp-attention requires --dp-size > 1" in refused["message"]
+
