@@ -161,7 +161,10 @@ def prepare(public_key, *, run=subprocess.run, interfaces=None, stop=None, link_
                     scoped = f"{addr['local']}%{interface}"
                     if scoped not in listen_addresses:
                         listen_addresses.append(scoped)
-    listen_lines = "\n".join(f"ListenAddress {address}" for address in listen_addresses) if listen_addresses else "ListenAddress ::"
+    if not listen_addresses:
+        raise ValueError("No ready IPv6 link-local address found on the prepared fabric interfaces; "
+                         "refusing to bind sparkring-seed.service to a wildcard address")
+    listen_lines = "\n".join(f"ListenAddress {address}" for address in listen_addresses)
     # This separate SSH service accepts only Node A's public key. Existing SSH
     # authentication policy and authorized_keys files are preserved.
     control_node.write("/etc/sparkring/seed_sshd_config", f"""Port 2222

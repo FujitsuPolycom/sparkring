@@ -116,6 +116,43 @@ def test_deb_runtime_manifest_includes_sparkring_fabric():
 def test_commands_default_marker_config_validates():
     cfg = commands.MarkerConfig()
     assert cfg.path == commands.DEFAULT_MARKER
+    assert cfg.log_dir == commands.STATE_DIR == "/run/sparkring-fabric"
+    assert cfg.log("rocep1s0f0") == "/run/sparkring-fabric/ring8-mesh-marker-rocep1s0f0.log"
     assert cfg.comm == "ring8-mesh-mark"
+    started = commands.marker_start(cfg, "rocep1s0f0", [("198.18.0.2", 0x88b5)])
+    assert started.startswith("sudo -n install -d -o root -g root -m 0755 /run/sparkring-fabric && ")
+    assert "sudo -n sh -c " in started and "/run/sparkring-fabric/ring8-mesh-marker-rocep1s0f0.log" in started
     with pytest.raises(layouts.FabricError):
         commands.MarkerConfig("relative/path")
+
+
+def test_site_ssh_rejects_leading_dash_and_inserts_option_separator(monkeypatch):
+    from sparkring_fabric import site as site_mod
+
+    doc = {
+        "schema": site_mod.SCHEMA,
+        "image": "sha256:0123456789ab",
+        "lan_interface": "enP7s7",
+        "control_port": 29650,
+        "remote_dir": "/tmp/sircl-ring",
+        "ring": [
+            {"name": "spark0", "ssh": "-F/tmp/evil.cfg", "lan_address": "192.0.2.10"},
+            {"name": "spark1", "ssh": "spark1", "lan_address": "192.0.2.11"},
+        ],
+    }
+    with pytest.raises(site_mod.SiteError, match="SSH target"):
+        site_mod.Site.from_json(doc)
+
+    with pytest.raises(ValueError, match="invalid SSH target"):
+        site_mod.ssh("-F/tmp/evil.cfg", "true")
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, b"ok", b"")
+
+    monkeypatch.setattr(site_mod.subprocess, "run", fake_run)
+    result = site_mod.ssh("spark0", "true")
+    assert result.ok
+    assert seen == [["ssh", *site_mod.SSH_OPTIONS, "--", "spark0", "true"]]

@@ -67,6 +67,30 @@ def test_a_view_numbers_a_halfs_sparks_from_zero_and_sends_each_command_to_its_s
     view = transport.view((2, 3))
     assert [host["rank"] for host in view.hosts] == [2, 3] and view.mode == transport.mode
     assert view.command(0, ["true"]) == transport.command(2, ["true"]) == ["ssh", "-F", str(transport.config),
-                                                                          "sparkring-r2", "true"]
+                                                                          "--", "sparkring-r2", "true"]
     assert view.argv(1) == transport.argv(3) and not view.local(0)
     assert transport.view((0, 1)).local(0) and transport.view((0, 1)).command(0, ["true"]) == ["true"]
+
+
+def test_ssh_argv_inserts_separator_and_rejects_leading_dash_targets(tmp_path):
+    value = cluster(2)
+    value["plan"]["spec"]["hosts"][1]["host"] = "-F/tmp/evil.cfg"
+    with pytest.raises(ValueError, match="Invalid SSH target"):
+        fabric_ssh.Transport(value, tmp_path / "ssh-bad", root=tmp_path,
+                             run=lambda *a, **k: pytest.fail("ssh -G must not run on leading-dash host"))
+
+    good = cluster(2)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(stdout="hostname 192.0.2.8\nuser root\nport 22\n")
+
+    transport = fabric_ssh.Transport(good, tmp_path / "ssh-good", root=tmp_path, run=run)
+    assert calls[0] == ["ssh", "-G", "--", good["plan"]["spec"]["hosts"][1]["host"]]
+    transport.mode = "fabric-control"
+    assert transport.argv(1) == ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                                 "--", good["plan"]["spec"]["hosts"][1]["host"]]
+    transport.hosts[1]["host"] = "-E/tmp/out"
+    with pytest.raises(ValueError, match="Invalid SSH target"):
+        transport.argv(1)

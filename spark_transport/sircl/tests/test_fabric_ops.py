@@ -465,7 +465,7 @@ def test_commands_refuse_placeholders_and_unsafe_values():
     with pytest.raises(layouts.FabricError):
         commands.guard("spark0$(reboot)")
     assert commands.MarkerConfig().comm == "ring8-mesh-mark"
-    assert commands.MarkerConfig().log("rocep1s0f0") == "/tmp/ring8-mesh-marker-rocep1s0f0.log"
+    assert commands.MarkerConfig().log("rocep1s0f0") == "/run/sparkring-fabric/ring8-mesh-marker-rocep1s0f0.log"
 
 
 def test_plan_and_facts_commands(ring, site_file, tmp_path, capsys):

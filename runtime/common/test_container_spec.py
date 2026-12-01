@@ -459,3 +459,20 @@ def test_compose_metadata_cannot_claim_a_different_explicit_project(spec, image)
 def test_inspection_requires_an_explicit_supported_backend(spec, image):
     with pytest.raises(ValueError, match="backend must be"):
         expected_inspection(spec, image, backend="unknown")
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "/srv/models/foo,readonly=false",
+        '/srv/models/"quoted"',
+        "/srv/models/line\nbreak",
+        "/srv/models/line\rbreak",
+        "/srv/models/nul\0byte",
+    ],
+)
+def test_bind_rejects_csv_delimiters_and_control_characters(spec, bad_path):
+    with pytest.raises(ValueError, match="CSV delimiters"):
+        Bind(bad_path, "/models/target", True)
+    with pytest.raises(ValueError, match="CSV delimiters"):
+        Bind("/srv/models", bad_path, True)

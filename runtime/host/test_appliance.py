@@ -115,8 +115,10 @@ def test_unsafe_topology_stops_before_any_runner(fault):
 def test_avahi_never_authenticates_advertisements():
     value = discovery.avahi_candidates("=;eth0;IPv4;Spark;_sparkring._tcp;local;spark.local;192.0.2.10;22;\n" * 2)
     assert value == [{"address": "192.0.2.10", "hostname": "spark.local", "authenticated": False}]
-    with pytest.raises(ValueError):
-        discovery.target("-oProxyCommand=evil")
+    for bad in ("-oProxyCommand=evil", "-Fconfig@192.0.2.10", "-Efile.log@192.0.2.10"):
+        with pytest.raises(ValueError):
+            discovery.target(bad)
+    assert discovery.ssh_argv("root@192.0.2.10", ["true"])[-3:] == ["--", "root@192.0.2.10", "true"]
 
 
 def test_installed_identity_must_match_ssh_target():

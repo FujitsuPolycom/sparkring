@@ -1111,6 +1111,8 @@ def fetch_model(lock, row, state, names, *, number, limit=None):
                     _require_space(model, row, [required[name]["size"] for name in pending], number=number, card=card)
                     _require_image(card)
                     where = f"{claimed.state}/fetch"
+                    if any(ch in where for ch in ',"\n\r\0'):
+                        raise ValueError(f"Staging directory path {where!r} contains characters forbidden in Docker --mount")
                     what = _names(pending) if len(pending) <= 3 else f"{len(pending)} files"
                     claimed.check()
                     if not _same_directory(where, fetch):
@@ -1119,7 +1121,9 @@ def fetch_model(lock, row, state, names, *, number, limit=None):
                     limited = ["--env", "HF_HUB_DISABLE_XET=1", "--env", "HF_HUB_ENABLE_HF_TRANSFER=0"] if limit else []
                     try:
                         run(["docker", "run", "--rm", "--name", container, "--pull", "never", "--runtime", "runc",
-                             "--user", "0:0", "--env", "HF_HOME=/tmp/huggingface", "--env",
+                             "--user", "0:0", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                             "--tmpfs", "/tmp:rw,noexec,nosuid,size=2g", "--pids-limit", "256",
+                             "--env", "HF_HOME=/tmp/huggingface", "--env",
                              "HF_HUB_DISABLE_TELEMETRY=1", *limited, "--mount", f"type=bind,src={where},dst=/fetch",
                              "--entrypoint", "python3" if "image_runtime" in lock else "/opt/venv/bin/python",
                              card["image_id"], "-c", fetch_code(limit), card["model_repository"],

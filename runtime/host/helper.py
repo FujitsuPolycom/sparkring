@@ -24,6 +24,7 @@ a Spark to confirm.
 """
 from __future__ import annotations
 
+import codecs
 import json
 import re
 import socket
@@ -33,13 +34,21 @@ import sys
 import threading
 import time
 
+try:
+    import grp
+    import pwd
+except ImportError:
+    grp = None
+    pwd = None
+
 SOCKET_PATH = "/run/sparkring/helper.sock"
 SPARKRING = "/usr/bin/sparkring"
 PROTOCOL = "sparkring-helper/v1"
+ALLOWED_GROUP = "sparkring"
 # One request line; a larger request is refused before anything runs.
 LINE_LIMIT = 1 << 20
 REQUEST_TIMEOUT = 15.0
-EXEC_TIMEOUT = 3600
+EXEC_TIMEOUT = 7200
 # Cap retained output per stream (stdout/stderr) so a runaway child cannot OOM the host.
 MAX_STREAM_BYTES = 1 << 20
 TRUNCATION_MARKER = "\n[sparkring-helper: output truncated after byte limit]\n"
@@ -105,26 +114,55 @@ def _bound_text(text: str | None, max_bytes: int = MAX_STREAM_BYTES) -> str:
     return raw[:max_bytes].decode("utf-8", errors="ignore") + TRUNCATION_MARKER
 
 
-def _run_bounded(argv, *, argv0=SPARKRING, timeout=EXEC_TIMEOUT, max_bytes=MAX_STREAM_BYTES):
-    """Run ``[argv0, *argv]`` draining stdout and stderr concurrently with a strict byte cap per stream."""
+def _run_bounded(argv, *, argv0=SPARKRING, timeout=EXEC_TIMEOUT, max_bytes=MAX_STREAM_BYTES, on_chunk=None):
+    """Run ``[argv0, *argv]`` draining stdout and stderr concurrently with a strict byte cap per stream.
+
+    When ``on_chunk`` is provided, decoded chunks are emitted live as they arrive
+    instead of waiting for the child to exit.
+    """
     command = [argv0, *argv]
     proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     captured = {"out": bytearray(), "err": bytearray()}
+    sent_bytes = {"out": 0, "err": 0}
     truncated = {"out": False, "err": False}
 
     def drain(pipe, key):
+        decoder = codecs.getincrementaldecoder("utf-8")("replace") if on_chunk is not None else None
         try:
+            read_chunk = getattr(pipe, "read1", pipe.read)
             while True:
-                chunk = pipe.read(4096)
+                chunk = read_chunk(4096)
                 if not chunk:
                     break
-                remaining = max_bytes - len(captured[key])
-                if remaining > 0:
-                    captured[key].extend(chunk[:remaining])
-                    if len(chunk) > remaining:
-                        truncated[key] = True
+                if on_chunk is not None:
+                    if not truncated[key]:
+                        remaining = max_bytes - sent_bytes[key]
+                        if remaining > 0:
+                            piece = chunk[:remaining]
+                            sent_bytes[key] += len(piece)
+                            text = decoder.decode(piece)
+                            if text:
+                                on_chunk(key, text)
+                            if len(chunk) > remaining:
+                                truncated[key] = True
+                                tail = decoder.decode(b"", final=True)
+                                on_chunk(key, tail + TRUNCATION_MARKER)
+                        else:
+                            truncated[key] = True
+                            tail = decoder.decode(b"", final=True)
+                            on_chunk(key, tail + TRUNCATION_MARKER)
                 else:
-                    truncated[key] = True
+                    remaining = max_bytes - len(captured[key])
+                    if remaining > 0:
+                        captured[key].extend(chunk[:remaining])
+                        if len(chunk) > remaining:
+                            truncated[key] = True
+                    else:
+                        truncated[key] = True
+            if on_chunk is not None and not truncated[key]:
+                tail = decoder.decode(b"", final=True)
+                if tail:
+                    on_chunk(key, tail)
         finally:
             pipe.close()
 
@@ -144,13 +182,41 @@ def _run_bounded(argv, *, argv0=SPARKRING, timeout=EXEC_TIMEOUT, max_bytes=MAX_S
         raise
     for thread in threads:
         thread.join()
+    if on_chunk is not None:
+        return subprocess.CompletedProcess(command, proc.returncode, "", "")
     stdout = captured["out"].decode("utf-8", errors="replace") + (TRUNCATION_MARKER if truncated["out"] else "")
     stderr = captured["err"].decode("utf-8", errors="replace") + (TRUNCATION_MARKER if truncated["err"] else "")
     return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
 
 
-def serve(connection: socket.socket, *, spawn=None, argv0=SPARKRING, out=None, max_bytes=MAX_STREAM_BYTES):
-    """Handle one connection: validate, run, stream, audit; never raises to the socket.
+def _authorize_peer(uid: int | None, gid: int | None) -> None:
+    """Require root or membership in ``ALLOWED_GROUP`` on platforms providing ``SO_PEERCRED``."""
+    if not hasattr(socket, "SO_PEERCRED"):
+        return
+    if uid is None or gid is None:
+        raise PermissionError("peer credentials could not be verified")
+    if uid == 0:
+        return
+    if grp is None or pwd is None:
+        raise PermissionError("peer group membership cannot be verified on this host")
+    try:
+        group = grp.getgrnam(ALLOWED_GROUP)
+    except KeyError:
+        raise PermissionError(f"required group {ALLOWED_GROUP!r} does not exist") from None
+    if gid == group.gr_gid:
+        return
+    try:
+        account = pwd.getpwuid(uid)
+    except KeyError:
+        raise PermissionError(f"peer uid {uid} is not authorized for the helper") from None
+    if account.pw_gid == group.gr_gid or account.pw_name in group.gr_mem:
+        return
+    raise PermissionError(f"peer uid {uid} is neither root nor a member of the {ALLOWED_GROUP} group")
+
+
+def serve(connection: socket.socket, *, spawn=None, argv0=SPARKRING, out=None,
+          max_bytes=MAX_STREAM_BYTES, authorize=None):
+    """Handle one connection: authorize, validate, run, stream, audit; never raises to the socket.
 
     Each response is one JSON line: ``{"type": "output", "stream":
     "out"|"err", "text": ...}`` for the child's output, then ``{"type":
@@ -158,12 +224,17 @@ def serve(connection: socket.socket, *, spawn=None, argv0=SPARKRING, out=None, m
     refused or the child could not start).
     """
     stream = out or sys.stdout
-    run = spawn or (lambda argv: _run_bounded(argv, argv0=argv0, timeout=EXEC_TIMEOUT, max_bytes=max_bytes))
     peer_uid = None
     argv = None
     try:
         connection.settimeout(REQUEST_TIMEOUT)
-        peer_uid = _peer_uid(connection)
+        creds = _peer_credentials(connection)
+        peer_uid, peer_gid = creds if creds is not None else (None, None)
+        if authorize is not None:
+            if authorize(peer_uid, peer_gid) is False:
+                raise PermissionError("peer is not authorized for the helper")
+        else:
+            _authorize_peer(peer_uid, peer_gid)
         request = json.loads(_readline(connection))
         argv = request["argv"]
         validate(argv)
@@ -176,12 +247,25 @@ def serve(connection: socket.socket, *, spawn=None, argv0=SPARKRING, out=None, m
             print(audit_line(peer_uid, argv, 2), file=stream, flush=True)
         return
     try:
-        result = run(argv)
-        code, error = result.returncode, None
-        for name, raw_text in (("out", result.stdout), ("err", result.stderr)):
-            text = _bound_text(raw_text, max_bytes=max_bytes) if spawn is not None else (raw_text or "")
-            for start in range(0, len(text), 4096):
-                _send(connection, {"type": "output", "stream": name, "text": text[start:start + 4096]})
+        if spawn is None:
+            send_lock = threading.Lock()
+
+            def emit(name, text):
+                with send_lock:
+                    try:
+                        _send(connection, {"type": "output", "stream": name, "text": text})
+                    except OSError:
+                        pass
+
+            result = _run_bounded(argv, argv0=argv0, timeout=EXEC_TIMEOUT, max_bytes=max_bytes, on_chunk=emit)
+            code, error = result.returncode, None
+        else:
+            result = spawn(argv)
+            code, error = result.returncode, None
+            for name, raw_text in (("out", result.stdout), ("err", result.stderr)):
+                text = _bound_text(raw_text, max_bytes=max_bytes)
+                for start in range(0, len(text), 4096):
+                    _send(connection, {"type": "output", "stream": name, "text": text[start:start + 4096]})
     except (OSError, subprocess.SubprocessError) as exc:
         code, error = 2, str(exc)
     try:
@@ -192,15 +276,24 @@ def serve(connection: socket.socket, *, spawn=None, argv0=SPARKRING, out=None, m
         print(audit_line(peer_uid, argv, code), file=stream, flush=True)
 
 
-def _peer_uid(connection: socket.socket):
-    """The connecting process's uid, from the kernel's peer credentials (Linux)."""
+def _peer_credentials(connection: socket.socket) -> tuple[int, int] | None:
+    """The connecting process's ``(uid, gid)``, from the kernel's peer credentials (Linux)."""
     if not hasattr(socket, "SO_PEERCRED"):
         return None
     try:
-        _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-    except OSError:
+        _, uid, gid = struct.unpack("iII", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    except OSError as error:
+        raise PermissionError("peer credentials could not be verified") from error
+    return uid, gid
+
+
+def _peer_uid(connection: socket.socket):
+    """The connecting process's uid, from the kernel's peer credentials (Linux)."""
+    try:
+        creds = _peer_credentials(connection)
+    except PermissionError:
         return None
-    return uid
+    return creds[0] if creds is not None else None
 
 
 def _readline(connection: socket.socket) -> bytes:

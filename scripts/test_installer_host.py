@@ -1118,8 +1118,10 @@ def test_ssh_waits_through_the_cancellable_runner_only_when_given_a_cancel_event
     cancel = threading.Event()
     assert runner.ssh("spark1", ["true"], cancel=cancel) == "ok\n"
     assert runner.ssh("spark1", ["true"]) == "ok\n"
-    command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "spark1", "true"]
+    command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", "spark1", "true"]
     assert calls == [("cancellable", command, cancel), ("run", command, None)]
+    with pytest.raises(ValueError, match="SSH alias"):
+        runner.ssh("-F/tmp/evil.cfg", ["true"])
 
 
 def test_download_limit_paces_reads_to_the_rate(monkeypatch):

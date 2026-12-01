@@ -22,6 +22,7 @@ SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAl
                "-o", "ServerAliveCountMax=3")
 _PLACEHOLDER = re.compile(r"REPLACE|<|>")
 _SAFE = re.compile(r"^[A-Za-z0-9_.@:/+-]+$")
+_SSH_TARGET = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@:/+-]*$")
 _DOCKER_WORD = re.compile(r"^[A-Za-z0-9_.@:/+=-]+$")
 _DOCKER_MAX_WORDS = 8
 
@@ -44,7 +45,9 @@ class Result:
 def ssh(target: str, command: str, *, timeout: float = 60, input_bytes: bytes | None = None,
         binary: str = "ssh") -> Result:
     """Run ``command`` on ``target`` through ssh; a deadline returns code 124."""
-    argv = [binary, *SSH_OPTIONS, target, command]
+    if not isinstance(target, str) or not _SSH_TARGET.match(target):
+        raise ValueError(f"invalid SSH target {target!r}")
+    argv = [binary, *SSH_OPTIONS, "--", target, command]
     try:
         process = subprocess.run(argv, input=input_bytes, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -186,7 +189,7 @@ class Site:
             problems.extend(self._cable_problems())
         seen_names, seen_addresses = set(), set()
         for index, host in enumerate(self.ring):
-            if not host.ssh or _PLACEHOLDER.search(host.ssh) or not _SAFE.match(host.ssh):
+            if not host.ssh or _PLACEHOLDER.search(host.ssh) or not _SSH_TARGET.match(host.ssh):
                 problems.append(f"ring entry {index} ({host.name}) needs an SSH target")
             problem = docker_problem(host.docker)
             if problem:

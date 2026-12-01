@@ -123,7 +123,7 @@ REVOKE_ADVICE = "sparkring node hairpin revoke"
 
 def remote(host, argv, *, timeout):
     """Run argv on a worker over SSH with keep-alive options; return stdout, raise on failure."""
-    result = subprocess.run(["ssh", *SSH_OPTIONS, discovery.target(host), shlex.join(argv)],
+    result = subprocess.run(["ssh", *SSH_OPTIONS, "--", discovery.target(host), shlex.join(argv)],
                             capture_output=True, text=True, encoding="utf-8", timeout=timeout)
     if result.returncode:
         raise RuntimeError(f"{host}: " + (_last_line(result.stderr) or f"exit status {result.returncode}"))

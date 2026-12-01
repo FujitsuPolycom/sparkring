@@ -18,6 +18,7 @@ import concurrent.futures
 import hashlib
 import http.client
 import http.server
+import ipaddress
 import json
 from pathlib import Path
 import re
@@ -30,6 +31,37 @@ import urllib.request
 
 class RegistryUnavailable(RuntimeError):
     """The upstream registry could not be reached or refused anonymous pulls."""
+
+
+class _SchemeCheckedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, *, allowed_schemes):
+        self.allowed_schemes = frozenset(allowed_schemes)
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urllib.parse.urlsplit(newurl)
+        if parsed.scheme.lower() not in self.allowed_schemes:
+            raise ValueError(f"Refusing redirect to disallowed URL scheme: {parsed.scheme!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _http_opener(*, scheme="https"):
+    allowed = ("https",) if scheme == "https" else ("http", "https")
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.UnknownHandler())
+    if "http" in allowed:
+        opener.add_handler(urllib.request.HTTPHandler())
+    opener.add_handler(urllib.request.HTTPSHandler())
+    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    opener.add_handler(_SchemeCheckedRedirectHandler(allowed_schemes=allowed))
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+    return opener
+
+
+def _is_restricted_ip(addr):
+    targets = [addr]
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        targets.append(addr.ipv4_mapped)
+    return any(item.is_loopback or item.is_link_local or item.is_unspecified for item in targets)
 
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -62,11 +94,38 @@ def _digest(path):
 class Upstream:
     """Anonymous pulls from one repository, following one bearer-token challenge."""
 
-    def __init__(self, registry, repository, *, scheme="https", opener=None):
+    def __init__(self, registry, repository, *, scheme="https", opener=None, allow_loopback=False):
+        scheme = scheme.lower()
+        if scheme not in ("http", "https"):
+            raise ValueError(f"Unsupported registry scheme: {scheme!r}")
+        self.scheme = scheme
+        self.allow_loopback = allow_loopback
         self.base = scheme + "://" + registry + "/v2/" + repository
         self.repository = repository
-        self.opener = opener or urllib.request.build_opener()
+        self.opener = opener or _http_opener(scheme=scheme)
         self.token = None
+
+    def _validate_realm(self, realm):
+        parsed = urllib.parse.urlsplit(realm)
+        if parsed.scheme.lower() != self.scheme:
+            raise ValueError(f"Refusing auth realm with scheme {parsed.scheme!r}; expected {self.scheme!r}")
+        if not parsed.hostname:
+            raise ValueError("Refusing auth realm without a host")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("Refusing auth realm containing credentials")
+        if parsed.fragment:
+            raise ValueError("Refusing auth realm containing a fragment")
+        host = parsed.hostname
+        if not self.allow_loopback:
+            if host.lower() == "localhost" or host.lower().endswith(".localhost"):
+                raise ValueError(f"Refusing auth realm targeting loopback host {host!r}")
+            try:
+                addr = ipaddress.ip_address(host)
+            except ValueError:
+                addr = None
+            if addr is not None and _is_restricted_ip(addr):
+                raise ValueError(f"Refusing auth realm targeting restricted address {host!r}")
+        return realm
 
     def open(self, path, headers=None):
         for attempt in range(2):
@@ -90,10 +149,12 @@ class Upstream:
         values = dict(re.findall(r'(\w+)="([^"]*)"', parameters))
         if scheme.lower() != "bearer" or "realm" not in values:
             raise RegistryUnavailable("The registry requires credentials that the relay does not hold")
+        realm = self._validate_realm(values["realm"])
         query = {key: values[key] for key in ("service", "scope") if key in values}
         query.setdefault("scope", "repository:" + self.repository + ":pull")
+        separator = "&" if "?" in realm else "?"
         try:
-            with self.opener.open(values["realm"] + "?" + urllib.parse.urlencode(query), timeout=60) as response:
+            with self.opener.open(realm + separator + urllib.parse.urlencode(query), timeout=60) as response:
                 document = json.load(response)
         except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
             raise RegistryUnavailable(f"Upstream registry token request failed: {error}") from error

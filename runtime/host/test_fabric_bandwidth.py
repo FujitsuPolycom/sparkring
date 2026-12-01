@@ -615,7 +615,7 @@ def test_access_runs_node_a_commands_locally_and_worker_commands_over_ssh_as_roo
     assert access.argv(0, ["cat", "x"]) == ["cat", "x"]
     monkeypatch.setattr(bandwidth.os, "geteuid", lambda: 1000, raising=False)
     assert access.argv(0, ["cat", "x"]) == ["sudo", "-n", "cat", "x"]
-    assert access.argv(1, ["cat", "a b"]) == ["ssh", *bandwidth.SSH_OPTIONS, "root@192.0.2.11", "sudo -n cat 'a b'"]
+    assert access.argv(1, ["cat", "a b"]) == ["ssh", *bandwidth.SSH_OPTIONS, "--", "root@192.0.2.11", "sudo -n cat 'a b'"]
 
 
 def threads_finish(before, timeout=5):

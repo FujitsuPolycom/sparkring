@@ -305,6 +305,20 @@ class SimSpark:
         plain_guard = re.match(r'^\[ "\$\(hostname\)" = "(\S+)" \]$', line)
         if plain_guard:
             return 0 if plain_guard.group(1) == self.hostname else 1
+        start_hardened = re.match(
+            r'^sudo -n install -d -o root -g root -m [0-7]+ \S+ && '
+            r'\(sudo -n sh -c \'log="\$1"; shift; exec setsid "\$@" < /dev/null > "\$log" 2>&1\' _ '
+            r'(\S+) (\S+) (.+) &\)$',
+            line,
+        )
+        if start_hardened:
+            self._mutate(line)
+            self._start_marker(
+                shlex.split(start_hardened.group(2))[0],
+                shlex.split(start_hardened.group(3)),
+                shlex.split(start_hardened.group(1))[0],
+            )
+            return 0
         start = re.match(r"^\(sudo -n setsid (\S+) (.+) < /dev/null > (\S+) 2>&1 &\)$", line)
         if start:
             self._mutate(line)
@@ -720,13 +734,14 @@ class SimRing:
             spark.mutations.clear()
 
     def snapshot(self, position: int) -> str:
-        """Everything a Spark's forwarding depends on, as comparable text (marker logs under /tmp excluded)."""
+        """Everything a Spark's forwarding depends on, as comparable text (marker logs excluded)."""
         spark = self.sparks[position]
         return json.dumps({"routes": spark.routes, "neighbours": spark.neighbours, "qdiscs": spark.qdiscs,
                            "filters": {k: [dataclasses.asdict(f) for f in v] for k, v in spark.filters.items()},
                            "processes": {str(k): v for k, v in spark.processes.items()},
                            "files": {k: v for k, v in spark.files.items()
-                                     if not k.startswith("$work") and not k.startswith("/tmp/")}},
+                                     if not k.startswith("$work") and not k.startswith("/tmp/")
+                                     and not (k.startswith("/run/sparkring-fabric/") and k.endswith(".log"))}},
                           sort_keys=True)
 
     # -- frames --
