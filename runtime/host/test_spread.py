@@ -972,6 +972,13 @@ def test_the_layer_archive_rides_the_pipeline_to_a_spark_without_layers_and_skip
             self.directory = Path(directory)
             self.directory.mkdir(parents=True, exist_ok=True)
             self.fetched = []
+            self.errors = []
+            self.guard = threading.Lock()
+            self.locks = {}
+
+        def _lock(self, digest):
+            with self.guard:
+                return self.locks.setdefault(digest, threading.Lock())
 
         def reference(self, port=None):
             return f"127.0.0.1:{port or self.port}/owner/image@sha256:" + "b" * 64
@@ -981,9 +988,14 @@ def test_the_layer_archive_rides_the_pipeline_to_a_spark_without_layers_and_skip
             return config, layers
 
         def blob(self, digest):
-            self.fetched.append(digest)
             target = self.directory / digest.removeprefix("sha256:")
-            target.write_bytes((relay_root / digest.removeprefix("sha256:")).read_bytes())
+            with self._lock(digest):
+                if not target.is_file():
+                    with self.guard:
+                        self.fetched.append(digest)
+                    partial = target.with_suffix(".partial")
+                    partial.write_bytes((relay_root / digest.removeprefix("sha256:")).read_bytes())
+                    os.replace(partial, target)
             return target
 
         def close(self):
@@ -1008,7 +1020,11 @@ def test_the_layer_archive_rides_the_pipeline_to_a_spark_without_layers_and_skip
 
     def popen(argv, **kwargs):
         return subprocess.Popen(argv, **kwargs) if argv[0] == sys.executable else Loader(argv, **kwargs)
-    current = install_assets.Assets(transport, tmp_path / "assets", popen=popen, pipeline=FAST)
+
+    def run(argv, **kwargs):
+        assert argv[0] == sys.executable, f"Unexpected fallback command: {argv!r}"
+        return subprocess.run(argv, **kwargs)
+    current = install_assets.Assets(transport, tmp_path / "assets", run=run, popen=popen, pipeline=FAST)
 
     def remote(rank, function, *args, **kwargs):
         if function is install_assets.image_probe:
@@ -1063,6 +1079,13 @@ def test_an_install_on_an_arc_spreads_the_image_blobs_to_the_arcs_sparks_only(tm
             assert port == 0
             self.directory = Path(directory)
             self.directory.mkdir(parents=True, exist_ok=True)
+            self.errors = []
+            self.guard = threading.Lock()
+            self.locks = {}
+
+        def _lock(self, digest):
+            with self.guard:
+                return self.locks.setdefault(digest, threading.Lock())
 
         def reference(self, port=None):
             return f"127.0.0.1:{port or self.port}/owner/image@sha256:" + "b" * 64
@@ -1073,7 +1096,11 @@ def test_an_install_on_an_arc_spreads_the_image_blobs_to_the_arcs_sparks_only(tm
 
         def blob(self, digest):
             target = self.directory / digest.removeprefix("sha256:")
-            target.write_bytes((relay_root / digest.removeprefix("sha256:")).read_bytes())
+            with self._lock(digest):
+                if not target.is_file():
+                    partial = target.with_suffix(".partial")
+                    partial.write_bytes((relay_root / digest.removeprefix("sha256:")).read_bytes())
+                    os.replace(partial, target)
             return target
 
         def close(self):
@@ -1085,7 +1112,11 @@ def test_an_install_on_an_arc_spreads_the_image_blobs_to_the_arcs_sparks_only(tm
     transport = Hosts(tmp_path, loopback("cycle", 8), lambda rank: [(images, sparks[rank].as_posix())])
     present, probed = ({0} if 0 in arc else set()), set()
     docker = {rank: fake_docker(tmp_path, str(rank)) for rank in range(8)}
-    current = install_assets.Assets(transport, tmp_path / "assets", popen=subprocess.Popen, pipeline=FAST)
+
+    def run(argv, **kwargs):
+        assert argv[0] == sys.executable, f"Unexpected fallback command: {argv!r}"
+        return subprocess.run(argv, **kwargs)
+    current = install_assets.Assets(transport, tmp_path / "assets", run=run, popen=subprocess.Popen, pipeline=FAST)
 
     def remote(rank, function, *args, **kwargs):
         probed.add(rank)

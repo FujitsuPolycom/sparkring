@@ -36,8 +36,18 @@ from runtime.host import (
     spread,
 )
 from runtime.host.install_errors import NeedsInput
+from runtime.host.registry_relay import RegistryUnavailable
 
 DOCKER = ["docker", "--context", "default"]
+
+
+def _relay_unavailable(message, relay):
+    errors = list(getattr(relay, "errors", ()))
+    if errors:
+        detail = "; ".join(errors[-5:])
+        if detail not in message:
+            message = f"{message} (relay errors: {detail})"
+    return RegistryUnavailable(message)
 
 
 def image_probe(image):
@@ -308,7 +318,7 @@ class Assets:
         try:
             try:
                 layout = relay.image(card["image_id"])
-            except (OSError, ValueError, KeyError) as error:
+            except (OSError, ValueError, KeyError, RegistryUnavailable) as error:
                 # Every node then pulls; a pull reports its own registry failure.
                 progress.say(f"Pinned layer list unavailable ({error}); nodes pull the whole image.")
                 layout = None
@@ -358,7 +368,14 @@ class Assets:
             with progress.step(f"Node {rank}: Pull pinned image through Node A's registry relay"):
                 if rank == 0:
                     argv = [*DOCKER, "pull", "-q", "--platform", "linux/arm64", relay.reference()]
-                    self.run(argv, capture_output=True, text=True, timeout=7200, check=True)
+                    try:
+                        result = self.run(argv, capture_output=True, text=True, timeout=7200, check=True)
+                    except subprocess.CalledProcessError as error:
+                        details = (error.stderr or error.stdout or str(error)).strip()[-2000:]
+                        raise _relay_unavailable(f"Node {rank}: relay pull failed: {details}", relay) from error
+                    if getattr(result, "returncode", 0):
+                        details = (getattr(result, "stderr", "") or "").strip()[-2000:]
+                        raise _relay_unavailable(f"Node {rank}: relay pull failed: {details}", relay)
                 else:
                     # The worker's Docker reaches the relay on its own loopback
                     # address; another service holding that port selects a free one.
@@ -369,7 +386,9 @@ class Assets:
                         if result.returncode == 0 or "forwarding failed" not in result.stderr:
                             break
                     if result.returncode:
-                        raise ValueError(f"Node {rank}: relay pull failed: " + result.stderr.strip()[-2000:])
+                        raise _relay_unavailable(
+                            f"Node {rank}: relay pull failed: " + result.stderr.strip()[-2000:], relay
+                        )
                 if not self.remote(rank, image_probe, card["image_id"])["present"]:
                     raise ValueError(f"Node {rank}: relay pull produced a different image")
             return rank
@@ -531,9 +550,7 @@ class Assets:
                     result.update(spread_ranks=self.spread_result["image_ranks"], spread=self.spread_result)
                 node.save(self.directory, "images.json", result, mode=0o600)
                 return result
-            except NeedsInput:
-                raise
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
+            except RegistryUnavailable as error:
                 # Pulls fail when the registry needs credentials or is
                 # unreachable; nodes holding the image then serve the others.
                 progress.say(f"Registry relay unavailable ({error}); copying the image between nodes.")

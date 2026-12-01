@@ -5,6 +5,7 @@ import datetime
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import threading
 from types import SimpleNamespace
@@ -40,8 +41,14 @@ class Relay:
         assert port == 0  # concurrent installations choose independent local listening ports
         self.closed = False
         self.fetched = []
-        self.directory = directory
+        self.errors = []
+        self.guard = threading.Lock()
+        self.locks = {}
+        self.directory = Path(directory)
         Relay.instances.append(self)
+    def _lock(self, digest):
+        with self.guard:
+            return self.locks.setdefault(digest, threading.Lock())
     def reference(self, port=None):
         return f"127.0.0.1:{port or self.port}/owner/image@sha256:" + "b" * 64
     def image(self, image_id):
@@ -49,11 +56,16 @@ class Relay:
             raise ValueError("fixture registry publishes no layer list")
         return Relay.layout
     def blob(self, digest):
-        self.fetched.append(digest)
-        path = self.directory / digest.removeprefix("sha256:")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"compressed " + digest.encode())
-        return path
+        target = self.directory / digest.removeprefix("sha256:")
+        with self._lock(digest):
+            if not target.is_file():
+                with self.guard:
+                    self.fetched.append(digest)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                partial = target.with_suffix(".partial")
+                partial.write_bytes(b"compressed " + digest.encode())
+                os.replace(partial, target)
+        return target
     def close(self):
         self.closed = True
 
@@ -225,6 +237,75 @@ def test_unreachable_registry_falls_back_to_copying_between_nodes(tmp_path, rela
     result = current.images(REGISTRY_CARD)
     assert result["donor_rank"] == 0 and sorted(i["rank"] for i in result["imported"]) == [1, 2, 3]
     assert relay.instances[0].closed
+
+
+def test_relay_pull_failure_surfaces_relay_errors_on_fallback(tmp_path, relay, monkeypatch):
+    present, spoken = {0}, []
+    monkeypatch.setattr(assets.progress, "say", spoken.append)
+
+    class Child:
+        stdout = io.BytesIO(b"docker image bytes")
+        returncode = 0
+        def wait(self, **kw): return 0
+        def poll(self): return 0
+
+    def run(argv, **kwargs):
+        if "pull" in argv:
+            relay.instances[-1].errors.append("blob sha256:deadbeef: Upstream registry HTTP 401: Unauthorized")
+            return SimpleNamespace(returncode=1, stderr="received unexpected HTTP status: 502 Bad Gateway")
+        present.add(int(argv[0][-1]))
+        return SimpleNamespace(returncode=0, stdout=b'{"image_id":"sha256:a"}', stderr=b"")
+
+    current = assets.Assets(Transport(), tmp_path, run=run, popen=lambda argv, **kwargs: Child())
+    current.remote = probe(present)
+    result = current.images(REGISTRY_CARD)
+    assert result["donor_rank"] == 0 and sorted(i["rank"] for i in result["imported"]) == [1, 2, 3]
+    assert any("Upstream registry HTTP 401: Unauthorized" in line for line in spoken)
+
+
+def test_relay_local_and_verification_errors_do_not_fall_back_to_donor_copy(tmp_path, relay):
+    # Local tarfile/I/O errors during load_layers must propagate instead of triggering donor copy.
+    relay.layout = (CONFIG, LAYERS)
+    present = {0}
+
+    def remote(rank, fn, *args, **kwargs):
+        if fn == assets.layer_prefix:
+            return 2
+        assert fn == assets.image_probe
+        return {"present": rank in present, "image_id": "sha256:a", "size_bytes": 30 * 1024**3, "free_bytes": 200 * 1024**3}
+
+    current = assets.Assets(Transport(), tmp_path / "io-err", run=lambda *a, **k: pytest.fail("unexpected run"),
+                            popen=lambda *a, **k: pytest.fail("unexpected donor copy"))
+    current.remote = remote
+    current.load_layers = lambda *a, **k: (_ for _ in ()).throw(OSError("unexpected end of data"))
+    with pytest.raises(OSError, match="unexpected end of data"):
+        current.images(REGISTRY_CARD)
+    assert relay.instances[-1].closed
+
+    # Image-verification mismatch after a successful pull must also propagate, not fall back.
+    relay.layout = None
+    verify = assets.Assets(Transport(), tmp_path / "verify-err",
+                           run=lambda *a, **k: SimpleNamespace(returncode=0, stderr=""),
+                           popen=lambda *a, **k: pytest.fail("unexpected donor copy"))
+    verify.remote = probe({0})
+    with pytest.raises(ValueError, match="relay pull produced a different image"):
+        verify.images(REGISTRY_CARD)
+    assert relay.instances[-1].closed
+
+
+def test_relay_blob_double_is_thread_safe_and_atomic(tmp_path, relay):
+    instance = relay("ghcr.io/owner/image@sha256:" + "b" * 64, tmp_path / "relay", port=0)
+    digest = "sha256:" + "c" * 64
+    expected = b"compressed " + digest.encode()
+
+    def fetch_and_read(_):
+        path = instance.blob(digest)
+        return path.read_bytes()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(fetch_and_read, range(32)))
+    assert results == [expected] * 32
+    assert instance.fetched == [digest]
 
 
 def test_an_install_on_part_of_the_cluster_pulls_the_image_on_its_own_ranks_only(tmp_path, relay):
