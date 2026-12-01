@@ -296,6 +296,102 @@ def test_the_supervisor_starts_one_marker_per_device_and_exits_when_one_stops():
         relays.supervise(section, popen=popen, digest=lambda path: "cd" * 32, poll=0)
 
 
+def test_the_supervisor_wakes_immediately_on_real_child_exit_without_sleep(monkeypatch):
+    import subprocess
+    import sys
+    import time
+
+    section = section_of(rank=0, shape="cycle", size=4)
+    spawned = []
+    real_sleep = time.sleep
+
+    def guarded_sleep(seconds):
+        caller = sys._getframe(1).f_code.co_filename
+        if Path(caller).resolve() == Path(relays.__file__).resolve():
+            pytest.fail("supervise must not poll with time.sleep")
+        return real_sleep(seconds)
+
+    monkeypatch.setattr(time, "sleep", guarded_sleep)
+
+    def popen(argv, **kwargs):
+        code = "import time; time.sleep(0.05)" if not spawned else "import time; time.sleep(30)"
+        proc = subprocess.Popen([sys.executable, "-c", code], **kwargs)
+        spawned.append(proc)
+        return proc
+
+    started = time.monotonic()
+    result = relays.supervise(section, popen=popen, digest=lambda path: "ab" * 32, poll=10.0)
+    elapsed = time.monotonic() - started
+    assert result == 1
+    assert elapsed < 2.0
+    assert len(spawned) == len(section["markers"])
+    assert all(proc.poll() is not None for proc in spawned)
+
+
+def test_the_supervisor_forwards_sigterm_to_real_children_and_returns_zero(tmp_path):
+    import os
+    import subprocess
+    import sys
+    import time
+
+    if os.name == "nt":
+        pytest.skip("POSIX SIGTERM forwarding test runs on Linux")
+
+    section = section_of(rank=0, shape="cycle", size=4)
+    section_path = tmp_path / "section.json"
+    section_path.write_text(json.dumps(section), encoding="utf-8")
+    ready_dir = tmp_path / "ready"
+    ready_dir.mkdir()
+    child_code = (
+        "import os, pathlib, signal, sys\n"
+        "ready = pathlib.Path(sys.argv[1]) / str(os.getpid())\n"
+        "stopping = False\n"
+        "def stop(s, f):\n"
+        "    global stopping\n"
+        "    stopping = True\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        "ready.write_text('up', encoding='utf-8')\n"
+        "while not stopping:\n"
+        "    signal.pause()\n"
+    )
+    supervisor_code = (
+        "import json, pathlib, subprocess, sys; "
+        "from runtime.host import relays; "
+        "section = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')); "
+        "ready_dir, child_code = sys.argv[2], sys.argv[3]; "
+        "popen = lambda argv, **kw: subprocess.Popen([sys.executable, '-c', child_code, ready_dir], **kw); "
+        "raise SystemExit(relays.supervise(section, popen=popen, digest=lambda p: section['marker']['sha256'], poll=10.0))"
+    )
+    repo_root = str(Path(__file__).resolve().parents[2])
+    env = {**os.environ, "PYTHONPATH": repo_root}
+    proc = subprocess.Popen(
+        [sys.executable, "-c", supervisor_code, str(section_path), str(ready_dir), child_code],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 5.0
+        while len(list(ready_dir.iterdir())) < len(section["markers"]):
+            assert proc.poll() is None, proc.stderr.read()
+            assert time.monotonic() < deadline, "markers did not become ready"
+            time.sleep(0.02)
+        child_pids = [int(p.name) for p in ready_dir.iterdir()]
+        stopped_at = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        _, stderr = proc.communicate(timeout=3.0)
+        assert time.monotonic() - stopped_at < 2.0
+        assert proc.returncode == 0, stderr
+        for pid in child_pids:
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate(timeout=2.0)
+
+
 # The prepared transport over the table.
 
 def write_state(root, document, config):

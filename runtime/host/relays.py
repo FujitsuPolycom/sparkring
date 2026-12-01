@@ -55,10 +55,13 @@ import copy
 import hashlib
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
+import select
 import signal
 import subprocess
+import threading
 import time
 
 from runtime.common import fabric_document, fabric_layout
@@ -525,6 +528,15 @@ def binary_digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _drain_fd(fd):
+    while True:
+        try:
+            if not os.read(fd, 64):
+                break
+        except BlockingIOError:
+            break
+
+
 def supervise(value, *, popen=subprocess.Popen, digest=binary_digest, poll=1.0, clock=time.monotonic):
     """Run one marker per planned RDMA device until a signal stops this process or a marker exits.
 
@@ -540,19 +552,66 @@ def supervise(value, *, popen=subprocess.Popen, digest=binary_digest, poll=1.0, 
     if digest(binary) != value["marker"]["sha256"]:
         raise ValueError(f"{binary} differs from the relay marker that setup recorded; reinstall the package")
     stopping = []
+    wakeup_event = threading.Event()
 
     def stop(signum, frame):
         stopping.append(signum)
+        wakeup_event.set()
 
-    previous = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGINT)}
+    def on_child(signum, frame):
+        wakeup_event.set()
+
+    use_posix_wakeup = os.name != "nt" and hasattr(signal, "SIGCHLD") and hasattr(signal, "set_wakeup_fd")
+    read_fd = write_fd = previous_wakeup = None
+    previous = {}
     children = []
     try:
+        if use_posix_wakeup:
+            read_fd, write_fd = os.pipe()
+            os.set_blocking(read_fd, False)
+            os.set_blocking(write_fd, False)
+            previous_wakeup = signal.set_wakeup_fd(write_fd, warn_on_full_buffer=False)
+        for number in (signal.SIGTERM, signal.SIGINT):
+            previous[number] = signal.signal(number, stop)
+        if use_posix_wakeup:
+            previous[signal.SIGCHLD] = signal.signal(signal.SIGCHLD, on_child)
         for row in value["markers"]:
+            if stopping:
+                return 0
             children.append(popen(marker_argv(value, row), stdin=subprocess.DEVNULL))
+        real_children = all(isinstance(child, subprocess.Popen) for child in children)
+        if real_children and use_posix_wakeup:
+            while not stopping:
+                _drain_fd(read_fd)
+                if stopping:
+                    break
+                if any(child.poll() is not None for child in children):
+                    return 1
+                try:
+                    select.select([read_fd], [], [])
+                except InterruptedError:
+                    continue
+            return 0
+        if real_children:
+            def _watch(proc):
+                proc.wait()
+                wakeup_event.set()
+
+            for child in children:
+                threading.Thread(target=_watch, args=(child,), daemon=True).start()
+            while not stopping:
+                wakeup_event.clear()
+                if stopping:
+                    break
+                if any(child.poll() is not None for child in children):
+                    return 1
+                wakeup_event.wait()
+            return 0
         while not stopping:
             if any(child.poll() is not None for child in children):
                 return 1
-            time.sleep(poll)
+            if poll > 0:
+                wakeup_event.wait(poll)
         return 0
     finally:
         for child in children:
@@ -563,8 +622,13 @@ def supervise(value, *, popen=subprocess.Popen, digest=binary_digest, poll=1.0, 
                 child.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 child.kill()
+        if previous_wakeup is not None:
+            signal.set_wakeup_fd(previous_wakeup)
         for number, handler in previous.items():
             signal.signal(number, handler)
+        for fd in (read_fd, write_fd):
+            if fd is not None:
+                os.close(fd)
 
 
 # The prepared transport over the table.

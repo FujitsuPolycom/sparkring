@@ -40,7 +40,6 @@
 #define OUTER_DST_IPV4_OFFSET 60U
 #define MAX_RULES 64
 #define MAX_RUN_SECONDS 7200U
-#define STOP_POLL_NANOSECONDS 100000000L
 
 static volatile sig_atomic_t stop_requested;
 
@@ -197,30 +196,85 @@ static struct ibv_context *open_context(const char *name)
 
 static int wait_for_stop(const struct options *options)
 {
-    struct timespec deadline;
+    sigset_t stop_mask;
+    sigset_t old_mask;
+    sigset_t wait_mask;
+    int rc = 0;
+    int saved_errno = 0;
 
-    if (clock_gettime(CLOCK_MONOTONIC, &deadline) != 0) {
+    if (sigemptyset(&stop_mask) != 0 || sigaddset(&stop_mask, SIGINT) != 0 ||
+        sigaddset(&stop_mask, SIGTERM) != 0) {
         return -1;
     }
-    deadline.tv_sec += (time_t)options->run_seconds;
-    while (!stop_requested) {
-        const struct timespec interval = {0, STOP_POLL_NANOSECONDS};
-        struct timespec now;
-
-        if (!options->managed) {
-            if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
-                return -1;
-            }
-            if (now.tv_sec > deadline.tv_sec ||
-                (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec)) {
-                return 0;
+    if (sigprocmask(SIG_BLOCK, &stop_mask, &old_mask) != 0) {
+        return -1;
+    }
+    if (options->managed) {
+        wait_mask = old_mask;
+        if (sigdelset(&wait_mask, SIGINT) != 0 || sigdelset(&wait_mask, SIGTERM) != 0) {
+            saved_errno = errno;
+            rc = -1;
+        } else {
+            while (!stop_requested) {
+                if (sigsuspend(&wait_mask) == -1 && errno != EINTR) {
+                    saved_errno = errno;
+                    rc = -1;
+                    break;
+                }
             }
         }
-        if (nanosleep(&interval, NULL) != 0 && errno != EINTR) {
-            return -1;
+    } else if (!stop_requested) {
+        struct timespec deadline;
+
+        if (clock_gettime(CLOCK_MONOTONIC, &deadline) != 0) {
+            saved_errno = errno;
+            rc = -1;
+        } else {
+            deadline.tv_sec += (time_t)options->run_seconds;
+            while (!stop_requested) {
+                struct timespec now;
+                struct timespec remaining;
+                int signal_number;
+
+                if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+                    saved_errno = errno;
+                    rc = -1;
+                    break;
+                }
+                if (now.tv_sec > deadline.tv_sec ||
+                    (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec)) {
+                    break;
+                }
+                remaining.tv_sec = deadline.tv_sec - now.tv_sec;
+                remaining.tv_nsec = deadline.tv_nsec - now.tv_nsec;
+                if (remaining.tv_nsec < 0) {
+                    remaining.tv_sec -= 1;
+                    remaining.tv_nsec += 1000000000L;
+                }
+                signal_number = sigtimedwait(&stop_mask, NULL, &remaining);
+                if (signal_number > 0) {
+                    stop_requested = 1;
+                    break;
+                }
+                if (errno == EAGAIN) {
+                    break;
+                }
+                if (errno != EINTR) {
+                    saved_errno = errno;
+                    rc = -1;
+                    break;
+                }
+            }
         }
     }
-    return 0;
+    if (sigprocmask(SIG_SETMASK, &old_mask, NULL) != 0 && rc == 0) {
+        saved_errno = errno;
+        rc = -1;
+    }
+    if (rc != 0) {
+        errno = saved_errno;
+    }
+    return rc;
 }
 
 int main(int argc, char **argv)

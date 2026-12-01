@@ -208,6 +208,10 @@ def record_of(document, directory):
             **(document["deployments"].get(str(Path(directory).resolve())) or {})}
 
 
+# Seconds ``update`` waits for ``recovery.lock`` before reporting contention.
+LOCK_TIMEOUT = 5.0
+
+
 def update(directory, **changes):
     """Merge ``changes`` into the record of ``directory`` and save; return the record.
 
@@ -216,22 +220,19 @@ def update(directory, **changes):
     Records of deployment directories that no longer exist are dropped.
     """
     file = path()
-    for _ in range(50):
-        try:
-            with process_lock.hold(file.with_name("recovery.lock")):
-                document = load(repair=True)
-                key = str(Path(directory).resolve())
-                record = {**record_of(document, key), **changes}
-                document["deployments"][key] = record
-                document["deployments"] = {name: value for name, value in document["deployments"].items()
-                                           if (Path(name) / "deployment.lock.json").exists()}
-                _write(document)
-                return record
-        except ValueError as error:
-            if "Another operation is active" not in str(error):
-                raise
-            time.sleep(0.1)
-    raise ValueError(f"{file} stayed locked by another SparkRing process")
+    try:
+        with process_lock.hold(file.with_name("recovery.lock"), timeout=LOCK_TIMEOUT):
+            document = load(repair=True)
+            key = str(Path(directory).resolve())
+            record = {**record_of(document, key), **changes}
+            document["deployments"][key] = record
+            document["deployments"] = {name: value for name, value in document["deployments"].items()
+                                       if (Path(name) / "deployment.lock.json").exists()}
+            _write(document)
+            return record
+    except process_lock.LockBusy as error:
+        raise process_lock.LockBusy(f"{file} stayed locked by another SparkRing process",
+                                    path=error.path) from error
 
 
 def is_active(directory):
