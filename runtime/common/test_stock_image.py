@@ -182,8 +182,8 @@ def test_an_image_libsircl_can_run_passes_the_preflight():
     ({"cuda": {"error": "libcuda.so.1: cannot open"}}, [], "finds no CUDA driver"),
     ({"cuda.compute_capabilities": ["9.0"]}, [], "compute capability 9.0"),
     ({"vllm.nccl_so_path": False}, [], "does not select PyNccl's library with VLLM_NCCL_SO_PATH"),
-    ({"vllm.pynccl_functions": [*FUNCTIONS, "ncclRedOpCreatePreMulSum"]}, [], "binds ncclRedOpCreatePreMulSum, which "
-                                                                             "libsircl exports only as a refusal"),
+    ({"vllm.pynccl_functions": [*FUNCTIONS, "ncclCommGrow"]}, [], "binds ncclCommGrow, which "
+                                                                   "libsircl exports only as a refusal"),
     ({"vllm.multinode": False}, [], "lacks --nnodes"),
     ({"torch.nccl": "static"}, [], "torch NCCL is static"),
     ({}, ["--tensor-parallel-size", "4"], "the vLLM arguments set --tensor-parallel-size"),
@@ -307,7 +307,11 @@ def test_the_api_manifest_marks_the_functions_pynccl_calls_implemented():
     manifest = stock_image.api_manifest()
     assert all(manifest[name] for name in stock_image.CORE_FUNCTIONS)
     assert all(manifest[name] for name in stock_image.SGLANG_CORE_FUNCTIONS)
-    assert manifest["ncclCommSuspend"] is False and manifest["ncclCommResume"] is False
+    assert all(manifest[name] is True for name in (
+        "ncclCommSuspend", "ncclCommResume", "ncclRedOpCreatePreMulSum", "ncclRedOpDestroy",
+        "ncclCommRegister", "ncclCommDeregister", "ncclMemAlloc", "ncclMemFree",
+    ))
+    assert manifest["ncclCommGrow"] is False
     assert stock_image.architectures() == ["sm_120", "sm_121"]
 
 
@@ -395,8 +399,8 @@ def test_an_sglang_image_libsircl_can_run_passes_the_preflight_and_binding():
 @pytest.mark.parametrize("changes, arguments, message", [
     ({"sglang.nccl_so_path": False}, [], "does not select PyNccl's library with SGLANG_NCCL_SO_PATH"),
     ({"sglang.find_reads_nccl_so_path": False}, [], "does not select PyNccl's library with SGLANG_NCCL_SO_PATH"),
-    ({"sglang.pynccl_functions": [*SGLANG_FUNCTIONS, "ncclRedOpCreatePreMulSum"]}, [],
-     "binds ncclRedOpCreatePreMulSum, which libsircl exports only as a refusal"),
+    ({"sglang.pynccl_functions": [*SGLANG_FUNCTIONS, "ncclCommGrow"]}, [],
+     "binds ncclCommGrow, which libsircl exports only as a refusal"),
     ({"sglang.multinode": False}, [], "lack nnodes, node_rank, dist_init_addr"),
     ({"sglang.launch_server": False}, [], "no launch_server.py"),
     ({}, ["--tp-size", "4"], "the SGLang arguments set --tp-size"),
