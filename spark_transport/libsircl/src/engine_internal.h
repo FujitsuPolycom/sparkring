@@ -366,9 +366,10 @@ struct sccl_engine {
   int algorithm;
   sccl_CUfunction fn[SCCL_K_COUNT][SCCL_DT_COUNT];
   sccl_CUfunction fold[SCCL_FOLD_DTYPES][SCCL_FOLD_OPS];
+  sccl_CUfunction premul[SCCL_FOLD_DTYPES];
   pthread_mutex_t lock;
   sccl_CUstream last_stream;
-  int stopped, closing;
+  int stopped, closing, suspended, scratch_released;
   int lane_check_ms;
   int traffic_class;
   int kp_held;
@@ -411,6 +412,7 @@ struct sccl_engine {
   _Atomic uint64_t alltoall_calls, alltoall_ops, alltoall_bytes, alltoall_padded, gather_root_calls,
       scatter_root_calls;
   _Atomic uint64_t folds[SCCL_FOLD_DTYPES][SCCL_FOLD_OPS];
+  _Atomic uint64_t premul_ops;
   _Atomic uint64_t p2p_sends, p2p_recvs, p2p_exchanges, p2p_ops, p2p_bytes_sent, p2p_bytes_received;
   _Atomic uint64_t chain_ops[SCCL_DT_COUNT], chain_bytes;
   _Atomic uint64_t link_ops[SCCL_LINK_KINDS], link_bytes, link_staged, graph_staged;
@@ -432,6 +434,8 @@ SCCL_INTERNAL void put_error(char *err, size_t len, const char *format, ...)
 SCCL_INTERNAL int cuda_check(sccl_CUresult r, const char *what, char *err, size_t len);
 SCCL_INTERNAL int allocate(sccl_engine *e, char *err, size_t len);
 SCCL_INTERNAL void release_memory(sccl_engine *e);
+SCCL_INTERNAL void release_reclaimable_memory(sccl_engine *e, int release_scratch);
+SCCL_INTERNAL int restore_scratch_memory(sccl_engine *e, char *err, size_t len);
 SCCL_INTERNAL int reserve_retired(sccl_engine *e, char *err, size_t len);
 SCCL_INTERNAL ncclResult_t stage_buffer(sccl_engine *e, uint64_t bytes, int capturing, sccl_CUstream stream,
                                         sccl_CUdeviceptr *out, char *err, size_t len);

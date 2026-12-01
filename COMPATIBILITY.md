@@ -87,8 +87,13 @@ GB10 `sm_121`) launched through `runtime/common/stock_image.py` and
   disaggregation, memory saver, symmetric memory, MSCCL++, FlashInfer all-reduce
   fusion, and `--load-format instanttensor` are explicitly refused at preflight.
 - **`libsircl` API boundaries ([`spark_transport/libsircl/STATUS.md`](spark_transport/libsircl/STATUS.md))**:
-  36 of 73 NCCL 2.32.3 host functions are implemented; `ncclCommSuspend` /
-  `ncclCommResume` (vLLM sleep mode) and NCCL device-API communicators return
+  40 of 73 NCCL 2.32.3 host functions are implemented (including
+  `ncclCommSuspend` / `ncclCommResume`, `ncclRedOpCreatePreMulSum` /
+  `ncclRedOpDestroy`, tracked `ncclCommRegister` / `ncclCommDeregister`, and
+  `ncclMemAlloc` / `ncclMemFree`, verified on CPU/ASan and local RTX 5090 GPU
+  emulation; multi-Spark GB10 hardware sleep-mode verification pending); NCCL
+  device-API communicators and remaining host functions (shrink/grow, memory
+  stats, config-suffixed collectives, and parameter bindings) return
   `ncclInvalidUsage`. `ncclBroadcast` lacks a ring schedule (1.9–5.3 GB/s at
   256 MiB on 4–8 Sparks).
 - **`--ring-only` boundary**: Requires a direct-cable pair or closed cycle;

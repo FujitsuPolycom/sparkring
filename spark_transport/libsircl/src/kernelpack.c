@@ -31,6 +31,7 @@ typedef struct {
   sccl_CUmodule module, fold_module, links_module, p2p_module;
   sccl_CUfunction fn[SCCL_K_COUNT][SCCL_DT_COUNT][SCCL_KP_MAX_WORLD + 1];
   sccl_CUfunction fold[SCCL_FOLD_DTYPES][SCCL_FOLD_OPS];
+  sccl_CUfunction premul[SCCL_FOLD_DTYPES];
   sccl_CUfunction chain[SCCL_DT_COUNT][SCCL_CHAIN_MAX_UNROLL + 1];
   sccl_CUfunction link[SCCL_LINK_KINDS][SCCL_DT_COUNT][SCCL_CHAIN_MAX_UNROLL + 1];
   sccl_CUfunction ring_reduce_two_pass[SCCL_DT_COUNT][SCCL_CHAIN_MAX_UNROLL + 1];
@@ -126,6 +127,15 @@ int sccl_kp_load(sccl_CUcontext ctx) {
         snprintf(error_text, sizeof error_text, "fold pack has no entry %s: %s", name, sccl_cuda_result_text(r));
       }
     }
+  for (int d = 0; !failed && d < SCCL_FOLD_DTYPES; ++d) {
+    char name[64];
+    snprintf(name, sizeof name, "sircl_premul_d%d", d);
+    r = cu->ModuleGetFunction(&p->premul[d], p->fold_module, name);
+    if (r != SCCL_CUDA_SUCCESS) {
+      failed = 1;
+      snprintf(error_text, sizeof error_text, "fold pack has no entry %s: %s", name, sccl_cuda_result_text(r));
+    }
+  }
   if (!failed) {
     r = cu->ModuleLoadData(&p->links_module, sccl_links_fatbin);
     failed = r != SCCL_CUDA_SUCCESS;
@@ -272,6 +282,22 @@ int sccl_kp_fold_function(sccl_CUcontext ctx, int datatype, int op, sccl_CUfunct
   return 0;
 }
 
+int sccl_kp_premul_function(sccl_CUcontext ctx, int datatype, sccl_CUfunction *out) {
+  if (datatype < 0 || datatype >= SCCL_FOLD_DTYPES) {
+    snprintf(error_text, sizeof error_text, "no premul for datatype %d", datatype);
+    return -1;
+  }
+  pthread_mutex_lock(&lock);
+  loaded_pack *p = find(ctx);
+  if (p) *out = p->premul[datatype];
+  pthread_mutex_unlock(&lock);
+  if (!p) {
+    snprintf(error_text, sizeof error_text, "the kernel packs are not loaded in this context");
+    return -1;
+  }
+  return 0;
+}
+
 int sccl_kp_chain_function(sccl_CUcontext ctx, int dtype, int unroll, sccl_CUfunction *out) {
   if (dtype < 0 || dtype >= SCCL_DT_COUNT || unroll < 1 || unroll > SCCL_CHAIN_MAX_UNROLL) {
     snprintf(error_text, sizeof error_text, "no chain all-reduce for dtype %d, unroll %d", dtype, unroll);
@@ -400,6 +426,14 @@ sccl_CUresult sccl_kp_launch_fold(sccl_CUfunction function, uint64_t rows, int64
                                   int32_t world, unsigned grid, unsigned threads, sccl_CUstream stream) {
   const sccl_cuda *cu = sccl_cuda_get();
   void *params[] = {&rows, &pitch, &out, &count, &world};
+  return cu->LaunchKernel(function, grid, 1, 1, threads, 1, 1, 0, stream, params, NULL);
+}
+
+sccl_CUresult sccl_kp_launch_premul(sccl_CUfunction function, uint64_t in, uint64_t out, int64_t count,
+                                    uint64_t scalar_val, uint64_t scalar_ptr, int32_t is_device, unsigned grid,
+                                    unsigned threads, sccl_CUstream stream) {
+  const sccl_cuda *cu = sccl_cuda_get();
+  void *params[] = {&in, &out, &count, &scalar_val, &scalar_ptr, &is_device};
   return cu->LaunchKernel(function, grid, 1, 1, threads, 1, 1, 0, stream, params, NULL);
 }
 

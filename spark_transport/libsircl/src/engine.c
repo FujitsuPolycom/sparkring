@@ -221,6 +221,7 @@ int sccl_engine_create(sccl_bootstrap *bootstrap, int nranks, int rank, int posi
       for (int d = 0; d < SCCL_DT_COUNT; ++d) missing |= sccl_kp_function(ctx, k, d, nranks, &e->fn[k][d]);
     for (int d = 0; d < SCCL_FOLD_DTYPES; ++d)
       for (int o = 0; o < SCCL_FOLD_OPS; ++o) missing |= sccl_kp_fold_function(ctx, d, o, &e->fold[d][o]);
+    for (int d = 0; d < SCCL_FOLD_DTYPES; ++d) missing |= sccl_kp_premul_function(ctx, d, &e->premul[d]);
     for (int d = 0; d < SCCL_DT_COUNT; ++d)
       missing |= sccl_kp_chain_function(ctx, d, (int)e->shared.chain_unroll, &e->chain_fn[d]);
     for (int k = 0; k < SCCL_LINK_KINDS; ++k)
@@ -468,6 +469,151 @@ ncclResult_t sccl_engine_set_wait_regime(sccl_engine *e, const char *regime) {
 
 int sccl_engine_device(const sccl_engine *e) { return e ? e->device : -1; }
 int sccl_engine_position(const sccl_engine *e) { return e ? e->position : -1; }
+
+void sccl_engine_note_refused_op(sccl_engine *e) {
+  if (e) atomic_fetch_add_explicit(&e->refused_op, 1, memory_order_relaxed);
+}
+
+ncclResult_t sccl_engine_prepare_premul(sccl_engine *e, char *err, size_t len) {
+  if (!e) return ncclSuccess;
+  pthread_mutex_lock(&e->lock);
+  if (e->closing) {
+    pthread_mutex_unlock(&e->lock);
+    put_error(err, len, "ncclRedOpCreatePreMulSum: communicator is closing");
+    return ncclInvalidUsage;
+  }
+  if (e->premul[0]) {
+    pthread_mutex_unlock(&e->lock);
+    return ncclSuccess;
+  }
+  if (!cu) {
+    pthread_mutex_unlock(&e->lock);
+    put_error(err, len, "ncclRedOpCreatePreMulSum: CUDA driver is unavailable");
+    return ncclSystemError;
+  }
+  int pushed = 0;
+  sccl_CUcontext current = NULL;
+  if (cu->CtxGetCurrent(&current) != SCCL_CUDA_SUCCESS || current != e->ctx) {
+    if (cuda_check(cu->CtxPushCurrent(e->ctx), "ncclRedOpCreatePreMulSum: making the communicator's context current",
+                   err, len)) {
+      pthread_mutex_unlock(&e->lock);
+      return ncclUnhandledCudaError;
+    }
+    pushed = 1;
+  }
+  ncclResult_t result = ncclSuccess;
+  if (!e->kp_held) {
+    if (sccl_kp_load(e->ctx) != 0) {
+      put_error(err, len, "ncclRedOpCreatePreMulSum: %s", sccl_kp_error());
+      result = ncclUnhandledCudaError;
+    } else {
+      e->kp_held = 1;
+    }
+  }
+  for (int d = 0; result == ncclSuccess && d < SCCL_FOLD_DTYPES; ++d) {
+    if (sccl_kp_premul_function(e->ctx, d, &e->premul[d]) != 0) {
+      put_error(err, len, "ncclRedOpCreatePreMulSum: kernel pack lookup: %s", sccl_kp_error());
+      memset(e->premul, 0, sizeof e->premul);
+      result = ncclInternalError;
+    }
+  }
+  if (pushed) {
+    sccl_CUcontext popped;
+    cu->CtxPopCurrent(&popped);
+  }
+  pthread_mutex_unlock(&e->lock);
+  return result;
+}
+
+ncclResult_t sccl_engine_suspend(sccl_engine *e, int flags, char *err, size_t len) {
+  if (!e) return ncclSuccess;
+  if (!cu) {
+    put_error(err, len, "ncclCommSuspend: CUDA driver is unavailable");
+    return ncclSystemError;
+  }
+  pthread_mutex_lock(&e->lock);
+  if (e->closing) {
+    pthread_mutex_unlock(&e->lock);
+    put_error(err, len, "ncclCommSuspend: communicator is closing");
+    return ncclInvalidUsage;
+  }
+  if (__atomic_load_n(&e->suspended, __ATOMIC_ACQUIRE)) {
+    pthread_mutex_unlock(&e->lock);
+    put_error(err, len, "ncclCommSuspend: communicator is already suspended");
+    return ncclInvalidUsage;
+  }
+  int pushed = 0;
+  sccl_CUcontext current = NULL;
+  if (cu->CtxGetCurrent(&current) != SCCL_CUDA_SUCCESS || current != e->ctx) {
+    if (cuda_check(cu->CtxPushCurrent(e->ctx), "ncclCommSuspend: making the communicator's context current",
+                   err, len)) {
+      pthread_mutex_unlock(&e->lock);
+      return ncclUnhandledCudaError;
+    }
+    pushed = 1;
+  }
+  sccl_CUresult synced = cu->CtxSynchronize();
+  if (synced != SCCL_CUDA_SUCCESS) {
+    put_error(err, len, "ncclCommSuspend: synchronizing pending work failed: %s", sccl_cuda_result_text(synced));
+    if (pushed) {
+      sccl_CUcontext popped;
+      cu->CtxPopCurrent(&popped);
+    }
+    pthread_mutex_unlock(&e->lock);
+    return ncclUnhandledCudaError;
+  }
+  e->have_last = 0;
+  e->last_stream = NULL;
+  release_reclaimable_memory(e, (flags & NCCL_SUSPEND_MEM) != 0);
+  __atomic_store_n(&e->suspended, 1, __ATOMIC_RELEASE);
+  if (pushed) {
+    sccl_CUcontext popped;
+    cu->CtxPopCurrent(&popped);
+  }
+  pthread_mutex_unlock(&e->lock);
+  return ncclSuccess;
+}
+
+ncclResult_t sccl_engine_resume(sccl_engine *e, char *err, size_t len) {
+  if (!e) return ncclSuccess;
+  if (!cu) {
+    put_error(err, len, "ncclCommResume: CUDA driver is unavailable");
+    return ncclSystemError;
+  }
+  pthread_mutex_lock(&e->lock);
+  if (e->closing) {
+    pthread_mutex_unlock(&e->lock);
+    put_error(err, len, "ncclCommResume: communicator is closing");
+    return ncclInvalidUsage;
+  }
+  if (!__atomic_load_n(&e->suspended, __ATOMIC_ACQUIRE)) {
+    pthread_mutex_unlock(&e->lock);
+    put_error(err, len, "ncclCommResume: communicator is not suspended");
+    return ncclInvalidUsage;
+  }
+  int pushed = 0;
+  sccl_CUcontext current = NULL;
+  if (cu->CtxGetCurrent(&current) != SCCL_CUDA_SUCCESS || current != e->ctx) {
+    if (cuda_check(cu->CtxPushCurrent(e->ctx), "ncclCommResume: making the communicator's context current",
+                   err, len)) {
+      pthread_mutex_unlock(&e->lock);
+      return ncclUnhandledCudaError;
+    }
+    pushed = 1;
+  }
+  ncclResult_t result = ncclSuccess;
+  if (e->scratch_released && restore_scratch_memory(e, err, len) != 0) {
+    result = ncclUnhandledCudaError;
+  } else {
+    __atomic_store_n(&e->suspended, 0, __ATOMIC_RELEASE);
+  }
+  if (pushed) {
+    sccl_CUcontext popped;
+    cu->CtxPopCurrent(&popped);
+  }
+  pthread_mutex_unlock(&e->lock);
+  return result;
+}
 
 void sccl_engine_shutdown(sccl_engine *e) {
   if (!e) return;

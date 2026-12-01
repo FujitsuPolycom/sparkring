@@ -25,6 +25,7 @@ IMPLEMENTED = frozenset({
     "ncclReduce", "ncclBroadcast", "ncclBcast", "ncclAlltoAll", "ncclGather", "ncclScatter",
     "ncclSend", "ncclRecv", "ncclCommSplit", "ncclMemAlloc", "ncclMemFree", "ncclCommRegister",
     "ncclCommDeregister", "ncclCommWindowRegister", "ncclCommWindowDeregister", "ncclWinGetUserPtr",
+    "ncclCommSuspend", "ncclCommResume", "ncclRedOpCreatePreMulSum", "ncclRedOpDestroy",
 })
 
 
@@ -71,10 +72,8 @@ def signature(api: dict, name: str | None = None) -> str:
 # Outputs that an unimplemented function sets before it returns ncclInvalidUsage, by function and argument:
 # the statement. Handle, value and length outputs are zeroed (a NULL communicator or parameter handle, a zero
 # value, an all-zero unique id, which every init refuses), so a caller that ignores the refusal never reads
-# an uninitialized output. ncclRedOpCreatePreMulSum returns ncclNumOps, the first value that is not a
-# built-in op, so a caller that ignores the refusal and passes the op to a collective gets
-# ncclInvalidArgument from the collective, never a plain sum from a handle left at 0 (ncclSum). Buffers the
-# caller sizes (ncclParamGet's `out`, ncclGroupSimulateEnd's `simInfo`) are left as they are.
+# an uninitialized output. Buffers the caller sizes (ncclParamGet's `out`, ncclGroupSimulateEnd's `simInfo`)
+# are left as they are.
 def zeroed(name: str) -> str:
     return f"  if ({name}) memset({name}, 0, sizeof(*{name}));\n"
 
@@ -88,7 +87,6 @@ ZEROED_OUTPUTS = {
 }
 REFUSED_OUTPUTS = {
     **{function: {name: zeroed(name) for name in names} for function, names in ZEROED_OUTPUTS.items()},
-    "ncclRedOpCreatePreMulSum": {"op": "  if (op) *op = (ncclRedOp_t)ncclNumOps;\n"},
 }
 
 

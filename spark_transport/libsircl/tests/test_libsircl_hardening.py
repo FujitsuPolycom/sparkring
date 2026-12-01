@@ -52,6 +52,11 @@ int sccl_kp_fold_function(sccl_CUcontext ctx, int datatype, int op, sccl_CUfunct
   *out = (sccl_CUfunction)&dummy_fn_tok;
   return 0;
 }
+int sccl_kp_premul_function(sccl_CUcontext ctx, int datatype, sccl_CUfunction *out) {
+  (void)ctx; (void)datatype;
+  *out = (sccl_CUfunction)&dummy_fn_tok;
+  return 0;
+}
 int sccl_kp_chain_function(sccl_CUcontext ctx, int dtype, int unroll, sccl_CUfunction *out) {
   (void)ctx; (void)dtype; (void)unroll;
   *out = (sccl_CUfunction)&dummy_fn_tok;
@@ -98,6 +103,10 @@ sccl_CUresult sccl_kp_launch_scatter(sccl_CUfunction f, const sccl_scatter_args 
 sccl_CUresult sccl_kp_launch_fold(sccl_CUfunction f, uint64_t r, int64_t p, uint64_t o,
                                   int64_t c, int32_t w, unsigned g, unsigned t, sccl_CUstream s) {
   (void)f; (void)r; (void)p; (void)o; (void)c; (void)w; (void)g; (void)t; (void)s; return 0;
+}
+sccl_CUresult sccl_kp_launch_premul(sccl_CUfunction f, uint64_t in, uint64_t out, int64_t c,
+                                    uint64_t sv, uint64_t sp, int32_t is_dev, unsigned g, unsigned t, sccl_CUstream s) {
+  (void)f; (void)in; (void)out; (void)c; (void)sv; (void)sp; (void)is_dev; (void)g; (void)t; (void)s; return 0;
 }
 sccl_CUresult sccl_kp_launch_chain(sccl_CUfunction f, const sccl_chain_args *a,
                                    unsigned g, unsigned t, sccl_CUstream s) {

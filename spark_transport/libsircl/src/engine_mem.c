@@ -205,6 +205,78 @@ SCCL_INTERNAL void release_memory(sccl_engine *e) {
   }
   e->counters = e->arrival = e->scratch[0] = e->scratch[1] = e->chain_counters = 0;
   e->host = NULL;
+  e->stage_bytes = 0;
+  e->scratch_released = 0;
+}
+
+/* Free reclaimable device staging buffers while the communicator is suspended (caller holds e->lock,
+ * e->ctx is current, and pending eager work has already been synchronized). If a CUDA graph was ever
+ * captured without stream-ordered graph staging, eager staging buffers may be referenced by captured
+ * graphs and are kept; likewise scratch buffers are only released when NCCL_SUSPEND_MEM is requested
+ * and no CUDA graph was ever captured. */
+SCCL_INTERNAL void release_reclaimable_memory(sccl_engine *e, int release_scratch) {
+  if (!cu) return;
+  int captured = __atomic_load_n(&e->ever_captured, __ATOMIC_ACQUIRE);
+  if (!captured || e->shared.graph_staging) {
+    if (e->stage) {
+      cu->MemFree(e->stage);
+      __atomic_store_n(&e->stage, (sccl_CUdeviceptr)0, __ATOMIC_RELEASE);
+    }
+    e->stage_bytes = 0;
+    for (int i = 0; i < e->retired; ++i)
+      if (e->retired_stage[i]) cu->MemFree(e->retired_stage[i]);
+    free(e->retired_stage);
+    e->retired_stage = NULL;
+    __atomic_store_n(&e->retired, 0, __ATOMIC_RELEASE);
+    e->retired_room = 0;
+    for (int d = 0; d < 2; ++d)
+      for (int p = 0; p < e->world && p < MAX_WORLD; ++p) {
+        p2p_channel *ch = &e->p2p_ch[d][p];
+        if (ch->stage) {
+          cu->MemFree(ch->stage);
+          ch->stage = 0;
+        }
+        ch->stage_bytes = 0;
+      }
+  }
+  if (release_scratch && !captured && e->world > 1) {
+    for (int i = 0; i < 2; ++i)
+      if (e->scratch[i]) {
+        cu->MemFree(e->scratch[i]);
+        e->scratch[i] = 0;
+      }
+    if (e->link_scratch) {
+      cu->MemFree(e->link_scratch);
+      e->link_scratch = 0;
+    }
+    e->scratch_released = 1;
+  }
+}
+
+/* Re-allocate fixed scratch buffers that release_reclaimable_memory freed under NCCL_SUSPEND_MEM
+ * (caller holds e->lock and e->ctx is current). Rolls back partial allocations on failure. */
+SCCL_INTERNAL int restore_scratch_memory(sccl_engine *e, char *err, size_t len) {
+  if (!e->scratch_released || e->world <= 1) {
+    e->scratch_released = 0;
+    return 0;
+  }
+  sccl_CUdeviceptr s0 = 0, s1 = 0, ls = 0;
+  int need_link = e->link_on && e->shared.scatter_schedule != SCHEDULE_PIECES;
+  if ((!e->scratch[0] && cuda_check(cu->MemAlloc(&s0, e->shared.slot_bytes), "restoring scratch[0]", err, len)) ||
+      (!e->scratch[1] &&
+       cuda_check(cu->MemAlloc(&s1, e->shared.slot_bytes * (uint64_t)e->world), "restoring scratch[1]", err, len)) ||
+      (need_link && !e->link_scratch &&
+       cuda_check(cu->MemAlloc(&ls, e->shared.link_tile), "restoring link scratch", err, len))) {
+    if (ls) cu->MemFree(ls);
+    if (s1) cu->MemFree(s1);
+    if (s0) cu->MemFree(s0);
+    return -1;
+  }
+  if (s0) e->scratch[0] = s0;
+  if (s1) e->scratch[1] = s1;
+  if (ls) e->link_scratch = ls;
+  e->scratch_released = 0;
+  return 0;
 }
 
 
@@ -271,6 +343,8 @@ SCCL_INTERNAL ncclResult_t stage_buffer(sccl_engine *e, uint64_t bytes, int capt
 
 
 ncclResult_t sccl_engine_mem_alloc(void **ptr, size_t size, char *err, size_t len) {
+  *ptr = NULL;
+  if (size == 0) return ncclSuccess;
   cu = sccl_cuda_get();
   if (!cu) {
     put_error(err, len, "ncclMemAlloc: %s", sccl_cuda_error());
@@ -278,11 +352,11 @@ ncclResult_t sccl_engine_mem_alloc(void **ptr, size_t size, char *err, size_t le
   }
   sccl_CUcontext ctx = NULL;
   if (cu->CtxGetCurrent(&ctx) != SCCL_CUDA_SUCCESS || !ctx) {
-    put_error(err, len, "ncclMemAlloc: no current CUDA context: select the device (cudaSetDevice) first");
-    return ncclInvalidUsage;
+    ctx = sccl_engine_device_context(err, len);
+    if (!ctx) return ncclInvalidUsage;
   }
   sccl_CUdeviceptr memory = 0;
-  if (cuda_check(cu->MemAlloc(&memory, size ? size : 1), "ncclMemAlloc", err, len)) return ncclUnhandledCudaError;
+  if (cuda_check(cu->MemAlloc(&memory, size), "ncclMemAlloc", err, len)) return ncclUnhandledCudaError;
   *ptr = (void *)(uintptr_t)memory;
   return ncclSuccess;
 }

@@ -20,7 +20,19 @@
 #include <string.h>
 #include <time.h>
 
-enum comm_state { INIT, READY, FINALIZED, REVOKED, FAILED };
+enum comm_state { INIT, READY, SUSPENDED, FINALIZED, REVOKED, FAILED };
+typedef struct sccl_reg_entry {
+  struct sccl_reg_entry *next;
+  void *buff;
+  size_t size;
+  int flags;
+  int is_window;
+} sccl_reg_entry;
+typedef struct sccl_redop_entry {
+  struct sccl_redop_entry *next;
+  ncclRedOp_t op;
+  sccl_premul_op desc;
+} sccl_redop_entry;
 struct ncclComm {
   struct ncclComm *next;
   int nranks, rank, device, blocking, refs, worker_started;
@@ -35,10 +47,14 @@ struct ncclComm {
   pthread_mutex_t error_lock;    /* an error published after the status (publish_error) with its text */
   int quiesced;                  /* the close ran (ncclCommFinalize, or ncclCommDestroy); under close_lock */
   int close_result;              /* its result, returned again by a repeated ncclCommFinalize or destroy */
-  pthread_mutex_t close_lock;    /* held across the close, so a concurrent second close waits for its result */
+  pthread_mutex_t close_lock;    /* held across suspend/resume/close transitions */
+  pthread_mutex_t reg_lock;      /* protects regs and redops */
+  sccl_reg_entry *regs;
+  sccl_redop_entry *redops;
   uint64_t serial;               /* creation number in this process: tells a reused address apart */
   atomic_int state, error, grouped, cancelled;
 };
+static atomic_int next_redop_id = ncclNumOps;
 static pthread_mutex_t registry_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t registry_idle = PTHREAD_COND_INITIALIZER;
 static struct ncclComm *registry;
@@ -172,7 +188,7 @@ ncclResult_t sccl_unsupported(const char *name) {
 const char *sirclGetInfo(void) {
   return "{\"library\":\"libsircl\",\"version\":\"" LIBSIRCL_VERSION "\",\"collectives\":{\"all_reduce\":"
          "\"every datatype\",\"reduce_scatter\":\"every datatype\",\"reduce\":\"every datatype\","
-         "\"ops\":[\"sum\",\"prod\",\"max\",\"min\",\"avg\"],\"transport_reductions\":[\"float16/sum\","
+         "\"ops\":[\"sum\",\"prod\",\"max\",\"min\",\"avg\",\"premul_sum\"],\"transport_reductions\":[\"float16/sum\","
          "\"bfloat16/sum\",\"float32/sum\"],\"all_gather\":\"every datatype\",\"broadcast\":"
          "\"every datatype\",\"all_to_all\":\"every datatype\",\"gather\":\"every datatype\",\"scatter\":"
          "\"every datatype\",\"send_recv\":\"two-rank communicators, a rank to itself, and point-to-point "
@@ -404,6 +420,7 @@ static ncclResult_t init_rank(ncclComm_t *out, int nranks, ncclUniqueId id, int 
   if (!comm) return creation_failed(ncclSystemError, "communicator allocation failed");
   pthread_mutex_init(&comm->error_lock, NULL);
   pthread_mutex_init(&comm->close_lock, NULL);
+  pthread_mutex_init(&comm->reg_lock, NULL);
   comm->nranks = nranks; comm->rank = rank; comm->blocking = blocking;
   comm->bootstrap_only = bootstrap_only; comm->ctx = ctx; comm->position = position;
   memcpy(comm->id, id.internal, 128);
@@ -814,48 +831,298 @@ ncclResult_t ncclMemFree(void *ptr) {
   return result == ncclSuccess ? result : fail(result, message);
 }
 
-/* Buffer and window registration are hints libsircl accepts without work: its collectives move data
- * through the session's own pinned arena, whatever the buffer. A buffer handle and a window are the
- * buffer's address; deregistration accepts them. ncclWinGetUserPtr returns the address. */
-static ncclResult_t known(ncclComm_t handle, const char *what) {
+/* Per-communicator buffer/window registration and custom reduction op tables. Every registration returns an
+ * opaque heap handle validated against the communicator's own table; invalid, foreign, NULL, or already-
+ * deregistered handles return ncclInvalidArgument, and any entries remaining at communicator destruction or
+ * library unload are freed cleanly. */
+static void free_comm_tables(struct ncclComm *comm) {
+  pthread_mutex_lock(&comm->reg_lock);
+  sccl_reg_entry *reg = comm->regs;
+  comm->regs = NULL;
+  sccl_redop_entry *op = comm->redops;
+  comm->redops = NULL;
+  pthread_mutex_unlock(&comm->reg_lock);
+  while (reg) {
+    sccl_reg_entry *next = reg->next;
+    free(reg);
+    reg = next;
+  }
+  while (op) {
+    sccl_redop_entry *next = op->next;
+    free(op);
+    op = next;
+  }
+}
+
+static ncclResult_t check_ready_for_api(struct ncclComm *comm, const char *what, char *message, size_t len) {
+  ncclResult_t result = (ncclResult_t)atomic_load(&comm->error);
+  if (result != ncclSuccess) {
+    char text[sizeof comm->error_message] = "initialization in progress";
+    if (result != ncclInProgress) read_error(comm, text, sizeof text);
+    snprintf(message, len, "%s: communicator is not ready: %s", what, text);
+    return result == ncclInProgress ? ncclInvalidUsage : result;
+  }
+  int state = atomic_load(&comm->state);
+  if (state == SUSPENDED) {
+    snprintf(message, len, "%s: communicator is suspended; call ncclCommResume first", what);
+    return ncclInvalidUsage;
+  }
+  if (state != READY) {
+    snprintf(message, len, "%s: communicator is finalized or revoked", what);
+    return ncclInvalidUsage;
+  }
+  return ncclSuccess;
+}
+
+static ncclResult_t register_buffer(ncclComm_t handle_comm, void *buff, size_t size, int flags, int is_window,
+                                    void **out_handle, const char *what) {
   CHECK_PROCESS();
-  struct ncclComm *comm = acquire(handle);
+  if (!out_handle) {
+    char message[128];
+    snprintf(message, sizeof message, "%s: handle output is NULL", what);
+    return fail(ncclInvalidArgument, message);
+  }
+  *out_handle = NULL;
+  struct ncclComm *comm = acquire(handle_comm);
   if (!comm) {
     char message[128];
     snprintf(message, sizeof message, "%s: unknown communicator handle", what);
     return fail(ncclInvalidArgument, message);
   }
+  char message[512] = {0};
+  ncclResult_t result = check_ready_for_api(comm, what, message, sizeof message);
+  if (result == ncclSuccess && !buff) {
+    snprintf(message, sizeof message, "%s: buffer is NULL", what);
+    result = ncclInvalidArgument;
+  }
+  if (result == ncclSuccess && size == 0) {
+    snprintf(message, sizeof message, "%s: size must be positive", what);
+    result = ncclInvalidArgument;
+  }
+  if (result == ncclSuccess && is_window) {
+    int valid = NCCL_WIN_COLL_SYMMETRIC | NCCL_WIN_STRICT_ORDERING | NCCL_WIN_GIN_ONLY | NCCL_WIN_CFT_COUNTED;
+    if (flags & ~valid) {
+      snprintf(message, sizeof message, "%s: unsupported window flags 0x%x", what, (unsigned)flags);
+      result = ncclInvalidArgument;
+    }
+  }
+  if (result != ncclSuccess) {
+    release(comm);
+    return fail(result, message);
+  }
+  sccl_reg_entry *entry = calloc(1, sizeof(*entry));
+  if (!entry) {
+    release(comm);
+    snprintf(message, sizeof message, "%s: out of memory", what);
+    return fail(ncclSystemError, message);
+  }
+  entry->buff = buff;
+  entry->size = size;
+  entry->flags = flags;
+  entry->is_window = is_window;
+  pthread_mutex_lock(&comm->reg_lock);
+  entry->next = comm->regs;
+  comm->regs = entry;
+  pthread_mutex_unlock(&comm->reg_lock);
+  *out_handle = entry;
   release(comm);
   return ncclSuccess;
 }
+
+static ncclResult_t deregister_buffer(ncclComm_t handle_comm, void *handle, int is_window, const char *what) {
+  CHECK_PROCESS();
+  struct ncclComm *comm = acquire(handle_comm);
+  if (!comm) {
+    char message[128];
+    snprintf(message, sizeof message, "%s: unknown communicator handle", what);
+    return fail(ncclInvalidArgument, message);
+  }
+  if (!handle) {
+    release(comm);
+    char message[128];
+    snprintf(message, sizeof message, "%s: handle is NULL", what);
+    return fail(ncclInvalidArgument, message);
+  }
+  if (atomic_load(&comm->state) == INIT) {
+    release(comm);
+    char message[128];
+    snprintf(message, sizeof message, "%s: communicator initialization is still in progress", what);
+    return fail(ncclInvalidUsage, message);
+  }
+  sccl_reg_entry *found = NULL;
+  pthread_mutex_lock(&comm->reg_lock);
+  for (sccl_reg_entry **link = &comm->regs; *link; link = &(*link)->next) {
+    if (*link == (sccl_reg_entry *)handle && (*link)->is_window == is_window) {
+      found = *link;
+      *link = found->next;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&comm->reg_lock);
+  release(comm);
+  if (!found) {
+    char message[160];
+    snprintf(message, sizeof message, "%s: unknown, foreign, or already-deregistered handle", what);
+    return fail(ncclInvalidArgument, message);
+  }
+  free(found);
+  return ncclSuccess;
+}
+
 ncclResult_t ncclCommRegister(const ncclComm_t comm, void *buff, size_t size, void **handle) {
-  (void)size;
-  if (!handle) return fail(ncclInvalidArgument, "ncclCommRegister: handle output is NULL");
-  ncclResult_t result = known(comm, "ncclCommRegister");
-  if (result == ncclSuccess) *handle = buff;
-  return result;
+  return register_buffer((ncclComm_t)comm, buff, size, 0, 0, handle, "ncclCommRegister");
 }
 ncclResult_t ncclCommDeregister(const ncclComm_t comm, void *handle) {
-  (void)handle;
-  return known(comm, "ncclCommDeregister");
+  return deregister_buffer((ncclComm_t)comm, handle, 0, "ncclCommDeregister");
 }
 ncclResult_t ncclCommWindowRegister(ncclComm_t comm, void *buff, size_t size, ncclWindow_t *win, int winFlags) {
-  (void)size;
-  (void)winFlags;
-  if (!win) return fail(ncclInvalidArgument, "ncclCommWindowRegister: window output is NULL");
-  ncclResult_t result = known(comm, "ncclCommWindowRegister");
-  if (result == ncclSuccess) *win = (ncclWindow_t)buff;
+  void *raw = NULL;
+  ncclResult_t result = register_buffer(comm, buff, size, winFlags, 1, win ? &raw : NULL, "ncclCommWindowRegister");
+  if (win) *win = (ncclWindow_t)raw;
   return result;
 }
 ncclResult_t ncclCommWindowDeregister(ncclComm_t comm, ncclWindow_t win) {
-  (void)win;
-  return known(comm, "ncclCommWindowDeregister");
+  return deregister_buffer(comm, (void *)win, 1, "ncclCommWindowDeregister");
 }
-ncclResult_t ncclWinGetUserPtr(ncclComm_t comm, ncclWindow_t win, void **outUserPtr) {
+ncclResult_t ncclWinGetUserPtr(ncclComm_t handle_comm, ncclWindow_t win, void **outUserPtr) {
+  CHECK_PROCESS();
   if (!outUserPtr) return fail(ncclInvalidArgument, "ncclWinGetUserPtr: pointer output is NULL");
-  ncclResult_t result = known(comm, "ncclWinGetUserPtr");
-  if (result == ncclSuccess) *outUserPtr = (void *)win;
-  return result;
+  *outUserPtr = NULL;
+  struct ncclComm *comm = acquire(handle_comm);
+  if (!comm) return fail(ncclInvalidArgument, "ncclWinGetUserPtr: unknown communicator handle");
+  if (!win) {
+    release(comm);
+    return fail(ncclInvalidArgument, "ncclWinGetUserPtr: window handle is NULL");
+  }
+  void *ptr = NULL;
+  int found = 0;
+  pthread_mutex_lock(&comm->reg_lock);
+  for (sccl_reg_entry *entry = comm->regs; entry; entry = entry->next) {
+    if (entry == (sccl_reg_entry *)win && entry->is_window) {
+      ptr = entry->buff;
+      found = 1;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&comm->reg_lock);
+  release(comm);
+  if (!found) return fail(ncclInvalidArgument, "ncclWinGetUserPtr: unknown or deregistered window handle");
+  *outUserPtr = ptr;
+  return ncclSuccess;
+}
+
+ncclResult_t ncclRedOpCreatePreMulSum(ncclRedOp_t *op, void *scalar, ncclDataType_t datatype,
+                                      ncclScalarResidence_t residence, ncclComm_t handle) {
+  CHECK_PROCESS();
+  if (op) *op = (ncclRedOp_t)ncclNumOps;
+  if (!op) return fail(ncclInvalidArgument, "ncclRedOpCreatePreMulSum: op output is NULL");
+  if (!scalar) return fail(ncclInvalidArgument, "ncclRedOpCreatePreMulSum: scalar pointer is NULL");
+  size_t item = sccl_engine_type_size(datatype);
+  if (!item) return fail(ncclInvalidArgument, "ncclRedOpCreatePreMulSum: invalid datatype");
+  if (residence != ncclScalarDevice && residence != ncclScalarHostImmediate)
+    return fail(ncclInvalidArgument, "ncclRedOpCreatePreMulSum: invalid scalar residence");
+  struct ncclComm *comm = acquire(handle);
+  if (!comm) return fail(ncclInvalidArgument, "ncclRedOpCreatePreMulSum: unknown communicator handle");
+  char message[512] = {0};
+  ncclResult_t result = check_ready_for_api(comm, "ncclRedOpCreatePreMulSum", message, sizeof message);
+  if (result == ncclSuccess && comm->engine)
+    result = sccl_engine_prepare_premul(comm->engine, message, sizeof message);
+  if (result != ncclSuccess) {
+    release(comm);
+    return fail(result, message);
+  }
+  int id = atomic_fetch_add(&next_redop_id, 1);
+  if (id < (int)ncclNumOps || id >= (int)ncclMaxRedOp) {
+    release(comm);
+    return fail(ncclSystemError, "ncclRedOpCreatePreMulSum: custom reduction op handle space exhausted");
+  }
+  sccl_redop_entry *entry = calloc(1, sizeof(*entry));
+  if (!entry) {
+    release(comm);
+    return fail(ncclSystemError, "ncclRedOpCreatePreMulSum: out of memory");
+  }
+  entry->op = (ncclRedOp_t)id;
+  entry->desc.datatype = datatype;
+  entry->desc.is_device = (residence == ncclScalarDevice);
+  if (residence == ncclScalarHostImmediate) {
+    uint64_t bits = 0;
+    memcpy(&bits, scalar, item);
+    entry->desc.scalar_bits = bits;
+  } else {
+    entry->desc.scalar_ptr = (uint64_t)(uintptr_t)scalar;
+  }
+  pthread_mutex_lock(&comm->reg_lock);
+  entry->next = comm->redops;
+  comm->redops = entry;
+  pthread_mutex_unlock(&comm->reg_lock);
+  *op = entry->op;
+  release(comm);
+  return ncclSuccess;
+}
+
+ncclResult_t ncclRedOpDestroy(ncclRedOp_t op, ncclComm_t handle) {
+  CHECK_PROCESS();
+  struct ncclComm *comm = acquire(handle);
+  if (!comm) return fail(ncclInvalidArgument, "ncclRedOpDestroy: unknown communicator handle");
+  if ((int)op < (int)ncclNumOps || (int)op >= (int)ncclMaxRedOp) {
+    release(comm);
+    return fail(ncclInvalidArgument, "ncclRedOpDestroy: built-in or out-of-range reduction op");
+  }
+  if (atomic_load(&comm->state) == INIT) {
+    release(comm);
+    return fail(ncclInvalidUsage, "ncclRedOpDestroy: communicator initialization is still in progress");
+  }
+  sccl_redop_entry *found = NULL;
+  pthread_mutex_lock(&comm->reg_lock);
+  for (sccl_redop_entry **link = &comm->redops; *link; link = &(*link)->next) {
+    if ((*link)->op == op) {
+      found = *link;
+      *link = found->next;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&comm->reg_lock);
+  release(comm);
+  if (!found)
+    return fail(ncclInvalidArgument, "ncclRedOpDestroy: unknown, foreign, or already-destroyed reduction op");
+  free(found);
+  return ncclSuccess;
+}
+
+/* Resolve `op` on `comm`: built-in ops leave *is_premul = 0; valid PreMulSum ops snapshot their descriptor
+ * into *out_premul and set *is_premul = 1; unknown, destroyed, foreign, or datatype-mismatched custom ops
+ * return ncclInvalidArgument and increment the engine's refused_op counter. */
+static ncclResult_t resolve_redop(struct ncclComm *comm, const char *what, ncclDataType_t datatype, ncclRedOp_t op,
+                                  sccl_premul_op *out_premul, int *is_premul, char *message, size_t len) {
+  *is_premul = 0;
+  if ((int)op >= 0 && (int)op < (int)ncclNumOps) return ncclSuccess;
+  int found = 0;
+  sccl_premul_op desc;
+  memset(&desc, 0, sizeof desc);
+  pthread_mutex_lock(&comm->reg_lock);
+  for (sccl_redop_entry *entry = comm->redops; entry; entry = entry->next) {
+    if (entry->op == op) {
+      desc = entry->desc;
+      found = 1;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&comm->reg_lock);
+  if (!found) {
+    sccl_engine_note_refused_op(comm->engine);
+    snprintf(message, len, "%s: reduction op %d is unknown, destroyed, or belongs to another communicator", what,
+             (int)op);
+    return ncclInvalidArgument;
+  }
+  if (desc.datatype != datatype) {
+    sccl_engine_note_refused_op(comm->engine);
+    snprintf(message, len, "%s: PreMulSum op %d datatype %d does not match collective datatype %d", what, (int)op,
+             (int)desc.datatype, (int)datatype);
+    return ncclInvalidArgument;
+  }
+  *out_premul = desc;
+  *is_premul = 1;
+  return ncclSuccess;
 }
 ncclResult_t ncclCommUserRank(ncclComm_t comm, int *out) { return query(comm, out, 1); }
 ncclResult_t ncclCommCuDevice(ncclComm_t comm, int *out) { return query(comm, out, 2); }
@@ -889,7 +1156,12 @@ static ncclResult_t collective_ready(struct ncclComm *comm, const char *what, nc
     snprintf(message, len, "%s: communicator is not ready: %s", what, text);
     return result == ncclInProgress ? ncclInvalidUsage : result;
   }
-  if (atomic_load(&comm->state) != READY) {
+  int state = atomic_load(&comm->state);
+  if (state == SUSPENDED) {
+    snprintf(message, len, "%s: communicator is suspended; call ncclCommResume first", what);
+    return ncclInvalidUsage;
+  }
+  if (state != READY) {
     snprintf(message, len, "%s: communicator is finalized or revoked", what);
     return ncclInvalidUsage;
   }
@@ -937,10 +1209,14 @@ ncclResult_t ncclAllReduce(const void *sendbuff, void *recvbuff, size_t count, n
   struct ncclComm *comm = acquire(handle);
   if (!comm) return refuse(ncclInvalidArgument, "ncclAllReduce: unknown communicator handle");
   char message[512] = {0};
+  sccl_premul_op premul;
+  int is_premul = 0;
   ncclResult_t result = collective_enqueue_ready(comm, stream, "ncclAllReduce", datatype, op, message, sizeof message);
   if (result == ncclSuccess)
-    result = sccl_engine_allreduce(comm->engine, sendbuff, recvbuff, count, datatype, op, stream, message,
-                                   sizeof message);
+    result = resolve_redop(comm, "ncclAllReduce", datatype, op, &premul, &is_premul, message, sizeof message);
+  if (result == ncclSuccess)
+    result = sccl_engine_allreduce(comm->engine, sendbuff, recvbuff, count, datatype, op,
+                                   is_premul ? &premul : NULL, stream, message, sizeof message);
   release(comm);
   return result == ncclSuccess ? result : refuse(result, message);
 }
@@ -965,10 +1241,14 @@ ncclResult_t ncclReduce(const void *sendbuff, void *recvbuff, size_t count, nccl
   struct ncclComm *comm = acquire(handle);
   if (!comm) return refuse(ncclInvalidArgument, "ncclReduce: unknown communicator handle");
   char message[512] = {0};
+  sccl_premul_op premul;
+  int is_premul = 0;
   ncclResult_t result = collective_enqueue_ready(comm, stream, "ncclReduce", datatype, op, message, sizeof message);
   if (result == ncclSuccess)
-    result = sccl_engine_reduce(comm->engine, sendbuff, recvbuff, count, datatype, op, root, stream, message,
-                                sizeof message);
+    result = resolve_redop(comm, "ncclReduce", datatype, op, &premul, &is_premul, message, sizeof message);
+  if (result == ncclSuccess)
+    result = sccl_engine_reduce(comm->engine, sendbuff, recvbuff, count, datatype, op,
+                                is_premul ? &premul : NULL, root, stream, message, sizeof message);
   release(comm);
   return result == ncclSuccess ? result : refuse(result, message);
 }
@@ -998,10 +1278,14 @@ ncclResult_t ncclReduceScatter(const void *sendbuff, void *recvbuff, size_t recv
   struct ncclComm *comm = acquire(handle);
   if (!comm) return refuse(ncclInvalidArgument, "ncclReduceScatter: unknown communicator handle");
   char message[512] = {0};
+  sccl_premul_op premul;
+  int is_premul = 0;
   ncclResult_t result = collective_enqueue_ready(comm, stream, "ncclReduceScatter", datatype, op, message, sizeof message);
   if (result == ncclSuccess)
-    result = sccl_engine_reducescatter(comm->engine, sendbuff, recvbuff, recvcount, datatype, op, stream, message,
-                                       sizeof message);
+    result = resolve_redop(comm, "ncclReduceScatter", datatype, op, &premul, &is_premul, message, sizeof message);
+  if (result == ncclSuccess)
+    result = sccl_engine_reducescatter(comm->engine, sendbuff, recvbuff, recvcount, datatype, op,
+                                       is_premul ? &premul : NULL, stream, message, sizeof message);
   release(comm);
   return result == ncclSuccess ? result : refuse(result, message);
 }
@@ -1134,7 +1418,7 @@ static ncclResult_t quiesce_locked(struct ncclComm *comm, const char *call) {
   int state = atomic_load(&comm->state);
   if (state == INIT) return ncclSuccess;
   comm->quiesced = 1;
-  if (state == READY) atomic_compare_exchange_strong(&comm->state, &state, FINALIZED);
+  if (state == READY || state == SUSPENDED) atomic_compare_exchange_strong(&comm->state, &state, FINALIZED);
   char message[700] = {0};
   ncclResult_t result = (ncclResult_t)atomic_load(&comm->error);
   if (result != ncclSuccess) read_error(comm, message, sizeof message);
@@ -1192,10 +1476,97 @@ static ncclResult_t quiesce_locked(struct ncclComm *comm, const char *call) {
   return result;
 }
 
+ncclResult_t ncclCommSuspend(ncclComm_t handle, int flags) {
+  CHECK_PROCESS();
+  if (flags & ~NCCL_SUSPEND_MEM)
+    return fail(ncclInvalidArgument, "ncclCommSuspend: unsupported suspend flags (expected 0 or NCCL_SUSPEND_MEM)");
+  struct ncclComm *comm = acquire(handle);
+  if (!comm) return fail(ncclInvalidArgument, "ncclCommSuspend: unknown communicator handle");
+  char message[512] = {0};
+  ncclResult_t result = ncclSuccess;
+  pthread_mutex_lock(&comm->close_lock);
+  ncclResult_t err = (ncclResult_t)atomic_load(&comm->error);
+  if (err != ncclSuccess) {
+    char text[sizeof comm->error_message] = "initialization in progress";
+    if (err != ncclInProgress) read_error(comm, text, sizeof text);
+    snprintf(message, sizeof message, "ncclCommSuspend: communicator is not ready: %s", text);
+    result = err == ncclInProgress ? ncclInvalidUsage : err;
+  } else {
+    if (comm->engine) {
+      ncclResult_t failure = sccl_engine_async_error(comm->engine, message, sizeof message);
+      if (failure != ncclSuccess) {
+        if (publish_error(comm, failure, message)) atomic_store(&comm->state, FAILED);
+        result = (ncclResult_t)atomic_load(&comm->error);
+        read_error(comm, message, sizeof message);
+      }
+    }
+    if (result == ncclSuccess) {
+      int state = atomic_load(&comm->state);
+      if (state == SUSPENDED) {
+        snprintf(message, sizeof message, "ncclCommSuspend: communicator is already suspended");
+        result = ncclInvalidUsage;
+      } else if (state != READY) {
+        snprintf(message, sizeof message, "ncclCommSuspend: communicator is not ready");
+        result = ncclInvalidUsage;
+      } else if (!atomic_compare_exchange_strong(&comm->state, &state, SUSPENDED)) {
+        snprintf(message, sizeof message, "ncclCommSuspend: communicator state changed concurrently");
+        result = ncclInvalidUsage;
+      } else if (comm->engine) {
+        result = sccl_engine_suspend(comm->engine, flags, message, sizeof message);
+        if (result != ncclSuccess) {
+          int expected = SUSPENDED;
+          atomic_compare_exchange_strong(&comm->state, &expected, READY);
+        }
+      }
+    }
+  }
+  pthread_mutex_unlock(&comm->close_lock);
+  release(comm);
+  return result == ncclSuccess ? result : fail(result, message);
+}
+
+ncclResult_t ncclCommResume(ncclComm_t handle) {
+  CHECK_PROCESS();
+  struct ncclComm *comm = acquire(handle);
+  if (!comm) return fail(ncclInvalidArgument, "ncclCommResume: unknown communicator handle");
+  char message[512] = {0};
+  ncclResult_t result = ncclSuccess;
+  pthread_mutex_lock(&comm->close_lock);
+  ncclResult_t err = (ncclResult_t)atomic_load(&comm->error);
+  if (err != ncclSuccess) {
+    char text[sizeof comm->error_message] = "initialization in progress";
+    if (err != ncclInProgress) read_error(comm, text, sizeof text);
+    snprintf(message, sizeof message, "ncclCommResume: communicator is not ready: %s", text);
+    result = err == ncclInProgress ? ncclInvalidUsage : err;
+  } else {
+    int state = atomic_load(&comm->state);
+    if (state != SUSPENDED) {
+      snprintf(message, sizeof message, "ncclCommResume: communicator is not suspended");
+      result = ncclInvalidUsage;
+    } else {
+      if (comm->engine) result = sccl_engine_resume(comm->engine, message, sizeof message);
+      if (result == ncclSuccess) {
+        int expected = SUSPENDED;
+        if (!atomic_compare_exchange_strong(&comm->state, &expected, READY)) {
+          snprintf(message, sizeof message, "ncclCommResume: communicator state changed concurrently");
+          result = ncclInvalidUsage;
+        }
+      }
+    }
+  }
+  pthread_mutex_unlock(&comm->close_lock);
+  release(comm);
+  return result == ncclSuccess ? result : fail(result, message);
+}
+
 ncclResult_t ncclCommFinalize(ncclComm_t handle) {
   CHECK_PROCESS();
   struct ncclComm *comm = acquire(handle);
   if (!comm) return fail(ncclInvalidArgument, "unknown communicator handle");
+  if (atomic_load(&comm->state) == SUSPENDED) {
+    release(comm);
+    return fail(ncclInvalidUsage, "ncclCommFinalize: communicator is suspended; resume or destroy it");
+  }
   ncclResult_t flushed = comm->engine && atomic_load(&comm->state) == READY ? sccl_engine_finalize(comm->engine)
                                                                              : ncclSuccess;
   /* The failure's own text: this rank's wait, else the close's result as the communicator recorded it (a
@@ -1250,6 +1621,8 @@ static ncclResult_t dispose(ncclComm_t handle, int abort) {
     snprintf(message, sizeof message, "%s", released);
   }
   sccl_bootstrap_close(comm->bootstrap);
+  free_comm_tables(comm);
+  pthread_mutex_destroy(&comm->reg_lock);
   pthread_mutex_destroy(&comm->error_lock);
   pthread_mutex_destroy(&comm->close_lock);
   free(comm);
@@ -1298,6 +1671,10 @@ __attribute__((destructor)) static void shutdown_communicators(void) {
     /* At unload only the native threads stop; CUDA may already be torn down. */
     sccl_engine_shutdown(comm->engine);
     sccl_bootstrap_close(comm->bootstrap);
+    free_comm_tables(comm);
+    pthread_mutex_destroy(&comm->reg_lock);
+    pthread_mutex_destroy(&comm->error_lock);
+    pthread_mutex_destroy(&comm->close_lock);
     free(comm);
     comm = next;
   }

@@ -328,6 +328,104 @@ print(json.dumps([r, g.sccl_fake_cuda_pushes()-before]))
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(json.loads(out.stdout), [0, 1])
 
+    def test_mem_alloc_primary_context_and_edge_cases(self):
+        """ncclMemAlloc retains the sole device's primary context when no context is current, handles size=0
+        and NULL free cleanly, and refuses unknown multi-device contexts without a CUDA runtime."""
+        out = run('''g=C.CDLL("libcuda.so.1")
+l.ncclMemAlloc.argtypes=[C.POINTER(C.c_void_p),C.c_size_t]
+l.ncclMemFree.argtypes=[C.c_void_p]
+p0=C.c_void_p(0xdead); r0=l.ncclMemAlloc(C.byref(p0), 0)
+p1=C.c_void_p(); r1=l.ncclMemAlloc(C.byref(p1), 4096)
+r2=l.ncclMemFree(p1)
+r3=l.ncclMemFree(None)
+n=[C.c_int(),C.c_int(),C.c_int()]; g.sccl_fake_cuda_contexts(*[C.byref(v) for v in n])
+m=[C.c_int(),C.c_int(),C.c_int()]; g.sccl_fake_cuda_mem_stats(*[C.byref(v) for v in m])
+print(json.dumps({"r":[r0,r1,r2,r3],"p0":p0.value,"p1":bool(p1.value),"ctx":[v.value for v in n],"mem":[v.value for v in m]}))
+''', {"FAKE_CUDA_NO_CONTEXT": "1", "FAKE_CUDA_DEVICES": "1", "LD_LIBRARY_PATH": str(FAKE_DRIVER)},
+            isolate_preloads=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        data = json.loads(out.stdout)
+        self.assertEqual(data["r"], [0, 0, 0, 0])
+        self.assertIsNone(data["p0"])
+        self.assertTrue(data["p1"])
+        self.assertEqual(data["ctx"], [1, 0, 1])
+        self.assertEqual(data["mem"][:2], [1, 1])
+
+        refused = run('''l.ncclMemAlloc.argtypes=[C.POINTER(C.c_void_p),C.c_size_t]
+p=C.c_void_p(0xbeef); r=l.ncclMemAlloc(C.byref(p), 4096)
+print(json.dumps([r, p.value, l.ncclGetLastError(None).decode()]))
+''', {"FAKE_CUDA_NO_CONTEXT": "1", "FAKE_CUDA_DEVICES": "2", "LD_LIBRARY_PATH": str(FAKE_DRIVER)},
+            isolate_preloads=True)
+        self.assertEqual(refused.returncode, 0, refused.stderr)
+        code, ptr, msg = json.loads(refused.stdout)
+        self.assertEqual(code, 5)
+        self.assertIsNone(ptr)
+        self.assertIn("no current CUDA context", msg)
+
+    def test_engine_premulsum_and_suspend_resume_on_standin_driver(self):
+        """On a 1-rank engine communicator over fake-cuda: PreMulSum loads its kernel pack on demand, launches
+        on AllReduce/Reduce/ReduceScatter, rejects destroyed/foreign/mismatched ops (counting refused_op in the
+        receipt), and ncclCommSuspend/Resume synchronizes the context, blocks collectives while suspended, and
+        allows destroy while suspended."""
+        out = run('''g=C.CDLL("libcuda.so.1")
+l.ncclRedOpCreatePreMulSum.argtypes=[C.POINTER(C.c_int),C.c_void_p,C.c_int,C.c_int,C.c_void_p]
+l.ncclRedOpDestroy.argtypes=[C.c_int,C.c_void_p]
+l.ncclReduce.argtypes=[C.c_void_p,C.c_void_p,C.c_size_t,C.c_int,C.c_int,C.c_int,C.c_void_p,C.c_void_p]
+l.ncclCommSuspend.argtypes=[C.c_void_p,C.c_int]
+l.ncclCommResume.argtypes=[C.c_void_p]
+def receipt(comm):
+    need=C.c_size_t(0); assert l.sirclGetReceipt(comm,None,0,C.byref(need))==0
+    buf=C.create_string_buffer(need.value+1); assert l.sirclGetReceipt(comm,buf,len(buf),C.byref(need))==0
+    return json.loads(buf.value.decode())
+u1=U(); assert l.ncclGetUniqueId(C.byref(u1))==0
+u2=U(); assert l.ncclGetUniqueId(C.byref(u2))==0
+c1=C.c_void_p(); assert l.ncclCommInitRank(C.byref(c1),1,u1,0)==0
+c2=C.c_void_p(); assert l.ncclCommInitRank(C.byref(c2),1,u2,0)==0
+op_host=C.c_int(0); sc=C.c_float(0.25)
+assert l.ncclRedOpCreatePreMulSum(C.byref(op_host),C.byref(sc),7,1,c1)==0
+op_dev=C.c_int(0)
+assert l.ncclRedOpCreatePreMulSum(C.byref(op_dev),C.c_void_p(0x8000),7,0,c1)==0
+op_other=C.c_int(0)
+assert l.ncclRedOpCreatePreMulSum(C.byref(op_other),C.byref(sc),7,1,c2)==0
+# Launch AllReduce, Reduce, ReduceScatter with valid PreMulSum ops.
+assert l.ncclAllReduce(C.c_void_p(0x1000),C.c_void_p(0x2000),16,7,op_host.value,c1,None)==0
+assert l.ncclReduce(C.c_void_p(0x1000),C.c_void_p(0x2000),16,7,op_dev.value,0,c1,None)==0
+assert l.ncclReduceScatter(C.c_void_p(0x1000),C.c_void_p(0x2000),16,7,op_host.value,c1,None)==0
+# Refusals: datatype mismatch (f16=6 vs f32=7), foreign op (op_other on c1), destroyed op.
+mismatch=l.ncclAllReduce(C.c_void_p(0x1000),C.c_void_p(0x2000),16,6,op_host.value,c1,None)
+foreign=l.ncclAllReduce(C.c_void_p(0x1000),C.c_void_p(0x2000),16,7,op_other.value,c1,None)
+assert l.ncclRedOpDestroy(op_host.value,c1)==0
+destroyed=l.ncclAllReduce(C.c_void_p(0x1000),C.c_void_p(0x2000),16,7,op_host.value,c1,None)
+# Suspend -> syncs context, marks receipt suspended, refuses collective -> Resume -> succeeds again.
+syncs_before=g.sccl_fake_cuda_context_syncs()
+assert l.ncclCommSuspend(c1,1)==0
+syncs_after=g.sccl_fake_cuda_context_syncs()
+r_susp=receipt(c1)
+while_susp=l.ncclAllReduce(C.c_void_p(0x1000),C.c_void_p(0x2000),16,7,0,c1,None)
+assert l.ncclCommResume(c1)==0
+r_res=receipt(c1)
+after_res=l.ncclAllReduce(C.c_void_p(0x1000),C.c_void_p(0x2000),16,7,op_dev.value,c1,None)
+m=[C.c_int(),C.c_int(),C.c_int()]; g.sccl_fake_cuda_mem_stats(*[C.byref(v) for v in m])
+# Suspend c2 and destroy it while suspended without calling resume.
+assert l.ncclCommSuspend(c2,1)==0
+assert l.ncclCommDestroy(c2)==0
+assert l.ncclCommDestroy(c1)==0
+print(json.dumps({"refusals":[mismatch,foreign,destroyed,while_susp,after_res],
+                  "sync_delta":syncs_after-syncs_before,
+                  "susp_flags":[r_susp["suspended"],r_res["suspended"]],
+                  "refused_op":r_res["refused"]["op"],
+                  "premul_ops":r_res["fold"]["premul_ops"],
+                  "launches":m[2].value}))
+''', {"LIBSIRCL_BOOTSTRAP_ONLY": "", "LIBSIRCL_TRANSPORT": "verbs", "LD_LIBRARY_PATH": str(FAKE_DRIVER)})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        data = json.loads(out.stdout)
+        self.assertEqual(data["refusals"], [4, 4, 4, 5, 0])
+        self.assertGreaterEqual(data["sync_delta"], 1)
+        self.assertEqual(data["susp_flags"], [True, False])
+        self.assertEqual(data["refused_op"], 3)
+        self.assertEqual(data["premul_ops"], 3)
+        self.assertEqual(data["launches"], 4)
+
     def test_an_ignored_config_field_is_logged_once_under_nccl_debug(self):
         """libsircl honors only ncclConfig_t.blocking: under NCCL_DEBUG=WARN the first config that sets another
         field writes one line naming it; without NCCL_DEBUG nothing is written."""
