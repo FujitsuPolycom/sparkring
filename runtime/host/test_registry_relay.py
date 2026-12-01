@@ -201,3 +201,17 @@ def test_image_refuses_layers_that_are_not_registry_blobs(tmp_path):
 def test_reference_must_be_pinned_by_digest():
     with pytest.raises(ValueError, match="pinned by sha256"):
         relay_module.parse("ghcr.io/owner/image:latest")
+
+
+def test_upstream_auth_and_http_errors_raise_registry_unavailable():
+    class FailingOpener:
+        def open(self, request, timeout=None):
+            raise urllib.error.HTTPError(
+                getattr(request, "full_url", str(request)), 503, "Service Unavailable", {}, None
+            )
+
+    upstream = relay_module.Upstream("registry.example.com", REPOSITORY, opener=FailingOpener())
+    with pytest.raises(relay_module.RegistryUnavailable, match="HTTP 503"):
+        upstream.manifest("sha256:" + "0" * 64, None)
+    with pytest.raises(relay_module.RegistryUnavailable, match="requires credentials"):
+        upstream.authenticate('Basic realm="registry"')

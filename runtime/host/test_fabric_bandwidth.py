@@ -672,15 +672,33 @@ def free_ports(count):
     return ports
 
 
+def serve_with_retry(capsys, argv, *, taken=None, stop, count=8, attempts=5):
+    """Run ``bandwidth.serve`` against fresh candidate ports, retrying if a sibling xdist worker steals the chosen port."""
+    for attempt in range(attempts):
+        candidates = free_ports(count)
+        ports = ([taken, *candidates] if taken is not None else candidates)
+        bandwidth.serve(argv, ports, 10, 30, stop=stop)
+        lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+        if (len(lines) == 1
+                and lines[0].get("error") == "the test server stopped before it listened"
+                and any("Address already in use" in line or "EADDRINUSE" in line for line in lines[0].get("output", []))
+                and attempt + 1 < attempts):
+            continue
+        return lines, candidates
+    raise AssertionError("unreachable")
+
+
 @pytest.mark.skipif(not LINUX, reason="serve reads /proc/net/tcp and runs timeout(1)")
 def test_serve_announces_the_port_once_the_server_listens_and_skips_ports_in_use(capsys):
     before = threading.active_count()
-    taken, free = free_ports(2)
     done = threading.Event()
-    with socket.create_server(("127.0.0.1", taken)):
-        bandwidth.serve([sys.executable, "-c", FAKE_SERVER, "0.5"], [taken, free], 10, 30, stop=done.wait)
-    first, last = map(json.loads, capsys.readouterr().out.splitlines())
-    assert first == {"port": free}
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        taken = listener.getsockname()[1]
+        lines, candidates = serve_with_retry(
+            capsys, [sys.executable, "-c", FAKE_SERVER, "0.5"], taken=taken, stop=done.wait
+        )
+    first, last = lines
+    assert first["port"] in candidates and first["port"] != taken
     assert last["returncode"] == 0 and last["output"][-1].split()[3] == "213.05"
     # The thread waiting for stop ends once stop returns, and prints nothing.
     done.set()
@@ -690,15 +708,16 @@ def test_serve_announces_the_port_once_the_server_listens_and_skips_ports_in_use
 @pytest.mark.skipif(not LINUX, reason="serve reads /proc/net/tcp and runs timeout(1)")
 def test_serve_reports_a_server_that_stops_before_it_listens_and_one_it_was_told_to_stop(capsys):
     before = threading.active_count()
-    [port] = free_ports(1)
     done = threading.Event()
-    bandwidth.serve(["false"], [port], 10, 30, stop=done.wait)
+    bandwidth.serve(["false"], free_ports(8), 10, 30, stop=done.wait)
     [line] = map(json.loads, capsys.readouterr().out.splitlines())
     assert line == {"error": "the test server stopped before it listened", "returncode": 1, "output": []}
     done.set()
     started = time.monotonic()
-    bandwidth.serve([sys.executable, "-c", FAKE_SERVER, "60"], [port], 10, 30, stop=lambda: time.sleep(1))
-    first, last = map(json.loads, capsys.readouterr().out.splitlines())
-    assert first == {"port": port} and last["returncode"] != 0
+    lines, candidates = serve_with_retry(
+        capsys, [sys.executable, "-c", FAKE_SERVER, "60"], stop=lambda: time.sleep(1)
+    )
+    first, last = lines
+    assert first["port"] in candidates and last["returncode"] != 0
     assert time.monotonic() - started < 15
     assert threads_finish(before) and capsys.readouterr().out == ""

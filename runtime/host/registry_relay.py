@@ -16,6 +16,7 @@ fail, and the caller falls back to copying a local image between nodes.
 """
 import concurrent.futures
 import hashlib
+import http.client
 import http.server
 import json
 from pathlib import Path
@@ -25,6 +26,11 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+
+
+class RegistryUnavailable(RuntimeError):
+    """The upstream registry could not be reached or refused anonymous pulls."""
+
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 PORT = 5255
@@ -73,26 +79,34 @@ class Upstream:
                 return self.opener.open(request, timeout=120)
             except urllib.error.HTTPError as error:
                 if error.code != 401 or attempt:
-                    raise
+                    raise RegistryUnavailable(f"Upstream registry HTTP {error.code}: {error.reason}") from error
                 self.authenticate(error.headers.get("WWW-Authenticate", ""))
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
+                raise RegistryUnavailable(f"Upstream registry unreachable: {error}") from error
         raise AssertionError("unreachable")
 
     def authenticate(self, challenge):
         scheme, _, parameters = challenge.partition(" ")
         values = dict(re.findall(r'(\w+)="([^"]*)"', parameters))
         if scheme.lower() != "bearer" or "realm" not in values:
-            raise ValueError("The registry requires credentials that the relay does not hold")
+            raise RegistryUnavailable("The registry requires credentials that the relay does not hold")
         query = {key: values[key] for key in ("service", "scope") if key in values}
         query.setdefault("scope", "repository:" + self.repository + ":pull")
-        with self.opener.open(values["realm"] + "?" + urllib.parse.urlencode(query), timeout=60) as response:
-            document = json.load(response)
+        try:
+            with self.opener.open(values["realm"] + "?" + urllib.parse.urlencode(query), timeout=60) as response:
+                document = json.load(response)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
+            raise RegistryUnavailable(f"Upstream registry token request failed: {error}") from error
         self.token = document.get("token") or document.get("access_token")
         if not self.token:
-            raise ValueError("The registry issued no anonymous pull token")
+            raise RegistryUnavailable("The registry issued no anonymous pull token")
 
     def manifest(self, digest, accept):
         with self.open("/manifests/" + digest, {"Accept": accept or MANIFESTS}) as response:
-            return response.headers.get("Content-Type", ""), response.read()
+            try:
+                return response.headers.get("Content-Type", ""), response.read()
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
+                raise RegistryUnavailable(f"Upstream manifest read failed: {error}") from error
 
     def blob(self, digest, target):
         """Write the blob to ``target``; large blobs use parallel byte ranges."""
@@ -100,14 +114,20 @@ class Upstream:
             length = int(response.headers.get("Content-Length") or -1)
             if length < RANGED_MINIMUM:
                 with open(target, "wb") as stream:
-                    shutil.copyfileobj(response, stream, 8 * 1024**2)
+                    try:
+                        shutil.copyfileobj(response, stream, 8 * 1024**2)
+                    except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
+                        raise RegistryUnavailable(f"Upstream blob download failed: {error}") from error
                 return
         try:
             self._ranges(digest, target, length)
         except ValueError:
             # One stream serves a registry or storage host without byte ranges.
             with self.open("/blobs/" + digest) as response, open(target, "wb") as stream:
-                shutil.copyfileobj(response, stream, 8 * 1024**2)
+                try:
+                    shutil.copyfileobj(response, stream, 8 * 1024**2)
+                except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
+                    raise RegistryUnavailable(f"Upstream blob download failed: {error}") from error
 
     def _ranges(self, digest, target, length):
         with open(target, "wb") as stream:
@@ -160,7 +180,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 media, content = relay.manifest(digest, self.headers.get("Accept"))
                 return self.reply(200, media, content, digest=digest, body=body)
             blob = relay.blob(digest)
-        except (OSError, ValueError, urllib.error.URLError) as error:
+        except (OSError, ValueError, urllib.error.URLError, RegistryUnavailable) as error:
             relay.errors.append(f"{kind[:-1]} {digest}: {error}")
             return self.reply(502, "application/json", b'{"errors":[{"code":"UNKNOWN"}]}', body=body)
         with open(blob, "rb") as stream:
@@ -215,7 +235,10 @@ class Relay:
     def manifest(self, digest, accept):
         with self._lock(digest):
             if digest not in self.manifests:
-                media, content = self.upstream.manifest(digest, accept)
+                try:
+                    media, content = self.upstream.manifest(digest, accept)
+                except urllib.error.URLError as error:
+                    raise RegistryUnavailable(f"Upstream manifest request failed: {error}") from error
                 if "sha256:" + hashlib.sha256(content).hexdigest() != digest:
                     raise ValueError("Upstream manifest differs from its digest")
                 self.manifests[digest] = (media, content)
@@ -226,7 +249,14 @@ class Relay:
         with self._lock(digest):
             if not target.is_file():
                 partial = target.with_suffix(".partial")
-                self.upstream.blob(digest, partial)
+                try:
+                    self.upstream.blob(digest, partial)
+                except urllib.error.URLError as error:
+                    partial.unlink(missing_ok=True)
+                    raise RegistryUnavailable(f"Upstream blob request failed: {error}") from error
+                except BaseException:
+                    partial.unlink(missing_ok=True)
+                    raise
                 if _digest(partial) != digest:
                     partial.unlink()
                     raise ValueError("Upstream blob differs from its digest")
