@@ -37,7 +37,8 @@ class KernelEntries(unittest.TestCase):
         self.assertIn("are defined in every cubin of the 4 core packs + 1 EP pack", result.stdout)
 
     def test_a_missing_entry_fails_and_is_named(self):
-        for name in ("sircl_twoshot_bf16_w8", "sircl_fold_d11_o4", "sircl_chain_f16_u3", "sircl_ring_gather_u8",
+        for name in ("sircl_twoshot_bf16_w8", "sircl_fold_d11_o4", "sircl_premul_d0", "sircl_premul_d11",
+                     "sircl_chain_f16_u3", "sircl_ring_gather_u8",
                      "sircl_ring_reduce_bf16_u8", "sircl_p2p_recv_u5", "sircl_p2p_send_u8", "sircl_ep_dispatch",
                      "sircl_ep_combine_reduce_bf16"):
             with self.subTest(name=name):

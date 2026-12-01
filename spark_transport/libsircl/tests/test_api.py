@@ -287,8 +287,7 @@ assert libc.mprotect(base+p,p,3)==0
         sizes = {"ncclUniqueId*": 128, "int8_t*": 1, "uint8_t*": 1, "int16_t*": 2, "uint16_t*": 2, "int32_t*": 4,
                  "uint32_t*": 4, "int*": 4}
         for api in MANIFEST["functions"]:
-            # ncclRedOpCreatePreMulSum writes its op (test_premulsum_refusal_returns_a_refused_op).
-            if api["implemented"] or api["name"] == "ncclRedOpCreatePreMulSum":
+            if api["implemented"]:
                 continue
             zeroed = generator.ZEROED_OUTPUTS.get(api["name"], [])
             for prefix in ["", "p"]:
@@ -321,17 +320,106 @@ assert libc.mprotect(base+p,p,3)==0
                     diagnostic = LIB.ncclGetLastError(None)
                     self.assertTrue(diagnostic and api["name"].encode() in diagnostic)
 
-    def test_premulsum_refusal_returns_a_refused_op(self):
-        # A caller that ignores the refusal (a handle initialized to 0, ncclSum) must not get a plain sum:
-        # the op written is ncclNumOps (5), which every collective refuses with ncclInvalidArgument.
+    def test_premulsum_create_destroy_and_validation(self):
+        comm_a = new_comm()
+        comm_b = new_comm()
+        try:
+            for prefix in ("", "p"):
+                create = getattr(LIB, prefix + "ncclRedOpCreatePreMulSum")
+                create.argtypes = [C.POINTER(C.c_int), C.c_void_p, C.c_int, C.c_int, C.c_void_p]
+                create.restype = C.c_int
+                destroy = getattr(LIB, prefix + "ncclRedOpDestroy")
+                destroy.argtypes = [C.c_int, C.c_void_p]
+                destroy.restype = C.c_int
+
+                # Invalid arguments set *op to ncclNumOps (5) sentinel and return ncclInvalidArgument.
+                op, scalar = C.c_int(0), C.c_float(0.5)
+                self.assertEqual(create(C.byref(op), C.byref(scalar), 7, 1, None), INVALID_ARGUMENT)
+                self.assertEqual(op.value, 5)
+                self.assertEqual(create(None, C.byref(scalar), 7, 1, comm_a), INVALID_ARGUMENT)
+                self.assertEqual(create(C.byref(op), None, 7, 1, comm_a), INVALID_ARGUMENT)
+                self.assertEqual(op.value, 5)
+                self.assertEqual(create(C.byref(op), C.byref(scalar), 12, 1, comm_a), INVALID_ARGUMENT)
+                self.assertEqual(create(C.byref(op), C.byref(scalar), -1, 1, comm_a), INVALID_ARGUMENT)
+                self.assertEqual(create(C.byref(op), C.byref(scalar), 7, 2, comm_a), INVALID_ARGUMENT)
+
+                # Valid creation for both host-immediate (1) and device (0) residence across all 12 dtypes.
+                created_ops = []
+                for dtype in range(12):
+                    buf = (C.c_ubyte * 8)(1, 2, 3, 4, 5, 6, 7, 8)
+                    for residence in (0, 1):
+                        h = C.c_int(0)
+                        ptr = C.c_void_p(0x4000) if residence == 0 else C.cast(buf, C.c_void_p)
+                        self.assertEqual(create(C.byref(h), ptr, dtype, residence, comm_a), SUCCESS)
+                        self.assertGreaterEqual(h.value, 5)
+                        created_ops.append(h.value)
+                self.assertEqual(len(set(created_ops)), len(created_ops))
+
+                # Foreign comm destroy, built-in op destroy, double-destroy all refused with ncclInvalidArgument.
+                self.assertEqual(destroy(created_ops[0], comm_b), INVALID_ARGUMENT)
+                self.assertEqual(destroy(0, comm_a), INVALID_ARGUMENT)
+                self.assertEqual(destroy(4, comm_a), INVALID_ARGUMENT)
+                self.assertEqual(destroy(created_ops[0], None), INVALID_ARGUMENT)
+                self.assertEqual(destroy(created_ops[0], comm_a), SUCCESS)
+                self.assertEqual(destroy(created_ops[0], comm_a), INVALID_ARGUMENT)
+
+                # Leave remaining ops undestroyed on final iteration to exercise comm-destroy cleanup under ASan.
+                if prefix == "":
+                    for h in created_ops[1:]:
+                        self.assertEqual(destroy(h, comm_a), SUCCESS)
+        finally:
+            self.assertEqual(LIB.ncclCommDestroy(comm_b), SUCCESS)
+            self.assertEqual(LIB.ncclCommDestroy(comm_a), SUCCESS)
+
+    def test_comm_suspend_and_resume_contract(self):
         for prefix in ("", "p"):
-            function = getattr(LIB, prefix + "ncclRedOpCreatePreMulSum")
-            function.argtypes = [C.POINTER(C.c_int), C.c_void_p, C.c_int, C.c_int, C.c_void_p]
-            function.restype = C.c_int
-            op, scalar = C.c_int(0), C.c_float(0.5)
-            self.assertEqual(function(C.byref(op), C.byref(scalar), 7, 1, None), INVALID_USAGE)
-            self.assertEqual(op.value, 5)
-            self.assertEqual(function(None, C.byref(scalar), 7, 1, None), INVALID_USAGE)
+            suspend = getattr(LIB, prefix + "ncclCommSuspend")
+            suspend.argtypes = [C.c_void_p, C.c_int]
+            suspend.restype = C.c_int
+            resume = getattr(LIB, prefix + "ncclCommResume")
+            resume.argtypes = [C.c_void_p]
+            resume.restype = C.c_int
+            self.assertEqual(suspend(None, 0), INVALID_ARGUMENT)
+            self.assertEqual(resume(None), INVALID_ARGUMENT)
+
+        comm = new_comm()
+        LIB.ncclCommSuspend.argtypes = [C.c_void_p, C.c_int]
+        LIB.ncclCommResume.argtypes = [C.c_void_p]
+        LIB.ncclAllReduce.argtypes = [C.c_void_p, C.c_void_p, C.c_size_t, C.c_int, C.c_int, C.c_void_p, C.c_void_p]
+        LIB.ncclSend.argtypes = [C.c_void_p, C.c_size_t, C.c_int, C.c_int, C.c_void_p, C.c_void_p]
+        LIB.ncclCommRegister.argtypes = [C.c_void_p, C.c_void_p, C.c_size_t, C.POINTER(C.c_void_p)]
+        LIB.ncclRedOpCreatePreMulSum.argtypes = [C.POINTER(C.c_int), C.c_void_p, C.c_int, C.c_int, C.c_void_p]
+        try:
+            # Invalid flags and resume-without-suspend are refused.
+            self.assertEqual(LIB.ncclCommSuspend(comm, 2), INVALID_ARGUMENT)
+            self.assertEqual(LIB.ncclCommSuspend(comm, -1), INVALID_ARGUMENT)
+            self.assertEqual(LIB.ncclCommResume(comm), INVALID_USAGE)
+
+            # Suspend with flags=0 and flags=NCCL_SUSPEND_MEM (1), verify refusals while suspended.
+            for flags in (0, 1):
+                self.assertEqual(LIB.ncclCommSuspend(comm, flags), SUCCESS)
+                self.assertEqual(LIB.ncclCommSuspend(comm, flags), INVALID_USAGE)
+                self.assertEqual(LIB.ncclAllReduce(None, None, 1, 7, 0, comm, None), INVALID_USAGE)
+                self.assertIn(b"suspended", LIB.ncclGetLastError(None))
+                self.assertEqual(LIB.ncclSend(None, 1, 7, 0, comm, None), INVALID_USAGE)
+                self.assertIn(b"suspended", LIB.ncclGetLastError(None))
+                h = C.c_void_p()
+                self.assertEqual(LIB.ncclCommRegister(comm, C.c_void_p(0x1000), 64, C.byref(h)), INVALID_USAGE)
+                op, sc = C.c_int(0), C.c_float(2.0)
+                self.assertEqual(LIB.ncclRedOpCreatePreMulSum(C.byref(op), C.byref(sc), 7, 1, comm), INVALID_USAGE)
+                self.assertEqual(LIB.ncclCommFinalize(comm), INVALID_USAGE)
+                self.assertEqual(LIB.ncclCommResume(comm), SUCCESS)
+                self.assertEqual(LIB.ncclCommResume(comm), INVALID_USAGE)
+
+            # Suspend then destroy without resume succeeds cleanly.
+            self.assertEqual(LIB.ncclCommSuspend(comm, 1), SUCCESS)
+        finally:
+            self.assertEqual(LIB.ncclCommDestroy(comm), SUCCESS)
+
+        # Suspend then abort without resume also succeeds cleanly.
+        comm2 = new_comm()
+        self.assertEqual(LIB.ncclCommSuspend(comm2, 1), SUCCESS)
+        self.assertEqual(LIB.ncclCommAbort(comm2), SUCCESS)
 
     def test_invalid_argument_inside_a_group_leaves_the_group(self):
         # A refused call did nothing: ncclGroupEnd still succeeds (as after an unsupported call, which
@@ -355,13 +443,14 @@ for f in [l.ncclCommGetUniqueId,l.pncclCommGetUniqueId,l.ncclCommGetUniqueId]: a
         output = subprocess.run([sys.executable, "-c", script, str(LIBRARY)], check=True, capture_output=True, text=True)
         self.assertEqual(output.stderr.count("ncclCommGetUniqueId unsupported"), 1)
 
-    def test_registration_hints_and_memory_without_cuda(self):
-        """Registration of buffers and windows is accepted on a CPU-only communicator (the handle and the
-        window are the buffer's address); ncclMemAlloc without a current CUDA context names the reason."""
+    def test_registration_tracking_and_memory_without_cuda(self):
+        """Registration of buffers and windows returns tracked opaque handles per communicator, rejects bad/foreign/
+        double-deregistered handles with ncclInvalidArgument, and cleans up remaining entries on comm destroy."""
         script = '''import ctypes as C, sys, os
 class U(C.Structure): _fields_=[("b",C.c_ubyte*128)]
 l=C.CDLL(sys.argv[1]); l.ncclGetLastError.restype=C.c_char_p; l.ncclGetLastError.argtypes=[C.c_void_p]
 l.ncclCommInitRank.argtypes=[C.POINTER(C.c_void_p),C.c_int,U,C.c_int]
+l.ncclCommDestroy.argtypes=[C.c_void_p]
 for name in ("ncclCommRegister","ncclCommWindowRegister"): getattr(l,name).restype=C.c_int
 l.ncclCommRegister.argtypes=[C.c_void_p,C.c_void_p,C.c_size_t,C.POINTER(C.c_void_p)]
 l.ncclCommDeregister.argtypes=[C.c_void_p,C.c_void_p]
@@ -369,21 +458,45 @@ l.ncclCommWindowRegister.argtypes=[C.c_void_p,C.c_void_p,C.c_size_t,C.POINTER(C.
 l.ncclCommWindowDeregister.argtypes=[C.c_void_p,C.c_void_p]
 l.ncclWinGetUserPtr.argtypes=[C.c_void_p,C.c_void_p,C.POINTER(C.c_void_p)]
 l.ncclMemAlloc.argtypes=[C.POINTER(C.c_void_p),C.c_size_t]
-u=U(); assert l.ncclGetUniqueId(C.byref(u))==0
-c=C.c_void_p(); assert l.ncclCommInitRank(C.byref(c),1,u,0)==0
-h=C.c_void_p(); w=C.c_void_p(); p=C.c_void_p()
-codes=[l.ncclCommRegister(c,0x1000,64,C.byref(h)), l.ncclCommWindowRegister(c,0x2000,64,C.byref(w),1),
-       l.ncclWinGetUserPtr(c,w,C.byref(p)), l.ncclCommDeregister(c,h), l.ncclCommWindowDeregister(c,w),
-       l.ncclCommRegister(None,0x1000,64,C.byref(h))]
-m=C.c_void_p(); alloc=l.ncclMemAlloc(C.byref(m),1024)
-print(codes, h.value, w.value, p.value, alloc, l.ncclGetLastError(None).decode())
+l.ncclMemFree.argtypes=[C.c_void_p]
+u1=U(); assert l.ncclGetUniqueId(C.byref(u1))==0
+u2=U(); assert l.ncclGetUniqueId(C.byref(u2))==0
+c=C.c_void_p(); assert l.ncclCommInitRank(C.byref(c),1,u1,0)==0
+c2=C.c_void_p(); assert l.ncclCommInitRank(C.byref(c2),1,u2,0)==0
+h=C.c_void_p(); h2=C.c_void_p(); w=C.c_void_p(); p=C.c_void_p()
+assert l.ncclCommRegister(c,0x1000,64,C.byref(h))==0 and h.value
+assert l.ncclCommRegister(c,0x1000,64,C.byref(h2))==0 and h2.value and h2.value!=h.value
+assert l.ncclCommWindowRegister(c,0x2000,64,C.byref(w),1)==0 and w.value
+assert l.ncclWinGetUserPtr(c,w,C.byref(p))==0 and p.value==0x2000
+# Foreign comm, cross-kind, NULL, zero-size, invalid flags, and double-deregister must return ncclInvalidArgument (4).
+assert l.ncclCommDeregister(c2,h)==4
+assert l.ncclCommWindowDeregister(c,h)==4
+assert l.ncclCommDeregister(c,w)==4
+assert l.ncclCommDeregister(c,None)==4
+assert l.ncclCommRegister(c,None,64,C.byref(h2))==4
+assert l.ncclCommRegister(c,0x1000,0,C.byref(h2))==4
+assert l.ncclCommRegister(None,0x1000,64,C.byref(h2))==4
+assert l.ncclCommWindowRegister(c,0x2000,64,C.byref(p),0x100)==4
+assert l.ncclCommDeregister(c,h)==0
+assert l.ncclCommDeregister(c,h)==4
+assert l.ncclCommWindowDeregister(c,w)==0
+assert l.ncclCommWindowDeregister(c,w)==4
+assert l.ncclWinGetUserPtr(c,w,C.byref(p))==4
+# Leave one registration alive on c to verify comm destroy frees it cleanly under ASan.
+h3=C.c_void_p(); assert l.ncclCommRegister(c,0x3000,128,C.byref(h3))==0
+# ncclMemAlloc(size=0) -> NULL, ncclMemFree(NULL) -> success, ncclMemAlloc(NULL, 16) -> invalid argument.
+z=C.c_void_p(0xdead); assert l.ncclMemAlloc(C.byref(z),0)==0 and z.value is None
+assert l.ncclMemFree(None)==0
+assert l.ncclMemAlloc(None,16)==4
+assert l.ncclCommDestroy(c2)==0
 assert l.ncclCommDestroy(c)==0
+print("OK")
 '''
         environment = dict(os.environ, LIBSIRCL_BOOTSTRAP_ONLY="1")
         output = subprocess.run([sys.executable, "-c", script, str(LIBRARY)], capture_output=True, text=True,
                                 env=environment)
         self.assertEqual(output.returncode, 0, output.stderr)
-        self.assertIn("[0, 0, 0, 0, 0, 4] 4096 8192 8192", output.stdout)
+        self.assertEqual(output.stdout.strip(), "OK")
 
 
 if __name__ == "__main__":

@@ -44,37 +44,11 @@ void ncclResetDebugInit(void) {
   (void)sccl_unsupported("ncclResetDebugInit");
 }
 
-ncclResult_t ncclCommSuspend(ncclComm_t comm, int flags) {
-  (void)comm;
-  (void)flags;
-  return sccl_unsupported("ncclCommSuspend");
-}
-
-ncclResult_t ncclCommResume(ncclComm_t comm) {
-  (void)comm;
-  return sccl_unsupported("ncclCommResume");
-}
-
 ncclResult_t ncclCommMemStats(ncclComm_t comm, ncclCommMemStat_t stat, uint64_t* value) {
   (void)comm;
   (void)stat;
   if (value) memset(value, 0, sizeof(*value));
   return sccl_unsupported("ncclCommMemStats");
-}
-
-ncclResult_t ncclRedOpCreatePreMulSum(ncclRedOp_t * op, void * scalar, ncclDataType_t datatype, ncclScalarResidence_t residence, ncclComm_t comm) {
-  if (op) *op = (ncclRedOp_t)ncclNumOps;
-  (void)scalar;
-  (void)datatype;
-  (void)residence;
-  (void)comm;
-  return sccl_unsupported("ncclRedOpCreatePreMulSum");
-}
-
-ncclResult_t ncclRedOpDestroy(ncclRedOp_t op, ncclComm_t comm) {
-  (void)op;
-  (void)comm;
-  return sccl_unsupported("ncclRedOpDestroy");
 }
 
 ncclResult_t ncclAllReduceConfig(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype, ncclRedOp_t op, ncclComm_t comm, cudaStream_t stream, const ncclCollConfig_t* config) {

@@ -60,18 +60,72 @@ class LifecycleTests(unittest.TestCase):
         config.blocking = 0
         pending, grouped = C.c_void_p(), C.c_void_p()
         first, second = self.uid(), self.uid()
+        self.lib.ncclCommSuspend.argtypes = [C.c_void_p, C.c_int]
+        self.lib.ncclCommResume.argtypes = [C.c_void_p]
         self.assertEqual(self.lib.ncclCommInitRankConfig(C.byref(pending), 2, first, 0, C.byref(config)), PROGRESS)
         try:
             self.assertEqual(self.lib.ncclGroupStart(), SUCCESS)
             self.assertEqual(self.lib.ncclCommInitRank(C.byref(grouped), 1, second, 0), SUCCESS)
             self.assertEqual(self.lib.ncclCommRevoke(pending, 0), USAGE)
             self.assertEqual(self.lib.ncclCommFinalize(pending), USAGE)
+            self.assertEqual(self.lib.ncclCommSuspend(pending, 1), USAGE)
+            self.assertEqual(self.lib.ncclCommResume(pending), USAGE)
             self.assertEqual(self.lib.ncclGroupEnd(), SUCCESS)
             self.assertEqual(self.asynchronous_error(grouped), SUCCESS)
         finally:
             self.lib.ncclCommAbort(pending)
             if grouped.value:
                 self.lib.ncclCommDestroy(grouped)
+
+    def test_suspend_blocks_split_and_resumes_cleanly_across_ranks(self):
+        handles = (C.c_void_p * 2)()
+        self.assertEqual(self.lib.ncclCommInitAll(handles, 2, None), SUCCESS)
+        self.lib.ncclCommSuspend.argtypes = [C.c_void_p, C.c_int]
+        self.lib.ncclCommResume.argtypes = [C.c_void_p]
+        self.lib.ncclCommSplit.argtypes = [C.c_void_p, C.c_int, C.c_int, C.POINTER(C.c_void_p), C.c_void_p]
+        children = [C.c_void_p(), C.c_void_p()]
+        try:
+            for h in handles:
+                self.assertEqual(self.lib.ncclCommSuspend(h, 1), SUCCESS)
+            child = C.c_void_p()
+            self.assertEqual(self.lib.ncclCommSplit(handles[0], 0, 0, C.byref(child), None), USAGE)
+            self.assertIsNone(child.value)
+            for h in handles:
+                self.assertEqual(self.lib.ncclCommResume(h), SUCCESS)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                codes = list(pool.map(lambda r: self.lib.ncclCommSplit(handles[r], 0, r, C.byref(children[r]), None),
+                                      range(2)))
+            self.assertEqual(codes, [SUCCESS, SUCCESS])
+            self.assert_metadata(children, 2)
+            # Suspend children then destroy without resume.
+            for c in children:
+                self.assertEqual(self.lib.ncclCommSuspend(c, 1), SUCCESS)
+        finally:
+            self.dispose_all([c for c in children if c.value])
+            self.dispose_all([C.c_void_p(h) for h in handles if h])
+
+    def test_concurrent_register_and_premul_table_operations(self):
+        handle = api.new_comm()
+        self.lib.ncclCommRegister.argtypes = [C.c_void_p, C.c_void_p, C.c_size_t, C.POINTER(C.c_void_p)]
+        self.lib.ncclCommDeregister.argtypes = [C.c_void_p, C.c_void_p]
+        self.lib.ncclRedOpCreatePreMulSum.argtypes = [C.POINTER(C.c_int), C.c_void_p, C.c_int, C.c_int, C.c_void_p]
+        self.lib.ncclRedOpDestroy.argtypes = [C.c_int, C.c_void_p]
+        try:
+            def worker(tid):
+                for i in range(50):
+                    h = C.c_void_p()
+                    addr = C.c_void_p(0x10000 + tid * 0x1000 + i * 16)
+                    assert self.lib.ncclCommRegister(handle, addr, 64, C.byref(h)) == SUCCESS
+                    assert self.lib.ncclCommDeregister(handle, h) == SUCCESS
+                    op = C.c_int(0)
+                    sc = C.c_float(float(tid + 1))
+                    assert self.lib.ncclRedOpCreatePreMulSum(C.byref(op), C.byref(sc), 7, 1, handle) == SUCCESS
+                    assert self.lib.ncclRedOpDestroy(op.value, handle) == SUCCESS
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                for fut in [pool.submit(worker, t) for t in range(4)]:
+                    fut.result(timeout=10)
+        finally:
+            self.assertEqual(self.lib.ncclCommDestroy(handle), SUCCESS)
 
     def test_sixty_four_live_roots_are_the_limit_and_the_refusal_names_it(self):
         """Each id a process creates keeps its bootstrap root while its communicator lives: with 64 live one-rank

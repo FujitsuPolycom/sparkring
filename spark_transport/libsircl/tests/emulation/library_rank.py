@@ -2032,20 +2032,29 @@ def main(argv=None) -> int:
                            ctypes.c_void_p(stream_a.cuda_stream))
     report("an all-reduce with op 7 (not built in) refused with ncclInvalidArgument", rc == 4,
            lib.ncclGetLastError(comm).decode())
-    # A caller that ignores ncclRedOpCreatePreMulSum's refusal, its handle initialized to 0 (ncclSum), as
-    # torch's is: the op written makes the all-reduce fail, never a plain sum of unequal inputs.
+    # PreMulSum: create a per-rank scalar op, run all-reduce with unequal scalars, destroy it, then verify the
+    # destroyed op is refused with ncclInvalidArgument without modifying the output buffer.
     lib.ncclRedOpCreatePreMulSum.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_void_p, ctypes.c_int,
                                              ctypes.c_int, ctypes.c_void_p]
-    premul, scale = ctypes.c_int(0), ctypes.c_float(0.5)
+    lib.ncclRedOpDestroy.argtypes = [ctypes.c_int, ctypes.c_void_p]
+    premul, scale = ctypes.c_int(0), ctypes.c_float(0.5 * (rank + 1))
     created = lib.ncclRedOpCreatePreMulSum(ctypes.byref(premul), ctypes.byref(scale), 7, 1, comm)
     y = torch.full((16,), float(rank + 1), dtype=torch.float32, device="cuda")
     torch.cuda.synchronize()
-    rc = lib.ncclAllReduce(ctypes.c_void_p(y.data_ptr()), ctypes.c_void_p(y.data_ptr()), 16, 7, premul.value, comm,
-                           ctypes.c_void_p(stream_a.cuda_stream))
+    rc_ok = lib.ncclAllReduce(ctypes.c_void_p(y.data_ptr()), ctypes.c_void_p(y.data_ptr()), 16, 7, premul.value, comm,
+                              ctypes.c_void_p(stream_a.cuda_stream))
     torch.cuda.synchronize()
-    report("ncclRedOpCreatePreMulSum refused; an all-reduce with the op it wrote refused with ncclInvalidArgument",
-           created == 5 and premul.value == 5 and rc == 4 and bool((y == rank + 1).all()),
-           f"create {created}, op {premul.value}, all-reduce {rc}")
+    expected_val = sum(float(r + 1) * (0.5 * (r + 1)) for r in range(world))
+    destroyed = lib.ncclRedOpDestroy(premul.value, comm)
+    z = torch.full((16,), float(rank + 1), dtype=torch.float32, device="cuda")
+    torch.cuda.synchronize()
+    rc_refused = lib.ncclAllReduce(ctypes.c_void_p(z.data_ptr()), ctypes.c_void_p(z.data_ptr()), 16, 7, premul.value,
+                                   comm, ctypes.c_void_p(stream_a.cuda_stream))
+    torch.cuda.synchronize()
+    report("ncclRedOpCreatePreMulSum all-reduce exact; destroyed op refused with ncclInvalidArgument",
+           created == 0 and premul.value >= 5 and rc_ok == 0 and bool((y == expected_val).all())
+           and destroyed == 0 and rc_refused == 4 and bool((z == rank + 1).all()),
+           f"create {created}, op {premul.value}, ok {rc_ok}, destroy {destroyed}, refused {rc_refused}")
     status = ctypes.c_int(-1)
     lib.ncclCommGetAsyncError(comm, ctypes.byref(status))
     report("ncclCommGetAsyncError", status.value == 0, f"status {status.value}")

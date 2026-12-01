@@ -250,9 +250,33 @@ EXPORT int cuStreamGetCaptureInfo(void *stream, int *status, unsigned long long 
   if (id) *id = active ? 42ull : 0ull;
   return 0;
 }
-UNUSED_ENTRY(cuLaunchKernel)
-UNUSED_ENTRY(cuMemAlloc_v2)
-UNUSED_ENTRY(cuMemFree_v2)
+static int mem_allocs, mem_frees, kernel_launches;
+static uint64_t next_dev_addr = 0x10000000ull;
+EXPORT int cuLaunchKernel(void *f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by, unsigned bz,
+                          unsigned smem, void *stream, void **params, void **extra) {
+  (void)f; (void)gx; (void)gy; (void)gz; (void)bx; (void)by; (void)bz; (void)smem; (void)stream; (void)params; (void)extra;
+  ++kernel_launches;
+  return 0;
+}
+EXPORT int cuMemAlloc_v2(unsigned long long *dptr, size_t bytes) {
+  if (!dptr || bytes == 0) return 1;
+  uint64_t step = ((uint64_t)bytes + 4095ull) & ~4095ull;
+  if (!step) step = 4096ull;
+  *dptr = next_dev_addr;
+  next_dev_addr += step;
+  ++mem_allocs;
+  return 0;
+}
+EXPORT int cuMemFree_v2(unsigned long long dptr) {
+  if (!dptr) return 0;
+  ++mem_frees;
+  return 0;
+}
+EXPORT void sccl_fake_cuda_mem_stats(int *allocs, int *frees, int *launches) {
+  if (allocs) *allocs = mem_allocs;
+  if (frees) *frees = mem_frees;
+  if (launches) *launches = kernel_launches;
+}
 UNUSED_ENTRY(cuMemsetD32Async)
 UNUSED_ENTRY(cuMemsetD8Async)
 UNUSED_ENTRY(cuMemcpyDtoDAsync_v2)

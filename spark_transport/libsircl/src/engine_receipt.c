@@ -244,9 +244,9 @@ size_t sccl_engine_receipt(sccl_engine *e, char *out, size_t len) {
       jb_appendf(&jb, "%s\"%s/%s\":%" PRIu64, first ? "" : ",", type_names[d], op_names[o], n);
       first = 0;
     }
-  jb_appendf(&jb, "}},\"chain\":{\"on\":%s,\"index\":%d,\"ops\":%" PRIu64 ",\"bytes\":%" PRIu64
+  jb_appendf(&jb, "},\"premul_ops\":%" PRIu64 "},\"chain\":{\"on\":%s,\"index\":%d,\"ops\":%" PRIu64 ",\"bytes\":%" PRIu64
                   "},\"links\":{\"on\":%s,\"ring\":%s,\"ring_reduce_passes\":%d,\"ops\":{",
-             e->chain_on ? "true" : "false", e->chain_index,
+             atomic_load(&e->premul_ops), e->chain_on ? "true" : "false", e->chain_index,
              atomic_load(&e->chain_ops[0]) + atomic_load(&e->chain_ops[1]) + atomic_load(&e->chain_ops[2]),
              atomic_load(&e->chain_bytes), e->link_on ? "true" : "false",
              e->shared.ring_on && e->link_on ? "true" : "false", e->ring_reduce_passes);
@@ -272,9 +272,10 @@ size_t sccl_engine_receipt(sccl_engine *e, char *out, size_t len) {
              atomic_load(&e->p2p_bytes_sent), atomic_load(&e->p2p_bytes_received));
   p2p_receipt_append(e, &jb);
   jb_appendf(&jb, ",\"refused\":{\"op\":%" PRIu64 ",\"capture_stream\":%" PRIu64
-                  "},\"forwarded\":0,\"native\":{\"ops_posted\":%" PRIu64 ",\"writes_completed\":%" PRIu64
+                  "},\"suspended\":%s,\"forwarded\":0,\"native\":{\"ops_posted\":%" PRIu64 ",\"writes_completed\":%" PRIu64
                   ",\"phases_posted\":%" PRIu64 "},\"healthy\":%s,\"error\":",
              atomic_load(&e->refused_op), atomic_load(&e->refused_capture),
+             __atomic_load_n(&e->suspended, __ATOMIC_ACQUIRE) ? "true" : "false",
              e->proxy ? e->transport->stat(e->proxy, 0) : 0, e->proxy ? e->transport->stat(e->proxy, 1) : 0,
              e->proxy ? e->transport->stat(e->proxy, 5) : 0, status == ncclSuccess ? "true" : "false");
   jb_append_json_string(&jb, status == ncclSuccess ? NULL : health);

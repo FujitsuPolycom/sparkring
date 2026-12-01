@@ -36,24 +36,39 @@ int sccl_engine_create(sccl_bootstrap *bootstrap, int nranks, int rank, int posi
                        const atomic_int *cancelled, sccl_engine **out, char *err, size_t err_len);
 /* This process's position in the route map of the communicator. */
 int sccl_engine_position(const sccl_engine *engine);
-/* Reduce `count` elements of `datatype` from every rank with `op` into `recvbuff`
- * on every rank, enqueued on `stream`: float16, bfloat16 and float32 sums in the
- * transport kernels, every other datatype and built-in op by an all-gather and
- * the fold pack. */
+/* Resolved per-rank PreMulSum descriptor created by ncclRedOpCreatePreMulSum. */
+typedef struct {
+  int is_device;           /* 0 = ncclScalarHostImmediate, 1 = ncclScalarDevice */
+  ncclDataType_t datatype;
+  uint64_t scalar_bits;    /* host-immediate scalar bytes (low sizeof(T) bytes) */
+  uint64_t scalar_ptr;     /* device-resident scalar pointer */
+} sccl_premul_op;
+
+/* Reduce `count` elements of `datatype` from every rank with `op` (or `premul` when non-NULL) into
+ * `recvbuff` on every rank, enqueued on `stream`: float16, bfloat16 and float32 sums in the transport
+ * kernels, every other datatype, built-in op and PreMulSum by an all-gather and the fold pack. */
 ncclResult_t sccl_engine_allreduce(sccl_engine *engine, const void *sendbuff, void *recvbuff, size_t count,
-                                   ncclDataType_t datatype, ncclRedOp_t op, cudaStream_t stream, char *err,
-                                   size_t err_len);
+                                   ncclDataType_t datatype, ncclRedOp_t op, const sccl_premul_op *premul,
+                                   cudaStream_t stream, char *err, size_t err_len);
 /* Concatenate every rank's `count` elements in rank order into `recvbuff`. */
 ncclResult_t sccl_engine_allgather(sccl_engine *engine, const void *sendbuff, void *recvbuff, size_t count,
                                    ncclDataType_t datatype, cudaStream_t stream, char *err, size_t err_len);
 /* Chunk `rank` (of `count` elements) of the reduction of every rank's W chunks into `recvbuff`. */
 ncclResult_t sccl_engine_reducescatter(sccl_engine *engine, const void *sendbuff, void *recvbuff, size_t count,
-                                       ncclDataType_t datatype, ncclRedOp_t op, cudaStream_t stream, char *err,
-                                       size_t err_len);
+                                       ncclDataType_t datatype, ncclRedOp_t op, const sccl_premul_op *premul,
+                                       cudaStream_t stream, char *err, size_t err_len);
 /* The reduction into `recvbuff` on rank `root` only (an all-reduce whose result other ranks drop). */
 ncclResult_t sccl_engine_reduce(sccl_engine *engine, const void *sendbuff, void *recvbuff, size_t count,
-                                ncclDataType_t datatype, ncclRedOp_t op, int root, cudaStream_t stream, char *err,
-                                size_t err_len);
+                                ncclDataType_t datatype, ncclRedOp_t op, const sccl_premul_op *premul, int root,
+                                cudaStream_t stream, char *err, size_t err_len);
+/* Ensure PreMulSum kernels are loaded in the communicator's CUDA context (lazy on 1-rank comms). */
+ncclResult_t sccl_engine_prepare_premul(sccl_engine *engine, char *err, size_t len);
+/* Record a refused reduction op in the engine's receipt counters. */
+void sccl_engine_note_refused_op(sccl_engine *engine);
+/* Quiesce pending eager work, mark engine suspended, and free reclaimable device staging buffers. */
+ncclResult_t sccl_engine_suspend(sccl_engine *engine, int flags, char *err, size_t len);
+/* Restore engine to active state, re-allocating scratch buffers released during suspend. */
+ncclResult_t sccl_engine_resume(sccl_engine *engine, char *err, size_t len);
 /* Rank `root`'s `count` elements into every rank's `recvbuff` (an all-gather of the root's tiles). */
 ncclResult_t sccl_engine_broadcast(sccl_engine *engine, const void *sendbuff, void *recvbuff, size_t count,
                                    ncclDataType_t datatype, int root, cudaStream_t stream, char *err, size_t err_len);

@@ -145,6 +145,12 @@ int sccl_kp_fold_function(sccl_CUcontext ctx, int datatype, int op, sccl_CUfunct
 /* Fold `world` rows of `count` elements, rows `pitch` bytes apart from `rows`, into `out`. */
 sccl_CUresult sccl_kp_launch_fold(sccl_CUfunction function, uint64_t rows, int64_t pitch, uint64_t out, int64_t count,
                                   int32_t world, unsigned grid, unsigned threads, sccl_CUstream stream);
+/* The PreMulSum local pre-multiply entry of an NCCL datatype (ncclInt8 ... ncclFloat8e5m2). */
+int sccl_kp_premul_function(sccl_CUcontext ctx, int datatype, sccl_CUfunction *out);
+/* Pre-multiply `count` elements from `in` into `out` using host-immediate `scalar_val` or device `scalar_ptr`. */
+sccl_CUresult sccl_kp_launch_premul(sccl_CUfunction function, uint64_t in, uint64_t out, int64_t count,
+                                    uint64_t scalar_val, uint64_t scalar_ptr, int32_t is_device, unsigned grid,
+                                    unsigned threads, sccl_CUstream stream);
 /* The chain all-reduce entry of a dtype and unroll, in a context the packs are loaded in. */
 int sccl_kp_chain_function(sccl_CUcontext ctx, int dtype, int unroll, sccl_CUfunction *out);
 sccl_CUresult sccl_kp_launch_chain(sccl_CUfunction function, const sccl_chain_args *args, unsigned grid,

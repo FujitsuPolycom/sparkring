@@ -96,9 +96,30 @@ static uint64_t gather_tile(const sccl_engine *e) {
 }
 static uint64_t scatter_tile(const sccl_engine *e) { return gather_tile(e) / (uint64_t)e->world / PACK * PACK; }
 
+/* Pre-multiply `count` elements of `datatype` from `in` into `out` by `premul`'s per-rank scalar. */
+static ncclResult_t premul_into(sccl_engine *e, ncclDataType_t datatype, const sccl_premul_op *premul,
+                                sccl_CUdeviceptr in, sccl_CUdeviceptr out, uint64_t count, sccl_CUstream stream,
+                                char *err, size_t len) {
+  enum { PREMUL_THREADS = 256, PREMUL_MAX_GRID = 4096 };
+  if (!e->premul[datatype]) {
+    put_error(err, len, "PreMulSum kernel for %s is not loaded", type_names[datatype]);
+    return ncclInternalError;
+  }
+  uint64_t blocks = (count + PREMUL_THREADS - 1) / PREMUL_THREADS;
+  unsigned grid = blocks < 1 ? 1u : blocks < PREMUL_MAX_GRID ? (unsigned)blocks : (unsigned)PREMUL_MAX_GRID;
+  sccl_CUresult r = sccl_kp_launch_premul(e->premul[datatype], in, out, (int64_t)count, premul->scalar_bits,
+                                          premul->scalar_ptr, premul->is_device, grid, PREMUL_THREADS, stream);
+  if (r != SCCL_CUDA_SUCCESS) {
+    put_error(err, len, "launching the %s premul: %s", type_names[datatype], sccl_cuda_result_text(r));
+    return ncclUnhandledCudaError;
+  }
+  atomic_fetch_add_explicit(&e->premul_ops, 1, memory_order_relaxed);
+  return ncclSuccess;
+}
+
 /* Fold the W rows of `count` elements at `rows` (`pitch` bytes apart) into `out`, through scratch[0]
  * when `out` is not aligned to the element. */
-static ncclResult_t fold_into(sccl_engine *e, ncclDataType_t datatype, ncclRedOp_t op, size_t item,
+static ncclResult_t fold_into(sccl_engine *e, ncclDataType_t datatype, ncclRedOp_t op, int is_premul, size_t item,
                               sccl_CUdeviceptr rows, uint64_t pitch, sccl_CUdeviceptr out, uint64_t count,
                               sccl_CUstream stream, char *err, size_t len) {
   enum { FOLD_THREADS = 256, FOLD_MAX_GRID = 4096 };
@@ -111,7 +132,7 @@ static ncclResult_t fold_into(sccl_engine *e, ncclDataType_t datatype, ncclRedOp
     put_error(err, len, "launching the %s %s fold: %s", type_names[datatype], op_names[op], sccl_cuda_result_text(r));
     return ncclUnhandledCudaError;
   }
-  atomic_fetch_add_explicit(&e->folds[datatype][op], 1, memory_order_relaxed);
+  if (!is_premul) atomic_fetch_add_explicit(&e->folds[datatype][op], 1, memory_order_relaxed);
   if (target != out && cuda_check(copy_async(e, out, target, count * item, stream), "copying to an unaligned output",
                                   err, len))
     return ncclUnhandledCudaError;
@@ -478,6 +499,11 @@ SCCL_INTERNAL ncclResult_t begin_call(sccl_engine *e, const char *what, sccl_CUs
     pthread_mutex_unlock(&e->lock);
     return ncclInvalidUsage;
   }
+  if (__atomic_load_n(&e->suspended, __ATOMIC_ACQUIRE)) {
+    put_error(err, len, "%s: communicator is suspended; call ncclCommResume first", what);
+    pthread_mutex_unlock(&e->lock);
+    return ncclInvalidUsage;
+  }
   sccl_CUcontext current = NULL;
   if (cu->CtxGetCurrent(&current) != SCCL_CUDA_SUCCESS || current != e->ctx) {
     if (cuda_check(cu->CtxPushCurrent(e->ctx), "making the communicator's context current", err, len)) {
@@ -724,10 +750,12 @@ static ncclResult_t stage_chunks(sccl_engine *e, sccl_CUdeviceptr src, uint64_t 
 
 /* The generic reduce-scatter: tiles of every rank's chunks exchanged by the all-to-all kernel (or ring
  * all-gathers per target chunk when LIBSIRCL_RING_ONLY=1) into the rows of scratch[1], then folded in rank
- * order into `dst`. */
-static ncclResult_t fold_scatter(sccl_engine *e, ncclDataType_t datatype, ncclRedOp_t op, size_t item,
-                                 sccl_CUdeviceptr src, sccl_CUdeviceptr dst, uint64_t chunk, int capturing,
-                                 sccl_CUstream stream, char *err, size_t len) {
+ * order into `dst`. When `premul` is set, each rank pre-multiplies its own input tile into scratch[0] before
+ * the exchange, then folds with ncclSum. */
+static ncclResult_t fold_scatter(sccl_engine *e, ncclDataType_t datatype, ncclRedOp_t op, const sccl_premul_op *premul,
+                                 size_t item, sccl_CUdeviceptr src, sccl_CUdeviceptr dst, uint64_t chunk,
+                                 int capturing, sccl_CUstream stream, char *err, size_t len) {
+  ncclRedOp_t fold_op = premul ? ncclSum : op;
   if (e->shared.ring_only) {
     ncclResult_t result = ncclSuccess;
     sccl_CUdeviceptr in_src = src;
@@ -744,7 +772,11 @@ static ncclResult_t fold_scatter(sccl_engine *e, ncclDataType_t datatype, ncclRe
       uint64_t padded = (piece + PACK - 1) / PACK * PACK;
       for (int target = 0; result == ncclSuccess && target < e->world; ++target) {
         sccl_CUdeviceptr in = in_src + (uint64_t)target * chunk + column;
-        if (in % PACK || piece % PACK) {
+        if (premul) {
+          result = premul_into(e, datatype, premul, in, e->scratch[0], piece / item, stream, err, len);
+          if (result != ncclSuccess) break;
+          in = e->scratch[0];
+        } else if (in % PACK || piece % PACK) {
           if (cuda_check(copy_async(e, e->scratch[0], in, piece, stream), "staging a chunk", err, len)) {
             result = ncclUnhandledCudaError;
             break;
@@ -753,21 +785,27 @@ static ncclResult_t fold_scatter(sccl_engine *e, ncclDataType_t datatype, ncclRe
         }
         result = ring_gather_padded(e, in, e->scratch[1], padded, stream, err, len);
         if (result == ncclSuccess && target == e->rank)
-          result = fold_into(e, datatype, op, item, e->scratch[1], padded, dst + column, piece / item, stream, err,
-                             len);
+          result = fold_into(e, datatype, fold_op, premul != NULL, item, e->scratch[1], padded, dst + column,
+                             piece / item, stream, err, len);
       }
     }
     return result;
   }
   uint64_t tile = scatter_tile(e);
-  int direct_in = src % PACK == 0 && chunk % PACK == 0;
+  int direct_in = !premul && src % PACK == 0 && chunk % PACK == 0;
   ncclResult_t result = ncclSuccess;
   for (uint64_t column = 0; result == ncclSuccess && column < chunk; column += tile) {
     uint64_t piece = chunk - column < tile ? chunk - column : tile;
     uint64_t padded = (piece + PACK - 1) / PACK * PACK;
     sccl_CUdeviceptr in = src + column;
     uint64_t stride = chunk;
-    if (!direct_in) {
+    if (premul) {
+      for (int r = 0; result == ncclSuccess && r < e->world; ++r)
+        result = premul_into(e, datatype, premul, src + (uint64_t)r * chunk + column,
+                             e->scratch[0] + (uint64_t)r * padded, piece / item, stream, err, len);
+      in = e->scratch[0];
+      stride = padded;
+    } else if (!direct_in) {
       result = stage_chunks(e, src, chunk, column, piece, padded, stream, err, len);
       in = e->scratch[0];
       stride = padded;
@@ -776,16 +814,19 @@ static ncclResult_t fold_scatter(sccl_engine *e, ncclDataType_t datatype, ncclRe
       result = launch_scatter(e, e->fn[SCCL_K_ALLTOALL][0], &e->scatter_ops, in, e->scratch[1], padded, stride,
                               padded, stream, err, len);
     if (result == ncclSuccess)
-      result = fold_into(e, datatype, op, item, e->scratch[1], padded, dst + column, piece / item, stream, err, len);
+      result = fold_into(e, datatype, fold_op, premul != NULL, item, e->scratch[1], padded, dst + column,
+                         piece / item, stream, err, len);
   }
   return result;
 }
 
 /* The generic all-reduce: tiles of every rank's bytes all-gathered into the rows of scratch[1], then folded
- * in rank order into `dst` (a zero `dst` discards). */
-static ncclResult_t fold_reduce(sccl_engine *e, ncclDataType_t datatype, ncclRedOp_t op, size_t item,
-                                sccl_CUdeviceptr src, sccl_CUdeviceptr dst, uint64_t nbytes, sccl_CUstream stream,
-                                char *err, size_t len) {
+ * in rank order into `dst` (a zero `dst` discards). When `premul` is set, each rank pre-multiplies its own
+ * input tile into scratch[0] before the all-gather, then folds with ncclSum. */
+static ncclResult_t fold_reduce(sccl_engine *e, ncclDataType_t datatype, ncclRedOp_t op, const sccl_premul_op *premul,
+                                size_t item, sccl_CUdeviceptr src, sccl_CUdeviceptr dst, uint64_t nbytes,
+                                sccl_CUstream stream, char *err, size_t len) {
+  ncclRedOp_t fold_op = premul ? ncclSum : op;
   uint64_t tile = gather_tile(e);
   unsigned cap = nbytes <= tile ? e->shared.blocks : e->shared.large_blocks;
   ncclResult_t result = ncclSuccess;
@@ -793,7 +834,11 @@ static ncclResult_t fold_reduce(sccl_engine *e, ncclDataType_t datatype, ncclRed
     uint64_t piece = nbytes - column < tile ? nbytes - column : tile;
     uint64_t padded = (piece + PACK - 1) / PACK * PACK;
     sccl_CUdeviceptr in = src + column;
-    if (in % PACK || piece % PACK) {
+    if (premul) {
+      result = premul_into(e, datatype, premul, in, e->scratch[0], piece / item, stream, err, len);
+      if (result != ncclSuccess) break;
+      in = e->scratch[0];
+    } else if (in % PACK || piece % PACK) {
       if (cuda_check(copy_async(e, e->scratch[0], in, piece, stream), "staging the input", err, len))
         return ncclUnhandledCudaError;
       in = e->scratch[0];
@@ -801,26 +846,35 @@ static ncclResult_t fold_reduce(sccl_engine *e, ncclDataType_t datatype, ncclRed
     result = e->shared.ring_only ? ring_gather_padded(e, in, e->scratch[1], padded, stream, err, len)
                                  : launch_gather(e, in, e->scratch[1], padded, padded, cap, stream, err, len);
     if (result == ncclSuccess && dst)
-      result = fold_into(e, datatype, op, item, e->scratch[1], padded, dst + column, piece / item, stream, err, len);
+      result = fold_into(e, datatype, fold_op, premul != NULL, item, e->scratch[1], padded, dst + column,
+                         piece / item, stream, err, len);
   }
   return result;
 }
 
 /* The reduction a call names: the transport kernels' own (float16, bfloat16, float32 sum) or the fold
- * pack's. Returns the transport dtype, SCCL_FOLD_PATH for the fold, or -1 with an error for an op that is
- * not built in. */
+ * pack's (including PreMulSum). Returns the transport dtype, SCCL_FOLD_PATH for the fold, or -1 with an
+ * error for an invalid op or datatype mismatch. */
 enum { SCCL_FOLD_PATH = 100 };
-static int reduction_path(sccl_engine *e, const char *what, ncclDataType_t datatype, ncclRedOp_t op, size_t *item,
-                          char *err, size_t len) {
+static int reduction_path(sccl_engine *e, const char *what, ncclDataType_t datatype, ncclRedOp_t op,
+                          const sccl_premul_op *premul, size_t *item, char *err, size_t len) {
   *item = nccl_type_size(datatype);
   if (!*item) {
     put_error(err, len, "%s: invalid datatype %d", what, (int)datatype);
     return -1;
   }
+  if (premul) {
+    if (premul->datatype != datatype) {
+      atomic_fetch_add_explicit(&e->refused_op, 1, memory_order_relaxed);
+      put_error(err, len, "%s: PreMulSum op datatype %d does not match collective datatype %d", what,
+                (int)premul->datatype, (int)datatype);
+      return -1;
+    }
+    return SCCL_FOLD_PATH;
+  }
   if ((int)op < 0 || (int)op >= SCCL_FOLD_OPS) {
     atomic_fetch_add_explicit(&e->refused_op, 1, memory_order_relaxed);
-    put_error(err, len, "%s: reduction op %d is not a built-in op (ncclRedOpCreatePreMulSum is unsupported)", what,
-              (int)op);
+    put_error(err, len, "%s: reduction op %d is not a valid built-in or PreMulSum op", what, (int)op);
     return -1;
   }
   size_t size = 0;
@@ -829,10 +883,10 @@ static int reduction_path(sccl_engine *e, const char *what, ncclDataType_t datat
 }
 
 ncclResult_t sccl_engine_reducescatter(sccl_engine *e, const void *sendbuff, void *recvbuff, size_t count,
-                                       ncclDataType_t datatype, ncclRedOp_t op, cudaStream_t stream_handle, char *err,
-                                       size_t len) {
+                                       ncclDataType_t datatype, ncclRedOp_t op, const sccl_premul_op *premul,
+                                       cudaStream_t stream_handle, char *err, size_t len) {
   size_t item = 0;
-  int dtype = reduction_path(e, "ncclReduceScatter", datatype, op, &item, err, len);
+  int dtype = reduction_path(e, "ncclReduceScatter", datatype, op, premul, &item, err, len);
   if (dtype < 0) return ncclInvalidArgument;
   if (count == 0) return ncclSuccess;
   ncclResult_t result = check_args(e, "ncclReduceScatter", sendbuff, recvbuff, count, item, err, len);
@@ -847,14 +901,18 @@ ncclResult_t sccl_engine_reducescatter(sccl_engine *e, const void *sendbuff, voi
   uint64_t op_bytes = e->shared.large_piece < e->shared.slot_bytes ? e->shared.large_piece : e->shared.slot_bytes;
   uint64_t tile = op_bytes / (uint64_t)e->world / PACK * PACK;
   if (e->world == 1) {
-    if (src != dst && cuda_check(copy_async(e, dst, src, chunk, stream), "one-rank reduce-scatter copy", err, len))
+    if (premul) {
+      result = premul_into(e, datatype, premul, src, dst, count, stream, err, len);
+    } else if (src != dst && cuda_check(copy_async(e, dst, src, chunk, stream), "one-rank reduce-scatter copy", err,
+                                        len)) {
       result = ncclUnhandledCudaError;
+    }
   } else if (dtype == SCCL_FOLD_PATH) {
-    result = fold_scatter(e, datatype, op, item, src, dst, chunk, call.capturing, stream, err, len);
+    result = fold_scatter(e, datatype, op, premul, item, src, dst, chunk, call.capturing, stream, err, len);
   } else if (scatter_link_kind(e, chunk) >= 0) {
     result = scatter_link(e, scatter_link_kind(e, chunk), dtype, src, dst, chunk, call.capturing, stream, err, len);
   } else if (e->shared.ring_only) {
-    result = fold_scatter(e, datatype, op, item, src, dst, chunk, call.capturing, stream, err, len);
+    result = fold_scatter(e, datatype, op, premul, item, src, dst, chunk, call.capturing, stream, err, len);
   } else if (chunk % PACK == 0 && src % PACK == 0 && dst % PACK == 0) {
     for (uint64_t column = 0; result == ncclSuccess && column < chunk; column += tile) {
       uint64_t piece = chunk - column < tile ? chunk - column : tile;
@@ -888,10 +946,10 @@ ncclResult_t sccl_engine_reducescatter(sccl_engine *e, const void *sendbuff, voi
 /* The reduction of every rank's `count` elements into `recvbuff`, or discarded when `discard` is set
  * (ncclReduce on a rank other than the root, whose output stays in scratch). */
 static ncclResult_t reduce_into(sccl_engine *e, const char *what, const void *sendbuff, void *recvbuff, size_t count,
-                                ncclDataType_t datatype, ncclRedOp_t op, int discard, cudaStream_t stream_handle,
-                                char *err, size_t len) {
+                                ncclDataType_t datatype, ncclRedOp_t op, const sccl_premul_op *premul, int discard,
+                                cudaStream_t stream_handle, char *err, size_t len) {
   size_t item = 0;
-  int dtype = reduction_path(e, what, datatype, op, &item, err, len);
+  int dtype = reduction_path(e, what, datatype, op, premul, &item, err, len);
   if (dtype < 0) return ncclInvalidArgument;
   if (count == 0) return ncclSuccess;
   if (count > SIZE_MAX / item) {
@@ -917,12 +975,15 @@ static ncclResult_t reduce_into(sccl_engine *e, const char *what, const void *se
   if (result != ncclSuccess) return result;
   int capturing = call.capturing;
   if (e->world == 1) {
-    if (dst && src != dst && cuda_check(copy_async(e, dst, src, nbytes, stream), "one-rank copy", err, len))
+    if (premul) {
+      if (dst) result = premul_into(e, datatype, premul, src, dst, count, stream, err, len);
+    } else if (dst && src != dst && cuda_check(copy_async(e, dst, src, nbytes, stream), "one-rank copy", err, len)) {
       result = ncclUnhandledCudaError;
+    }
     goto counted;
   }
   if (dtype == SCCL_FOLD_PATH) {
-    result = fold_reduce(e, datatype, op, item, src, dst, nbytes, stream, err, len);
+    result = fold_reduce(e, datatype, op, premul, item, src, dst, nbytes, stream, err, len);
     goto counted;
   }
   if (!strcmp(what, "ncclReduce") && op == ncclSum && nbytes % PACK == 0 && pair_exchange_ok(e, nbytes)) {
@@ -967,8 +1028,8 @@ static ncclResult_t reduce_into(sccl_engine *e, const char *what, const void *se
   }
   if (e->shared.ring_only) {
     if (result == ncclSuccess && start < nbytes)
-      result = fold_reduce(e, datatype, op, item, src + start, dst ? dst + start : 0, nbytes - start, stream, err,
-                           len);
+      result = fold_reduce(e, datatype, op, premul, item, src + start, dst ? dst + start : 0, nbytes - start, stream,
+                           err, len);
     goto counted;
   }
   for (uint64_t offset = start; result == ncclSuccess && offset < body; offset += e->shared.large_piece) {
@@ -1000,19 +1061,20 @@ counted:
 }
 
 ncclResult_t sccl_engine_allreduce(sccl_engine *e, const void *sendbuff, void *recvbuff, size_t count,
-                                   ncclDataType_t datatype, ncclRedOp_t op, cudaStream_t stream, char *err,
-                                   size_t len) {
-  return reduce_into(e, "ncclAllReduce", sendbuff, recvbuff, count, datatype, op, 0, stream, err, len);
+                                   ncclDataType_t datatype, ncclRedOp_t op, const sccl_premul_op *premul,
+                                   cudaStream_t stream, char *err, size_t len) {
+  return reduce_into(e, "ncclAllReduce", sendbuff, recvbuff, count, datatype, op, premul, 0, stream, err, len);
 }
 
 ncclResult_t sccl_engine_reduce(sccl_engine *e, const void *sendbuff, void *recvbuff, size_t count,
-                                ncclDataType_t datatype, ncclRedOp_t op, int root, cudaStream_t stream, char *err,
-                                size_t len) {
+                                ncclDataType_t datatype, ncclRedOp_t op, const sccl_premul_op *premul, int root,
+                                cudaStream_t stream, char *err, size_t len) {
   if (root < 0 || root >= e->world) {
     put_error(err, len, "ncclReduce: root %d is outside 0-%d", root, e->world - 1);
     return ncclInvalidArgument;
   }
-  return reduce_into(e, "ncclReduce", sendbuff, recvbuff, count, datatype, op, e->rank != root, stream, err, len);
+  return reduce_into(e, "ncclReduce", sendbuff, recvbuff, count, datatype, op, premul, e->rank != root, stream, err,
+                     len);
 }
 
 ncclResult_t sccl_engine_broadcast(sccl_engine *e, const void *sendbuff, void *recvbuff, size_t count,
