@@ -100,7 +100,8 @@ DIGEST_VARIABLE = "SPARKRING_LIBSIRCL_SHA256"
 RECEIPT_PREFIX = transport.RECEIPT_TARGET + "/libsircl"
 # Variables this transport sets; a profile that sets one, or any LIBSIRCL_* variable, is refused.
 OWNED = (*ROUTE_VARIABLES, LIBRARY_VARIABLE, DIGEST_VARIABLE, "LIBSIRCL_TRANSPORT", "LIBSIRCL_RECEIPT",
-         FAIL_STOP_VARIABLE, "LIBSIRCL_NCCL_API_VERSION", "SIRCL_GID_INDEX", "SIRCL_BOOTSTRAP_ADDR")
+         FAIL_STOP_VARIABLE, "LIBSIRCL_NCCL_API_VERSION", "LIBSIRCL_P2P_CHANNELS", "SIRCL_GID_INDEX",
+         "SIRCL_BOOTSTRAP_ADDR")
 # vLLM's collective paths that bypass PyNccl, each turned off so that PyNccl carries the device communicators'
 # collectives: PyNccl on, torch and NCCL symmetric memory (and with it NCCL's optional ncclMemAlloc allocator,
 # whose callers ignore its errors), FlashInfer's all-reduce and PCIe IPC all-reduce, and B12X's PCIe all-reduce.
@@ -455,26 +456,27 @@ def _count(arguments, *flags):
         raise LibsirclError(f"{flags[0]} {text!r} is not a number") from None
 
 
-def capability_problems(arguments):
+def capability_problems(arguments, *, p2p_channels=True):
     """vLLM features that need what libsircl does not carry; empty when the command needs none of them.
 
     libsircl exports ``ncclCommSuspend`` and ``ncclCommResume`` only as
-    refusals; it carries point-to-point only between the two ranks of a
-    two-rank communicator; expert parallelism stays on the all-to-all backend
-    whose variable all-gathers and reduce-scatters are grouped broadcasts and
-    reductions; and the sequence-parallelism pass stays off with the other
-    communication fusions.
+    refusals until sleep-mode hardware qualification lands; multi-stage
+    pipeline parallelism (``PP > 2``) runs over libsircl's N-rank point-to-point
+    channels when ``p2p_channels`` is enabled (``LIBSIRCL_P2P_CHANNELS=on``);
+    standard PyNccl data parallelism and expert parallelism on
+    ``--all2all-backend allgather_reducescatter`` (grouped broadcasts and
+    reductions) are admitted; and the sequence-parallelism pass stays off with
+    the other communication fusions.
     """
     problems = []
     if "--enable-sleep-mode" in arguments:
         problems.append("--enable-sleep-mode suspends PyNccl's communicators with ncclCommSuspend and ncclCommResume, "
                         "which libsircl exports only as refusals")
     stages = _count(arguments, "--pipeline-parallel-size", "-pp")
-    if stages > 2:
-        problems.append(f"pipeline parallelism {stages} sends point-to-point on {stages}-rank communicators; libsircl "
-                        "carries point-to-point only between the two ranks of a two-rank communicator")
-    if _count(arguments, "--data-parallel-size", "-dp") > 1:
-        problems.append("data parallelism, which no libsircl evidence covers")
+    if stages > 2 and not p2p_channels:
+        problems.append(f"pipeline parallelism {stages} sends point-to-point on {stages}-rank communicators; "
+                        "enable LIBSIRCL_P2P_CHANNELS=on for point-to-point across more than two ranks")
+    _count(arguments, "--data-parallel-size", "-dp")
     backend = argument(arguments, "--all2all-backend")
     if ("--enable-expert-parallel" in arguments or "-ep" in arguments) and backend != "allgather_reducescatter":
         problems.append(f"expert parallelism with the {backend or 'default'} all-to-all backend; libsircl carries "
@@ -491,10 +493,16 @@ def capability_problems(arguments):
     return problems
 
 
-def refusals(profile_environment, arguments):
+def refusals(profile_environment, arguments, *, p2p_channels=False):
     """Why a profile cannot run with vLLM's PyNccl on libsircl: settings whose collectives bypass PyNccl, reach
     torch's own NCCL, break the one issuing order libsircl's communicators need, or need what libsircl does not
-    carry (``capability_problems``); empty when it can."""
+    carry (``capability_problems``); empty when it can.
+
+    ``p2p_channels`` defaults to False for callers that do not wire
+    ``LIBSIRCL_P2P_CHANNELS=on`` into container environments (such as
+    stock-image vLLM preflight); ``environment()`` enables it and sets
+    ``LIBSIRCL_P2P_CHANNELS=on`` when ``--pipeline-parallel-size`` exceeds 2.
+    """
     plan = _plan()
     problems = plan.nccl_free_problems(profile_environment, nccl_mode="never", required=True, arguments=arguments)
     problems += plan.relay_conflicts(arguments, profile_environment)
@@ -503,7 +511,7 @@ def refusals(profile_environment, arguments):
         problems.append(batching + "; libsircl's communicators need one issuing order too")
     if plan.recipe_dcp(arguments) != 1:
         problems.append("the command sets decode-context parallelism, which no libsircl evidence covers")
-    return problems + capability_problems(list(arguments))
+    return problems + capability_problems(list(arguments), p2p_channels=p2p_channels)
 
 
 def library_environment(block):
@@ -524,18 +532,21 @@ def environment(value, profile_environment, arguments):
     plan = _plan()
     owned = owned_settings(profile_environment)
     _require(not owned, f"the profile sets {owned}, which the libsircl transport owns")
-    problems = refusals(profile_environment, arguments)
+    problems = refusals(profile_environment, arguments, p2p_channels=True)
     _require(not problems, "the libsircl transport refuses this profile: " + "; ".join(problems))
     try:
         gid = int(profile_environment.get("NCCL_IB_GID_INDEX", "3"))
     except ValueError:
         raise LibsirclError("the profile's NCCL_IB_GID_INDEX is not a number") from None
-    return {
+    result = {
         **library_environment(value["libsircl"]), "SIRCL_GID_INDEX": str(gid),
         **plan.DISABLED_TRANSPORTS, **INDEPENDENT_TRANSPORTS_OFF,
         # NCCL logs every communicator it creates, so one that torch's NVIDIA NCCL makes shows in the model log.
         **plan.nccl_debug_environment(True, {}),
     }
+    if _count(arguments, "--pipeline-parallel-size", "-pp") > 2:
+        result["LIBSIRCL_P2P_CHANNELS"] = "on"
+    return result
 
 
 def plugins(value):

@@ -32,12 +32,28 @@ def test_settings_replace_only_the_named_values():
         "--kv-cache-gib 16 (profile: 24)", "--max-images 8 (profile: 3)"]
 
 
-def test_a_setting_the_profile_does_not_set_is_refused():
+def test_missing_flags_and_mm_keys_are_inserted_cleanly():
     args = profile_args(DEEPSEEK)
-    with pytest.raises(ValueError, match="--max-videos does not apply to this profile: its --limit-mm-per-prompt sets no video limit"):
-        serving.apply(args, {"max_videos": 1})
-    with pytest.raises(ValueError, match="--kv-cache-gib does not apply to this profile: it sets no --kv-cache-memory-bytes"):
-        serving.apply(args, {"kv_cache_gib": 20})
+    assert "--kv-cache-memory-bytes" not in args
+    assert "video" not in json.loads(args[args.index("--limit-mm-per-prompt") + 1])
+
+    changed = serving.apply(args, {"max_videos": 1, "kv_cache_gib": 20})
+    assert json.loads(changed[changed.index("--limit-mm-per-prompt") + 1])["video"] == 1
+    assert changed[changed.index("--kv-cache-memory-bytes") + 1] == str(20 * 2**30)
+    assert serving.describe({"kv_cache_gib": 20, "max_videos": 1}, tuple(args)) == [
+        "--kv-cache-gib 20 (profile: unset)", "--max-videos 1 (profile: unset)"]
+    assert any("without a default KV-cache limit" in line for line in serving.warnings({"kv_cache_gib": 20}, tuple(args)))
+
+    # A minimal command without --limit-mm-per-prompt or --max-num-seqs gets both inserted.
+    minimal = ["serve", "/model"]
+    inserted = serving.apply(minimal, {"max_images": 2, "max_concurrency": 8, "context_length": 8192})
+    assert json.loads(inserted[inserted.index("--limit-mm-per-prompt") + 1]) == {"image": 2}
+    assert inserted[inserted.index("--max-num-seqs") + 1] == "8"
+    assert inserted[inserted.index("--max-model-len") + 1] == "8192"
+
+    # Malformed duplicate flags are still refused.
+    with pytest.raises(ValueError, match="malformed --max-num-seqs"):
+        serving.apply(["serve", "--max-num-seqs", "4", "--max-num-seqs", "8"], {"max_concurrency": 2})
 
 
 def test_only_named_whole_numbers_in_range_are_settings():
@@ -73,13 +89,13 @@ def test_init_refuses_a_setting_that_does_not_apply_before_creating_the_deployme
     monkeypatch.setattr(installer.distribution, "identity", lambda root: "1" * 40)
     value = cluster()
     planned = native_mesh.select(controller.model_site(value, DEEPSEEK), value, DEEPSEEK, invoke=lambda *a, **k: '{"mesh":null}')
-    with pytest.raises(ValueError, match="does not apply to this profile"):
+    with pytest.raises(ValueError, match="requires a SparkCache profile"):
         installer.init(tmp_path / "deployment", DEEPSEEK, planned, image_runtime=installer_image.for_profile(DEEPSEEK),
-                       settings={"kv_cache_gib": 20})
+                       settings={"sparkcache_size": 32 * 2**30})
     assert not (tmp_path / "deployment").exists()
 
 
-def test_a_kv_cache_up_to_a_tenth_above_the_profiles_is_accepted_with_a_warning():
+def test_a_kv_cache_up_to_a_tenth_above_the_profiles_is_accepted_with_a_warning(monkeypatch):
     args = profile_args(QWEN)
     assert serving.apply(args, {"kv_cache_gib": 24}) == tuple(args) and serving.warnings({"kv_cache_gib": 24}, tuple(args)) == []
     raised = serving.apply(args, {"kv_cache_gib": 26})
@@ -89,6 +105,14 @@ def test_a_kv_cache_up_to_a_tenth_above_the_profiles_is_accepted_with_a_warning(
         "requests. This value has not been validated as stable."]
     with pytest.raises(ValueError, match="--kv-cache-gib 27 is more than 26, a tenth above the profile's 24"):
         serving.apply(args, {"kv_cache_gib": 27})
+    # Explicit CLI opt-in or env toggle allows exceeding +10% with a warning while leaving host headroom checks intact.
+    overridden = serving.apply(args, {"kv_cache_gib": 32, "allow_unvalidated_kv_cache": True})
+    assert overridden[overridden.index("--kv-cache-memory-bytes") + 1] == str(32 * 2**30)
+    warned = serving.warnings({"kv_cache_gib": 32, "allow_unvalidated_kv_cache": True}, tuple(args))
+    assert len(warned) == 1 and "exceeds the +10% ceiling (26 GiB)" in warned[0] and "headroom checks still apply" in warned[0]
+    monkeypatch.setenv(serving.ALLOW_UNVALIDATED_KV_CACHE_ENV, "1")
+    env_overridden = serving.apply(args, {"kv_cache_gib": 32})
+    assert env_overridden[env_overridden.index("--kv-cache-memory-bytes") + 1] == str(32 * 2**30)
     # A small profile value still admits one more GiB.
     assert [serving.ceiling(value) for value in (4, 10, 24, 40)] == [5, 11, 26, 44]
 
@@ -462,3 +486,67 @@ def test_experimental_overrides_are_loaded_declaratively_with_backward_compatibl
     assert serving.engine_adapter("vllm").name == "vllm"
     assert serving.engine_adapter("sglang").name == "sglang"
     assert serving.engine_adapter("generic").name == "generic"
+
+
+def test_expert_parallel_and_row_owned_prefill_admit_derived_and_capable_v3_images():
+    from runtime.common import image_lock
+    # dev-20261016 derives from dev-20261013 and carries libsircl + required vLLM pin.
+    newer_v3 = json.loads(
+        (serving.RELEASES_ROOT / "dev-20261016-sparkcache-4a17f1f5198e-status038" / "installer-image.json")
+        .read_text(encoding="utf-8")
+    )
+    newer_v2_view = image_lock.v2_view(newer_v3)
+    path = {"backend": "sircl", "nccl": "never", "group": {"name": "path-4", "dcp": 1}, "tuning": {"tables": []}}
+    for image in (newer_v3, newer_v2_view):
+        serving.check_expert_parallel({"expert_parallel": True}, EXPERIMENT, image, {"backend": "libsircl"})
+        serving.check_row_owned_prefill({"row_owned_prefill": True}, EXPERIMENT, image, path)
+        serving.check_row_owned_prefill({"row_owned_prefill": True, "expert_parallel": True},
+                                        EXPERIMENT, image, {"backend": "libsircl"})
+    # DeepSeek SparkCache TP4 profile on checkpoint 1017 is also admitted on dev-20261016.
+    serving.check_expert_parallel({"expert_parallel": True}, ("deepseek-v41-flash-sparkcache-tp4", "1017"),
+                                  newer_v2_view, {"backend": "libsircl"})
+    # A custom/future v3 image outside runtime/releases/ is admitted by capability (libsircl + vllm pin).
+    custom_v3 = {
+        **newer_v3,
+        "name": "dev-20261101-custom-future",
+        "image_id": "sha256:" + "f" * 64,
+    }
+    serving.check_expert_parallel({"expert_parallel": True}, EXPERIMENT, custom_v3, {"backend": "libsircl"})
+    # A v3 image without libsircl or without the required vLLM pin is still refused.
+    no_libsircl = {**custom_v3, "transports": ["prepared", "sircl"], "libsircl": None}
+    with pytest.raises(ValueError, match="requires --image"):
+        serving.check_expert_parallel({"expert_parallel": True}, EXPERIMENT, no_libsircl, {"backend": "libsircl"})
+    older_pin = {**custom_v3, "sircl": {**custom_v3["sircl"], "vllm_pins": ["sparkring-kraken-beta-20261007-bc9ea774"]}}
+    with pytest.raises(ValueError, match="requires --image"):
+        serving.check_expert_parallel({"expert_parallel": True}, EXPERIMENT, older_pin, {"backend": "libsircl"})
+
+
+def test_ep_fast_loader_opt_in_preserves_b12x_loader_via_cli_or_env(monkeypatch):
+    from runtime.common.container_spec import ContainerSpec
+    base_spec = ContainerSpec(
+        name="sr-test-r0",
+        image_id=serving.ROW_OWNED_PREFILL_IMAGE_ID,
+        entrypoint=("/usr/local/bin/vllm",),
+        command=("serve", "/model", "--load-format", "b12x"),
+        environment={"VLLM_PLUGINS": "b12x_loader,sparkring_status,libsircl"},
+        mounts=(),
+        devices=(),
+    )
+    # Default: b12x_loader stripped and --load-format rewritten to auto.
+    default_ep = serving.container(base_spec, {"expert_parallel": True}, rank=0)
+    assert default_ep.command[default_ep.command.index("--load-format") + 1] == "auto"
+    assert "b12x_loader" not in default_ep.environment["VLLM_PLUGINS"].split(",")
+    # Explicit CLI switch --ep-fast-loader keeps b12x_loader and --load-format b12x.
+    cli_fast = serving.container(base_spec, {"expert_parallel": True, "ep_fast_loader": True}, rank=0)
+    assert cli_fast.command[cli_fast.command.index("--load-format") + 1] == "b12x"
+    assert "b12x_loader" in cli_fast.environment["VLLM_PLUGINS"].split(",")
+    assert cli_fast.environment[serving.EP_FAST_LOADER_ENV] == "1"
+    # Passing --ep-fast-loader without --expert-parallel is refused.
+    with pytest.raises(ValueError, match="--ep-fast-loader requires --expert-parallel"):
+        serving.check_expert_parallel({"ep_fast_loader": True}, EXPERIMENT, PINNED, {"backend": "libsircl"})
+    # Explicit environment toggle SPARKRING_EP_FAST_LOADER=1 also keeps b12x_loader.
+    monkeypatch.setenv(serving.EP_FAST_LOADER_ENV, "1")
+    env_fast = serving.container(base_spec, {"expert_parallel": True}, rank=0)
+    assert env_fast.command[env_fast.command.index("--load-format") + 1] == "b12x"
+    assert "b12x_loader" in env_fast.environment["VLLM_PLUGINS"].split(",")
+

@@ -32,6 +32,13 @@ def main() -> None:
 
     layout = routes.Layout.parse("ring:4")
     derived = routes.derive_routes(layout, 2)
+    synthetic_devices = tuple(sorted({
+        device
+        for r in range(layout.world)
+        for lanes in derived.route_map(r).values()
+        for device in lanes
+    }))
+    runtime._active_devices = lambda *args, **kwargs: synthetic_devices
 
     def configured(rank: int):
         s = runtime.RoceOneshotAllReduce.__new__(runtime.RoceOneshotAllReduce)

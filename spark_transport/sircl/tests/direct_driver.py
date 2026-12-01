@@ -58,6 +58,7 @@ def main(capacity: int, nbytes: int) -> None:
     s._ctrl_np = np.zeros(32, dtype=np.int32)
     peer_routes = derived.route_map(0)
     devices = sorted({device for lanes in peer_routes.values() for device in lanes})
+    runtime._active_devices = lambda *args, **kwargs: tuple(devices)
     s._configure(capacity, 64 << 10, devices, peer_routes, 3, None, None, None, None, None, None, None, "ring:8")
     route_maps = [derived.route_map(rank) for rank in range(layout.world)]
     s._plan_relays(route_maps)

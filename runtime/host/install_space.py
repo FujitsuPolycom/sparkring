@@ -82,10 +82,13 @@ PROBE_TIMEOUT = 120
 
 # Serving image
 
+SIZED_SCHEMAS = ("sparkring-installer-image/v2", "sparkring-installer-image/v3")
+
+
 def _sizes(value):
-    """``(image_bytes, download_bytes)`` of a ``sparkring-installer-image/v2`` lock, else ``(None, None)``."""
+    """``(image_bytes, download_bytes)`` of a ``sparkring-installer-image/v2`` or ``/v3`` lock, else ``(None, None)``."""
     sizes = value.get("image_bytes"), value.get("download_bytes")
-    if value.get("schema") != "sparkring-installer-image/v2" or not all(
+    if value.get("schema") not in SIZED_SCHEMAS or not all(
             type(size) is int and size > 0 for size in sizes):
         return None, None
     return sizes

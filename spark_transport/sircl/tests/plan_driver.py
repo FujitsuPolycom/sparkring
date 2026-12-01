@@ -49,7 +49,14 @@ def configured(runtime, routes, layout_text: str, rank: int):
     s._proxy = _Native()
     peer_routes = derived.route_map(rank)
     devices = sorted({device for lanes in peer_routes.values() for device in lanes})
-    s._configure(2 << 20, 64 << 10, devices, peer_routes, 3, None, None, None, None, None, None, None, layout_text)
+    # Hostless offline drivers validate against the synthetic layout's own devices rather than
+    # host /sys/class/infiniband (e.g. Azure CI runners exposing unrelated mana_0 RDMA devices).
+    original_active = runtime._active_devices
+    runtime._active_devices = lambda *args, **kwargs: tuple(devices)
+    try:
+        s._configure(2 << 20, 64 << 10, devices, peer_routes, 3, None, None, None, None, None, None, None, layout_text)
+    finally:
+        runtime._active_devices = original_active
     route_maps = [derived.route_map(other) for other in range(layout.world)]
     s._plan_relays(route_maps)
     s._plan_chain(route_maps)
