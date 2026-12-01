@@ -691,6 +691,21 @@ def test_not_in_effect_names_each_spark_and_value():
         "On Node A, sudo sparkring hairpin applies it after asking."]
 
 
+def test_remote_inserts_ssh_option_separator_and_rejects_leading_dash(monkeypatch):
+    import subprocess
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "ok\n", "")
+
+    monkeypatch.setattr(ring_module.subprocess, "run", fake_run)
+    assert ring_module.remote("root@192.0.2.11", ["true"], timeout=10) == "ok\n"
+    assert seen == [["ssh", *ring_module.SSH_OPTIONS, "--", "root@192.0.2.11", "true"]]
+    with pytest.raises(ValueError, match="Node target"):
+        ring_module.remote("-Fconfig@192.0.2.11", ["true"], timeout=10)
+
+
 # sparkring hairpin.
 
 @pytest.fixture

@@ -86,7 +86,7 @@ def setup(tmp_path, monkeypatch):
     manifest = json.dumps({"layers": [digest(small), digest(large)]}).encode()
     registry = Registry([small, large], manifest)
     reference = f"127.0.0.1:{registry.port}/{REPOSITORY}@{digest(manifest)}"
-    upstream = relay_module.Upstream(f"127.0.0.1:{registry.port}", REPOSITORY, scheme="http")
+    upstream = relay_module.Upstream(f"127.0.0.1:{registry.port}", REPOSITORY, scheme="http", allow_loopback=True)
     relay = relay_module.Relay(reference, tmp_path / "relay", upstream=upstream, port=0)
     yield registry, relay, small, large, manifest
     relay.close()
@@ -215,3 +215,48 @@ def test_upstream_auth_and_http_errors_raise_registry_unavailable():
         upstream.manifest("sha256:" + "0" * 64, None)
     with pytest.raises(relay_module.RegistryUnavailable, match="requires credentials"):
         upstream.authenticate('Basic realm="registry"')
+
+
+def test_default_opener_installs_only_http_family_handlers():
+    https_upstream = relay_module.Upstream("ghcr.io", REPOSITORY)
+    handler_types = tuple(type(h) for h in https_upstream.opener.handlers)
+    for forbidden in (urllib.request.FileHandler, urllib.request.FTPHandler, urllib.request.DataHandler,
+                      urllib.request.HTTPHandler):
+        assert forbidden not in handler_types
+    assert urllib.request.HTTPSHandler in handler_types
+    with pytest.raises(urllib.error.URLError):
+        https_upstream.opener.open("file:///etc/hosts")
+
+
+@pytest.mark.parametrize("realm", [
+    "file:///etc/passwd",
+    "ftp://auth.example.com/token",
+    "http://auth.example.com/token",
+    "https://user:pass@auth.example.com/token",
+    "https://auth.example.com/token#frag",
+    "https://127.0.0.1:8090/token",
+    "https://localhost/token",
+    "https://sub.localhost/token",
+    "https://[::1]/token",
+    "https://[::ffff:127.0.0.1]/token",
+    "https://169.254.169.254/latest/meta-data",
+    "https://[fe80::1]/token",
+    "https://0.0.0.0/token",
+    "https://[::]/token",
+])
+def test_authenticate_rejects_ssrf_and_unsafe_realm_urls(realm):
+    class NeverOpen:
+        def open(self, *args, **kwargs):
+            pytest.fail(f"opener should not have been called for {realm!r}")
+
+    upstream = relay_module.Upstream("ghcr.io", REPOSITORY, opener=NeverOpen())
+    with pytest.raises(ValueError, match="Refusing auth realm"):
+        upstream.authenticate(f'Bearer realm="{realm}",service="ghcr.io"')
+
+
+def test_redirect_handler_rejects_scheme_downgrade_or_file_redirect():
+    handler = relay_module._SchemeCheckedRedirectHandler(allowed_schemes=("https",))
+    request = urllib.request.Request("https://ghcr.io/v2/owner/image/blobs/sha256:" + "0" * 64)
+    for target in ("file:///etc/passwd", "http://storage.example.com/blob"):
+        with pytest.raises(ValueError, match="disallowed URL scheme"):
+            handler.redirect_request(request, None, 307, "Temporary Redirect", {}, target)

@@ -378,7 +378,10 @@ static int owned_segment(uint64_t addr, uint64_t length) {
   for (int i = 0; i < SV_SEGMENTS; ++i) {
     sv_segment *s = &segments[i];
     uint64_t base = (uint64_t)(uintptr_t)s->base;
-    if (s->used && s->owned && addr >= base && addr + length <= base + s->bytes) return i;
+    if (s->used && s->owned && addr >= base && addr <= base + s->bytes &&
+        length <= (base + s->bytes) - addr) {
+      return i;
+    }
   }
   return -1;
 }

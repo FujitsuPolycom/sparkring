@@ -672,9 +672,31 @@ def test_fetch_with_a_limit_runs_the_paced_program_without_the_parallel_download
     assert env.call("model-fetch", {"names": missing, "limit": 106_250_000})["complete"]
     [argv] = docker.runs()
     assert "HF_HUB_DISABLE_XET=1" in argv and "HF_HUB_ENABLE_HF_TRANSFER=0" in argv
+    assert "--read-only" in argv
+    assert argv[argv.index("--cap-drop") + 1] == "ALL"
+    assert argv[argv.index("--security-opt") + 1] == "no-new-privileges"
+    assert argv[argv.index("--tmpfs") + 1] == "/tmp:rw,noexec,nosuid,size=2g"
+    assert argv[argv.index("--pids-limit") + 1] == "256"
     code = argv[argv.index("-c") + 1]
     assert "limit_download(106250000)" in code and code.endswith(host.FETCH_CODE)
     assert all((env.model / name).read_bytes() == env.data[name] for name in missing)
+
+
+@pytest.mark.parametrize("bad_char", [",", '"'])
+def test_fetch_rejects_csv_delimiters_in_mount_source(tmp_path, monkeypatch, bad_char):
+    bad_model = tmp_path / f"model{bad_char}injected"
+    bad_model.mkdir()
+    env = environment(tmp_path, monkeypatch, model=bad_model)
+    monkeypatch.setattr(host, "_require_image", lambda card: None)
+
+    def fake_run(argv, **kwargs):
+        if argv[:3] == ["docker", "container", "inspect"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+        pytest.fail(f"unexpected docker command: {argv!r}")
+
+    monkeypatch.setattr(host, "run", fake_run)
+    with pytest.raises(ValueError, match="forbidden in Docker --mount"):
+        env.call("model-fetch", {"names": ["config.json"]})
 
 
 def in_place_env(tmp_path, monkeypatch, folder):

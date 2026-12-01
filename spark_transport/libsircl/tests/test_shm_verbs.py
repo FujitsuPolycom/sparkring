@@ -143,6 +143,85 @@ class ShmVerbsTests(unittest.TestCase):
                 self.assertIn("abort_from=2", out)
                 self.assertIn("failure on rank 1", out)
 
+    def test_owned_segment_rejects_uint64_wraparound(self):
+        transport = ROOT / "src" / "transport"
+        cc = os.environ.get("CC", "cc")
+        source = Path(self.build.name) / "overflow_test.c"
+        binary = Path(self.build.name) / "overflow_test"
+        source.write_text(
+            """
+#define SCCL_RENAME_VERBS 1
+#define SCCL_PROXY_TAG emu
+#include "proxy_names.h"
+#include <stdint.h>
+#include <stdio.h>
+#include "infiniband/verbs.h"
+#include "shm_verbs.h"
+
+int main(void) {
+  char err[128] = {0};
+  if (sccl_emu_attach(err, sizeof(err)) != 0) {
+    fprintf(stderr, "attach failed: %s\\n", err);
+    return 1;
+  }
+  uint8_t gid[16] = {0};
+  gid[15] = 1;
+  if (sccl_emu_add_device("mlx5_0", gid) < 0) return 2;
+  int num = 0;
+  struct ibv_device **list = ibv_get_device_list(&num);
+  if (!list || num < 1) return 3;
+  struct ibv_context *ctx = ibv_open_device(list[0]);
+  if (!ctx) return 4;
+  struct ibv_pd *pd = ibv_alloc_pd(ctx);
+  if (!pd) return 5;
+  void *base = sccl_emu_segment_alloc(4096, err, sizeof(err));
+  if (!base) {
+    fprintf(stderr, "alloc failed: %s\\n", err);
+    return 6;
+  }
+  /* Wraparound: addr + length overflows uint64_t and wraps below base + bytes. */
+  uint64_t addr = (uint64_t)(uintptr_t)base + 16;
+  size_t wrap_len = (size_t)(UINT64_MAX - 8);
+  struct ibv_mr *bad = ibv_reg_mr(pd, (void *)(uintptr_t)addr, wrap_len, IBV_ACCESS_LOCAL_WRITE);
+  if (bad != NULL) {
+    fprintf(stderr, "overflow length unexpectedly registered\\n");
+    return 7;
+  }
+  struct ibv_mr *oob = ibv_reg_mr(pd, (char *)base + 4096, 1, IBV_ACCESS_LOCAL_WRITE);
+  if (oob != NULL) {
+    fprintf(stderr, "out-of-bounds length unexpectedly registered\\n");
+    return 8;
+  }
+  struct ibv_mr *good = ibv_reg_mr(pd, (char *)base + 16, 4080, IBV_ACCESS_LOCAL_WRITE);
+  if (good == NULL) {
+    fprintf(stderr, "in-bounds registration failed\\n");
+    return 9;
+  }
+  ibv_dereg_mr(good);
+  sccl_emu_segment_free(base);
+  ibv_dealloc_pd(pd);
+  ibv_close_device(ctx);
+  ibv_free_device_list(list);
+  return 0;
+}
+""",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
+             "-I", str(transport / "fake_verbs"), "-I", str(transport),
+             str(source), str(transport / "shm_verbs.c"), "-o", str(binary)],
+            check=True,
+        )
+        env = dict(os.environ, SIRCL_EMU_FABRIC=f"/sircl-emu-overflow-{os.getpid()}")
+        try:
+            proc = subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        finally:
+            fabric = Path("/dev/shm") / env["SIRCL_EMU_FABRIC"].lstrip("/")
+            if fabric.exists():
+                fabric.unlink()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

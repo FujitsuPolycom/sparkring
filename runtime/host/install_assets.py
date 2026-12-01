@@ -687,8 +687,12 @@ class Assets:
                 needed = sorted(set(prepared["needed"]) & set(subset["files"]))
             if needed:
                 remote = target if self.local(source) else source
-                ssh = shlex.join(self.transport.argv(remote)[:-1])
-                alias = self.transport.argv(remote)[-1]
+                transport_argv = self.transport.argv(remote)
+                ssh_prefix = transport_argv[:-1]
+                if ssh_prefix and ssh_prefix[-1] == "--":
+                    ssh_prefix = ssh_prefix[:-1]
+                ssh = shlex.join(ssh_prefix)
+                alias = transport_argv[-1]
                 origin = (alias + ":" if not self.local(source) else "") + rows[source]["model"] + "/"
                 destination = (alias + ":" if not self.local(target) else "") + rsync_staging(rows[target]["model"]) + "/"
                 progress.command([*RSYNC, "--files-from=-", "-e", ssh, origin, destination],

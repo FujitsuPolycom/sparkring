@@ -26,7 +26,7 @@ def discover(*, run=subprocess.run):
 
 
 def target(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9._-]+@(?:[0-9]{1,3}\.){3}[0-9]{1,3}", value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*@(?:[0-9]{1,3}\.){3}[0-9]{1,3}", value):
         raise ValueError("Node target must be username@management-IPv4")
     address = ipaddress.IPv4Address(value.split("@", 1)[1])
     if address.is_loopback or address.is_unspecified or address.is_multicast:
@@ -36,7 +36,7 @@ def target(value):
 
 def ssh_argv(node, args, *, options=()):
     """The authenticated agent transport, shared by commands and telemetry streams."""
-    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", *options, target(node), shlex.join(args)]
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", *options, "--", target(node), shlex.join(args)]
 
 
 def ssh(node, args, *, data=None, run=subprocess.run, timeout=180, options=()):

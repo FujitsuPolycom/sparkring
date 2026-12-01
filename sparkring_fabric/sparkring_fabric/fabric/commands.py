@@ -64,7 +64,7 @@ class MarkerConfig:
     """Where the marker executable lives on every Spark and where each marker logs."""
 
     path: str = DEFAULT_MARKER
-    log_dir: str = "/tmp"
+    log_dir: str = STATE_DIR
     expected_sha256: str | None = None
 
     def __post_init__(self) -> None:
@@ -225,8 +225,9 @@ def marker_start(marker: MarkerConfig, device: str, rules: Iterable[tuple[str, i
     rule_words = " ".join(f"--rule {_ipv4(destination)}=0x{int(value):04x}" for destination, value in rules)
     if not rule_words:
         raise FabricError(f"a marker for {device} needs at least one rule")
-    return (f"(sudo -n setsid {q(marker.path)} --device {_device(device)} {rule_words} --managed "
-            f"< /dev/null > {q(marker.log(device))} 2>&1 &)")
+    return (f"sudo -n install -d -o root -g root -m 0755 {q(marker.log_dir)} && "
+            f'(sudo -n sh -c \'log="$1"; shift; exec setsid "$@" < /dev/null > "$log" 2>&1\' _ '
+            f"{q(marker.log(device))} {q(marker.path)} --device {_device(device)} {rule_words} --managed &)")
 
 
 def marker_stop(marker: MarkerConfig, pid: int) -> tuple[str, str]:

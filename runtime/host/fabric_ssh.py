@@ -82,7 +82,10 @@ class Transport:
         lines = []
         for route in self.routes[1:]:
             rank = route["rank"]
-            resolved = self.run(["ssh", "-G", self.hosts[rank]["host"]], capture_output=True, text=True, check=True).stdout
+            host = self.hosts[rank]["host"]
+            if not isinstance(host, str) or not host or host.startswith("-"):
+                raise ValueError(f"Invalid SSH target: {host!r}")
+            resolved = self.run(["ssh", "-G", "--", host], capture_output=True, text=True, check=True).stdout
             settings = {}
             for line in resolved.splitlines():
                 key, _, value = line.partition(" ")
@@ -127,8 +130,11 @@ class Transport:
         if rank == 0:
             return []
         if self.mode == "fabric-control":
-            return ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", self.hosts[rank]["host"]]
-        return ["ssh", "-F", str(self.config), "sparkring-r" + str(rank)]
+            host = self.hosts[rank]["host"]
+            if not isinstance(host, str) or not host or host.startswith("-"):
+                raise ValueError(f"Invalid SSH target: {host!r}")
+            return ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "--", host]
+        return ["ssh", "-F", str(self.config), "--", "sparkring-r" + str(rank)]
 
     def command(self, rank, argv):
         if rank == 0:

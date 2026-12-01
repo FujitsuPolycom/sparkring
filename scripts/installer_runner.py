@@ -283,7 +283,7 @@ def ssh(target, argv, *, data=None, timeout=7200, cancel=None):
     end, so cancel only read-only waits.
     """
     installer.host(target)
-    command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", target, shlex.join(argv)]
+    command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", target, shlex.join(argv)]
     if cancel is None:
         result = subprocess.run(command, input=data, capture_output=True, timeout=timeout)
     else:

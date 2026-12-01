@@ -8,11 +8,27 @@ import re
 import shlex
 
 
+_MOUNT_FORBIDDEN = frozenset((",", '"', "\n", "\r", "\0"))
+
+
+def _validate_mount_path(path: object, label: str) -> None:
+    if not isinstance(path, str) or not path or any(ch in _MOUNT_FORBIDDEN for ch in path):
+        raise ValueError(
+            f"Bind mount {label} must be a nonempty string without CSV delimiters or control characters"
+        )
+
+
 @dataclass(frozen=True)
 class Bind:
     source: str
     target: str
     read_only: bool = False
+
+    def __post_init__(self):
+        _validate_mount_path(self.source, "source")
+        _validate_mount_path(self.target, "target")
+        if type(self.read_only) is not bool:
+            raise ValueError("Bind mount read_only must be a boolean")
 
 
 @dataclass(frozen=True)
@@ -122,6 +138,11 @@ class ContainerSpec:
             raise ValueError("Active health mode requires a nonempty command")
         if mode == "shell" and len(self.health_command) != 1:
             raise ValueError("Shell health requires exactly one literal command")
+        for mount in self.mounts:
+            if not isinstance(mount, Bind):
+                raise ValueError("mounts must contain Bind entries")
+            _validate_mount_path(mount.source, "source")
+            _validate_mount_path(mount.target, "target")
         for name, minimum in (
             ("health_interval", 1),
             ("health_timeout", 1),
@@ -207,6 +228,8 @@ def docker_create(spec: ContainerSpec) -> list[str]:
     for device in spec.devices:
         argv += ["--device", device]
     for mount in spec.mounts:
+        _validate_mount_path(mount.source, "source")
+        _validate_mount_path(mount.target, "target")
         value = f"type=bind,src={mount.source},dst={mount.target}"
         argv += ["--mount", value + (",readonly" if mount.read_only else "")]
     for key, value in sorted(spec.environment.items()):
@@ -307,7 +330,9 @@ def expected_inspection(spec: ContainerSpec, image: dict, *, backend="docker") -
             not isinstance(mount, Bind)
             or type(mount.read_only) is not bool
             or any(
-                not isinstance(path, str) or not path.startswith("/") or "\0" in path
+                not isinstance(path, str)
+                or not path.startswith("/")
+                or any(ch in _MOUNT_FORBIDDEN for ch in path)
                 for path in (mount.source, mount.target)
             )
         ):

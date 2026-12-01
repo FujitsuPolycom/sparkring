@@ -405,13 +405,16 @@ def test_discovery_keeps_configured_links_with_existing_rdma_users(monkeypatch):
 @pytest.mark.parametrize("approve", [None, "yes", "no"])
 def test_port_preparation_ignores_tool_containers_and_stops_approved_gpu_containers(monkeypatch, approve):
     from runtime.host import seed
-    state = {"gpu_running": True, "stopped": []}
+    state = {"gpu_running": True, "stopped": [], "link_local": False}
 
     def run(argv, **kw):
         if argv[:2] == ["nmcli", "-g"]:
             return SimpleNamespace(returncode=0, stdout="--", stderr="")
+        if argv[:3] == ["nmcli", "connection", "up"]:
+            state["link_local"] = True
         if argv[:3] == ["ip", "-j", "-6"]:
-            return SimpleNamespace(returncode=0, stdout="[]", stderr="")
+            info = [{"scope": "link", "local": "fe80::1"}] if state["link_local"] else []
+            return SimpleNamespace(returncode=0, stdout=json.dumps([{"addr_info": info}]), stderr="")
         if argv[:3] == ["ip", "-j", "-4"]:
             return SimpleNamespace(returncode=0, stdout="[]", stderr="")
         if argv[:2] == ["docker", "ps"]:
@@ -553,6 +556,31 @@ def test_port_preparation_names_a_foreign_service_on_the_ssh_port(monkeypatch):
     public = algorithm.decode() + " " + base64.b64encode(encoded).decode() + " fixture"
     with pytest.raises(ValueError, match="dropbear"):
         seed.prepare(public, interfaces=["p0", "p1", "p2", "p3"], run=run)
+
+
+def test_seed_refuses_wildcard_listen_when_no_link_local_address_is_ready(monkeypatch):
+    from runtime.host import seed
+    written = {}
+
+    def run(argv, **kw):
+        if argv[:3] == ["nmcli", "-g", "GENERAL.CON-UUID"]:
+            return SimpleNamespace(returncode=0, stdout="uuid", stderr="")
+        if argv[:3] == ["ip", "-j", "-6"]:
+            # First pass sees a link-local entry that is tentative, so it is not ready for ListenAddress.
+            return SimpleNamespace(
+                returncode=0,
+                stdout='[{"addr_info":[{"scope":"link","local":"fe80::1","tentative":true}]}]',
+                stderr="",
+            )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(seed.control_node, "write", lambda path, text: written.__setitem__(path, text))
+    algorithm = b"ssh-ed25519"
+    encoded = len(algorithm).to_bytes(4, "big") + algorithm + (32).to_bytes(4, "big") + bytes(range(32))
+    public = algorithm.decode() + " " + base64.b64encode(encoded).decode() + " fixture"
+    with pytest.raises(ValueError, match="wildcard address"):
+        seed.prepare(public, interfaces=["p0", "p1", "p2", "p3"], run=run)
+    assert "/etc/sparkring/seed_sshd_config" not in written
 
 
 class Parking(Units):

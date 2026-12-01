@@ -169,7 +169,7 @@ def test_ssh_places_extra_options_before_the_target():
         return subprocess.CompletedProcess(argv, 0, "ok", "")
     assert discovery.ssh("root@192.0.2.11", ["true"], run=fake, options=host_load.mux_options()) == "ok"
     assert run[0] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ControlMaster=no",
-                      "-o", "ControlPath=/run/sparkring/ssh-mux/%C", "root@192.0.2.11", "true"]
+                      "-o", "ControlPath=/run/sparkring/ssh-mux/%C", "--", "root@192.0.2.11", "true"]
 
 
 def test_the_recovery_check_takes_its_ssh_from_the_setting(monkeypatch):

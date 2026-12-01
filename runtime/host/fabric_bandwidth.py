@@ -408,7 +408,7 @@ class Access:
         if rank == 0:
             root = hasattr(os, "geteuid") and os.geteuid() == 0
             return list(argv) if root else ["sudo", "-n", *argv]
-        return ["ssh", *SSH_OPTIONS, discovery.target(self.hosts[rank]["host"]), shlex.join(["sudo", "-n", *argv])]
+        return ["ssh", *SSH_OPTIONS, "--", discovery.target(self.hosts[rank]["host"]), shlex.join(["sudo", "-n", *argv])]
 
     def run(self, rank, argv, *, timeout):
         """``(returncode, stdout, stderr)`` of argv on ``rank``; subprocess.TimeoutExpired after ``timeout`` s."""

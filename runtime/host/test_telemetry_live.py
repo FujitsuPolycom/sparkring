@@ -117,7 +117,7 @@ def test_live_snapshot_wins_over_minute_cache_then_falls_back(tmp_path):
 def test_agent_transport_preserves_existing_authentication():
     from runtime.host import discovery
     argv = discovery.ssh_argv("root@192.0.2.10", ["/usr/bin/sparkring", "node", "telemetry"])
-    assert argv == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+    assert argv == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--",
                     "root@192.0.2.10", "/usr/bin/sparkring node telemetry"]
     assert "StrictHostKeyChecking=no" not in argv
 
