@@ -34,6 +34,19 @@ int main(void) {
   /* One rank or an empty body: nothing to plan. */
   CHECK(sccl_large_reduce_plan(8u << 20, 1, 0, 1, 1, &bytes) == SCCL_LARGE_PIECES);
   CHECK(sccl_large_reduce_plan(0, 2, 0, 1, 1, &bytes) == SCCL_LARGE_PIECES);
+
+  /* Ring broadcast stripe chunk sizing (ceil((body / 16) / (world - 1)) * 16). */
+  CHECK(sccl_ring_bcast_chunk(0, 4) == 0);
+  CHECK(sccl_ring_bcast_chunk(17, 4) == 0);
+  CHECK(sccl_ring_bcast_chunk(1u << 20, 2) == 0);
+  CHECK(sccl_ring_bcast_chunk(SCCL_RING_BCAST_MAX_TILE + 16, 4) == 0);
+  CHECK(sccl_ring_bcast_chunk(16, 4) == 16);
+  CHECK(sccl_ring_bcast_chunk(48, 4) == 16);
+  CHECK(sccl_ring_bcast_chunk(64, 4) == 32);
+  /* 256 MiB = 16,777,216 packs: ceil(16,777,216 / 3) * 16 = 89,478,496; ceil(16,777,216 / 7) * 16 = 38,347,936. */
+  CHECK(sccl_ring_bcast_chunk(256u << 20, 4) == 89478496ull);
+  CHECK(sccl_ring_bcast_chunk(256u << 20, 8) == 38347936ull);
+  CHECK(sccl_ring_bcast_chunk(SCCL_RING_BCAST_MAX_TILE, 3) == (512ull << 20));
   printf("link plan: %u checks passed\n", checks);
   return 0;
 }

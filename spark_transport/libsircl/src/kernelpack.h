@@ -27,16 +27,17 @@ enum { SCCL_FOLD_DTYPES = 12, SCCL_FOLD_OPS = 5 };
  * link pack's kernels (chain all-reduce and link collectives) are built for at most SCCL_LINK_MAX_THREADS
  * threads per block, so each has up to 128 registers per thread and keeps every load of a pass in flight. */
 enum { SCCL_CHAIN_MAX_UNROLL = 8, SCCL_LINK_MAX_THREADS = 512, SCCL_LINK_MIN_THREADS = 64 };
-/* Link collectives (kernels/sircl_links.cu): the all-gathers move bytes (dtype ignored). Each kind's grid is
- * its roles times blocks_per_role: chain all-gather 4, chain reduce-scatter 2, ring all-gather 2, ring
- * reduce-scatter 2, ring all-reduce 3. */
+/* Link collectives (kernels/sircl_links.cu): the all-gathers and ring broadcast move bytes (dtype ignored).
+ * Each kind's grid is its roles times blocks_per_role: chain all-gather 4, chain reduce-scatter 2, ring
+ * all-gather 2, ring reduce-scatter 2, ring all-reduce 3, ring broadcast 2. */
 enum {
   SCCL_LINK_GATHER = 0,
   SCCL_LINK_SCATTER = 1,
   SCCL_RING_GATHER = 2,
   SCCL_RING_SCATTER = 3,
   SCCL_RING_REDUCE = 4,
-  SCCL_LINK_KINDS = 5,
+  SCCL_RING_BCAST = 5,
+  SCCL_LINK_KINDS = 6,
   SCCL_LINK_MAX_WORLD = 8,
   SCCL_LINK_PIECE_COUNTERS = 65536,
   SCCL_LINK_DECISION_WORDS = 256,

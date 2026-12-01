@@ -47,11 +47,13 @@ static _Thread_local char error_text[256];
 
 static const char *const kind_names[SCCL_K_COUNT] = {"oneshot", "twoshot", "scatter", "allgather", "alltoall"};
 static const char *const dt_names[SCCL_DT_COUNT] = {"f32", "f16", "bf16"};
-/* Entry name prefixes of the link kinds; the all-gathers have no dtype in their names. */
+/* Entry name prefixes of the link kinds; the all-gathers and ring broadcast have no dtype in their names. */
 static const char *const link_names[SCCL_LINK_KINDS] = {"sircl_link_gather", "sircl_link_scatter",
                                                         "sircl_ring_gather", "sircl_ring_scatter",
-                                                        "sircl_ring_reduce"};
-static int link_moves_bytes(int kind) { return kind == SCCL_LINK_GATHER || kind == SCCL_RING_GATHER; }
+                                                        "sircl_ring_reduce", "sircl_ring_bcast"};
+static int link_moves_bytes(int kind) {
+  return kind == SCCL_LINK_GATHER || kind == SCCL_RING_GATHER || kind == SCCL_RING_BCAST;
+}
 
 const char *sccl_kp_error(void) { return error_text; }
 const char *sccl_kp_hash(void) { return sccl_kernels_fatbin_sha256; }

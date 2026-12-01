@@ -200,11 +200,13 @@ enum {
 #define MAX_RING_STAGGER 4u
 #define DEFAULT_LINK_TILE_BYTES (16u << 20)
 enum { SCHEDULE_PIECES = 0, SCHEDULE_CHAIN = 1, SCHEDULE_AUTO = 2, SCHEDULE_RING = 3 };
-enum { COLL_REDUCE = 0, COLL_GATHER = 1, COLL_SCATTER = 2, COLLECTIVES = 3 };
+enum { COLL_REDUCE = 0, COLL_GATHER = 1, COLL_SCATTER = 2, COLL_BCAST = 3, COLLECTIVES = 4 };
 #define PAIR_RING_MIN_BYTES (2u << 20)
 #define PAIR_GATHER_RING_MIN_BYTES (2u << 20)
 #define PAIR_SCATTER_RING_MIN_BYTES (4u << 20)
 #define CYCLE_RING_MIN_BYTES (8u << 20)
+#define DEFAULT_BCAST_RING_MIN_BYTES (1u << 20)
+#define CYCLE_BCAST_RING_MIN_BYTES (1u << 20)
 
 typedef struct {
   uint64_t from;
@@ -267,7 +269,7 @@ typedef struct {
   uint64_t chain_slot_bytes;
   uint64_t chain_mins[COLLECTIVES], ring_mins[COLLECTIVES];
   int32_t chain_order[8];
-  uint32_t gather_schedule, scatter_schedule, link_slots, link_blocks, link_unroll, ring_on;
+  uint32_t gather_schedule, scatter_schedule, bcast_schedule, link_slots, link_blocks, link_unroll, ring_on;
   uint32_t ring_stagger, ring_gather_stagger, link_chunk[COLLECTIVES];
   uint32_t wait_regime;
   uint64_t link_slot_bytes, link_tile;
@@ -408,7 +410,7 @@ struct sccl_engine {
   _Atomic uint64_t ops[SCCL_ALG_COUNT][SCCL_DT_COUNT];
   _Atomic uint64_t gather_calls, gather_ops, gather_bytes, gather_padded;
   _Atomic uint64_t scatter_calls, scatter_ops, scatter_bytes, scatter_padded;
-  _Atomic uint64_t broadcast_calls, reduce_calls;
+  _Atomic uint64_t broadcast_calls, broadcast_bytes, reduce_calls;
   _Atomic uint64_t alltoall_calls, alltoall_ops, alltoall_bytes, alltoall_padded, gather_root_calls,
       scatter_root_calls;
   _Atomic uint64_t folds[SCCL_FOLD_DTYPES][SCCL_FOLD_OPS];

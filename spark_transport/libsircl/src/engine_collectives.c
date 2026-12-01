@@ -4,7 +4,7 @@
 static const plan_step pair_reduce_plan[] = {{0, 256u << 10, 1}};
 static const plan_step pair_gather_plan[] = {{0, 128u << 10, 1}, {2u << 20, 256u << 10, 1}, {16u << 20, 512u << 10, 1}};
 static const plan_step pair_scatter_plan[] = {{0, 256u << 10, 1}, {64u << 20, 512u << 10, 1}};
-static const unsigned link_roles[SCCL_LINK_KINDS] = {4, 2, 2, 2, 3};
+static const unsigned link_roles[SCCL_LINK_KINDS] = {4, 2, 2, 2, 3, 2};
 
 /* -- collectives ----------------------------------------------------------------------------- */
 
@@ -187,6 +187,7 @@ static unsigned link_threads(const sccl_engine *e) {
 /* The pair plan's step for a call of collective `coll` whose size key (all-reduce: message bytes; all-gather:
  * shard bytes; reduce-scatter: input bytes) is `key`. */
 static const plan_step *pair_step(int coll, uint64_t key) {
+  if (coll == COLL_BCAST) return NULL;
   const plan_step *plan = coll == COLL_REDUCE ? pair_reduce_plan : coll == COLL_GATHER ? pair_gather_plan
                                                                                        : pair_scatter_plan;
   size_t steps = coll == COLL_REDUCE   ? sizeof pair_reduce_plan / sizeof pair_reduce_plan[0]
@@ -1077,6 +1078,130 @@ ncclResult_t sccl_engine_reduce(sccl_engine *e, const void *sendbuff, void *recv
                      len);
 }
 
+/* Ring/chain order index of `rank` (agreed at setup in chain_order[]). */
+static int ring_index_of(const sccl_engine *e, int rank) {
+  for (int i = 0; i < e->world; ++i)
+    if (e->shared.chain_order[i] == rank) return i;
+  return 0;
+}
+
+/* Whether a broadcast of `bytes` runs as pipelined ring broadcast ops over link 2: three or more ranks, the
+ * link area and ring plan active, and the broadcast schedule (ring, or auto with a ring plan) from its
+ * minimum. Decided from agreed settings and message size only, never from rank-local buffer state. */
+static int bcast_use_ring(const sccl_engine *e, uint64_t bytes) {
+  if (e->world < 3 || !e->link_on || !e->shared.ring_on || bytes == 0) return 0;
+  uint32_t schedule = e->shared.bcast_schedule;
+  if (schedule != SCHEDULE_RING && schedule != SCHEDULE_AUTO) return 0;
+  return bytes >= e->shared.ring_mins[COLL_BCAST];
+}
+
+/* One pipelined ring broadcast op of `body` bytes (a positive multiple of 16, at most
+ * SCCL_RING_BCAST_MAX_TILE) from ring index `root_index`. Buffers 16-byte aligned; `src` 0 on non-root,
+ * `dst` 0 on root when in-place or staged. */
+static ncclResult_t launch_ring_bcast(sccl_engine *e, sccl_CUdeviceptr src, sccl_CUdeviceptr dst, uint64_t body,
+                                      int root_index, uint32_t piece, uint32_t blocks, sccl_CUstream stream, char *err,
+                                      size_t len) {
+  uint64_t chunk = sccl_ring_bcast_chunk(body, (uint64_t)e->world);
+  if (!chunk) {
+    put_error(err, len, "ring_bcast: invalid tile of %" PRIu64 " bytes for %d ranks", body, e->world);
+    return ncclInvalidArgument;
+  }
+  ncclResult_t result = launch_link_entry(e, e->link_fn[SCCL_RING_BCAST][0], link_roles[SCCL_RING_BCAST],
+                                          link_kind_names[SCCL_RING_BCAST], src, dst, 0, chunk, body, piece, blocks,
+                                          root_index, stream, err, len);
+  if (result != ncclSuccess) return result;
+  atomic_fetch_add_explicit(&e->link_ops[SCCL_RING_BCAST], 1, memory_order_relaxed);
+  atomic_fetch_add_explicit(&e->link_bytes, body, memory_order_relaxed);
+  return ncclSuccess;
+}
+
+/* Pipelined ring broadcast of `bytes` from `root`: 16-byte-aligned body in tiles up to
+ * SCCL_RING_BCAST_MAX_TILE (1 GiB), plus a zero-padded 16-byte ring broadcast via scratch for any odd tail.
+ * Unaligned or partially-overlapping buffers stage locally (using cuMemAllocAsync under CUDA graph capture)
+ * so every rank launches identical ring_bcast ops regardless of rank-local buffer alignment or in-place use. */
+static ncclResult_t bcast_ring(sccl_engine *e, sccl_CUdeviceptr src, sccl_CUdeviceptr dst, uint64_t bytes, int root,
+                               int capturing, sccl_CUstream stream, char *err, size_t len) {
+  uint64_t body = bytes / PACK * PACK, tail = bytes - body;
+  int root_index = ring_index_of(e, root);
+  uint32_t piece = link_piece(e, COLL_BCAST, bytes);
+  uint32_t blocks = link_blocks_for(e, COLL_BCAST, bytes);
+  ncclResult_t result = ncclSuccess;
+  int tail_staged = 0;
+  if (body) {
+    uint64_t max_tile = SCCL_RING_BCAST_MAX_TILE;
+    int is_root = e->rank == root;
+    int inplace = is_root && src == dst;
+    int partial_overlap = is_root && !inplace && overlaps(src, dst, bytes);
+    int need_stage = is_root ? (src % PACK != 0 || (!inplace && (dst % PACK != 0 || partial_overlap)))
+                             : (dst % PACK != 0);
+    uint64_t stage_need = partial_overlap ? body : (body < max_tile ? body : max_tile);
+    sccl_CUdeviceptr stage = 0;
+    if (need_stage) result = stage_buffer(e, stage_need, capturing, stream, &stage, err, len);
+    if (result == ncclSuccess && partial_overlap &&
+        cuda_check(copy_async(e, stage, src, body, stream), "staging overlapping broadcast input", err, len))
+      result = ncclUnhandledCudaError;
+    /* Preserve the root's odd tail before any copy into an overlapping dst can overwrite src + body. */
+    if (result == ncclSuccess && partial_overlap && tail) {
+      if (cuda_check(cu->MemsetD8Async(e->scratch[0], 0, PACK, stream), "padding the broadcast tail", err, len) ||
+          cuda_check(copy_async(e, e->scratch[0], src + body, tail, stream), "staging the broadcast tail", err, len))
+        result = ncclUnhandledCudaError;
+      else
+        tail_staged = 1;
+    }
+    for (uint64_t offset = 0; result == ncclSuccess && offset < body; offset += max_tile) {
+      uint64_t tile = body - offset < max_tile ? body - offset : max_tile;
+      sccl_CUdeviceptr kin = 0, kout = 0;
+      if (is_root) {
+        if (!need_stage) {
+          kin = src + offset;
+          kout = inplace ? 0 : dst + offset;
+        } else if (partial_overlap) {
+          kin = stage + offset;
+          kout = 0;
+        } else {
+          if (cuda_check(copy_async(e, stage, src + offset, tile, stream), "staging the root's broadcast bytes", err,
+                         len)) {
+            result = ncclUnhandledCudaError;
+            break;
+          }
+          kin = stage;
+          kout = 0;
+        }
+      } else {
+        kin = 0;
+        kout = need_stage ? stage : dst + offset;
+      }
+      result = launch_ring_bcast(e, kin, kout, tile, root_index, piece, blocks, stream, err, len);
+      if (result == ncclSuccess && need_stage && !inplace && !partial_overlap &&
+          cuda_check(copy_async(e, dst + offset, stage, tile, stream), "returning the broadcast bytes", err, len))
+        result = ncclUnhandledCudaError;
+    }
+    if (result == ncclSuccess && partial_overlap &&
+        cuda_check(copy_async(e, dst, stage, body, stream), "returning overlapping broadcast bytes", err, len))
+      result = ncclUnhandledCudaError;
+  }
+  if (result == ncclSuccess && tail) {
+    if (e->rank == root && !tail_staged &&
+        (cuda_check(cu->MemsetD8Async(e->scratch[0], 0, PACK, stream), "padding the broadcast tail", err, len) ||
+         cuda_check(copy_async(e, e->scratch[0], src + body, tail, stream), "staging the broadcast tail", err, len)))
+      return ncclUnhandledCudaError;
+    result = launch_ring_bcast(e, e->rank == root ? e->scratch[0] : 0, e->rank == root ? 0 : e->scratch[1], PACK,
+                               root_index, piece, blocks, stream, err, len);
+    if (result == ncclSuccess) {
+      if (e->rank == root) {
+        if (src != dst &&
+            cuda_check(copy_async(e, dst + body, e->scratch[0], tail, stream), "placing the root's broadcast tail", err,
+                       len))
+          result = ncclUnhandledCudaError;
+      } else if (cuda_check(copy_async(e, dst + body, e->scratch[1], tail, stream), "placing the broadcast tail", err,
+                            len)) {
+        result = ncclUnhandledCudaError;
+      }
+    }
+  }
+  return result;
+}
+
 ncclResult_t sccl_engine_broadcast(sccl_engine *e, const void *sendbuff, void *recvbuff, size_t count,
                                    ncclDataType_t datatype, int root, cudaStream_t stream_handle, char *err,
                                    size_t len) {
@@ -1107,6 +1232,8 @@ ncclResult_t sccl_engine_broadcast(sccl_engine *e, const void *sendbuff, void *r
     /* A pair: one one-way exchange from the root, whose kernel also copies its bytes to its own output. */
     result = e->rank == root ? exchange_root(e, src, src, dst, bytes, call.capturing, stream, err, len)
                              : exchange_staged(e, 0, dst, bytes, call.capturing, stream, err, len);
+  } else if (bcast_use_ring(e, bytes)) {
+    result = bcast_ring(e, src, dst, bytes, root, call.capturing, stream, err, len);
   } else {
     /* An all-gather of tiles of the root's bytes through scratch; every rank keeps the root's tile. The
      * other ranks' tiles carry whatever scratch holds and are dropped. */
@@ -1132,6 +1259,7 @@ ncclResult_t sccl_engine_broadcast(sccl_engine *e, const void *sendbuff, void *r
   }
   if (result == ncclSuccess) {
     atomic_fetch_add_explicit(&e->broadcast_calls, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&e->broadcast_bytes, bytes, memory_order_relaxed);
     if (call.capturing) atomic_fetch_add_explicit(&e->captured_calls, 1, memory_order_relaxed);
   }
   return end_call(e, &call, result, err, len);
