@@ -3,5 +3,5 @@
   "profile": "deepseek-v41-flash-tp4",
   "checkpoint": "original",
   "image_lock": "runtime/releases/dev-20261016-sparkcache-4a17f1f5198e-status038/installer-image.json",
-  "deployment": "eeab954d4f1133cd60ef9d6824800d4aaa9e4c3b66e3530785dc0edaa7bb939f"
+  "deployment": "563ef2cc4550edcea41a68ed058c6f956b690981b771328a9dcca98ed4423629"
 }

@@ -1098,3 +1098,68 @@ def test_generic_container_recovery_uses_process_liveness_or_optional_health_url
     monkeypatch.setenv("SPARKRING_LOG_DIR", str(tmp_path / "logs"))
     recovery.check(now=clock, apply=applied.append, tunnel={})
     assert applied == ["down", "up"]
+
+
+def test_recovery_update_waits_for_lock_release_and_raises_lock_busy_on_timeout(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(controller, "STATE", tmp_path / "state")
+    directory = (tmp_path / "state" / "deployments" / "demo").resolve()
+    installer.write(directory / "deployment.lock.json", {"id": "demo"})
+    lock = recovery.path().with_name("recovery.lock")
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def holder():
+        with process_lock.hold(lock):
+            acquired.set()
+            release.wait(timeout=5.0)
+
+    thread = threading.Thread(target=holder, daemon=True)
+    thread.start()
+    try:
+        assert acquired.wait(timeout=2.0)
+        timer = threading.Timer(0.03, release.set)
+        timer.start()
+        try:
+            updated = recovery.update(directory, failures=2)
+            assert updated["failures"] == 2
+        finally:
+            timer.cancel()
+    finally:
+        release.set()
+        thread.join(timeout=2.0)
+
+    monkeypatch.setattr(recovery, "LOCK_TIMEOUT", 0.05)
+    with process_lock.hold(lock):
+        with pytest.raises(process_lock.LockBusy, match="stayed locked by another SparkRing process") as raised:
+            recovery.update(directory, failures=3)
+    assert isinstance(raised.value, ValueError)
+
+
+def test_recovery_update_distinguishes_lock_busy_from_plain_value_errors(tmp_path, monkeypatch):
+    monkeypatch.setattr(controller, "STATE", tmp_path / "state")
+    directory = (tmp_path / "state" / "deployments" / "demo").resolve()
+    installer.write(directory / "deployment.lock.json", {"id": "demo"})
+    calls = []
+
+    @contextlib.contextmanager
+    def busy_custom_message(path, **kwargs):
+        calls.append(kwargs.get("timeout"))
+        raise process_lock.LockBusy("lock held elsewhere", path=path)
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(process_lock, "hold", busy_custom_message)
+    with pytest.raises(process_lock.LockBusy, match="stayed locked by another SparkRing process"):
+        recovery.update(directory, failures=1)
+    assert calls == [recovery.LOCK_TIMEOUT]
+
+    @contextlib.contextmanager
+    def plain_value_error(path, **kwargs):
+        raise ValueError("Operation lock path contains a symlink")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(process_lock, "hold", plain_value_error)
+    with pytest.raises(ValueError, match="symlink") as raised:
+        recovery.update(directory, failures=1)
+    assert not isinstance(raised.value, process_lock.LockBusy)
