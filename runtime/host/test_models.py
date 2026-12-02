@@ -108,3 +108,41 @@ def test_glm_models_json_distinguishes_profile_and_template_defaults(capsys):
     assert record["deployment_default"] == {
         "thinking": "always", "level": "high", "chosen": True,
         "model": {"thinking": "always", "level": "max"}, "levels": ["low", "high", "max"]}
+
+
+def test_select_fast_path_matches_catalog_semantics_and_honors_monkeypatch(monkeypatch):
+    import pytest
+
+    # Valid profile + alias
+    assert models.select("qwen38-flash-next-tp2", 2) == "qwen38-flash-next-tp2"
+    assert models.select("glm53-flash-tp4", 4) == "glm53-flash-nvfp4-spark-tp4"
+    assert models.profile_nodes("qwen38-flash-next-tp2") == 2
+    assert models.profile_nodes("nonexistent-profile-xyz") is None
+    assert models.profile_nodes(None) is None
+
+    # Family shortcut, unknown, replaced, guide-only, and wrong node count
+    with pytest.raises(ValueError, match="names a model family"):
+        models.select("qwen", 2)
+    with pytest.raises(ValueError, match=r"^Unknown profile\. Run 'sparkring models'"):
+        models.select("nonexistent-profile-xyz", 2)
+    with pytest.raises(ValueError, match=r"mimo-v26-flash-mopd-tp2.*Run 'sparkring models'"):
+        models.select("mimo-v26-flash-rl-tp2", 2)
+    with pytest.raises(ValueError, match=r"^This profile uses its own guide: "):
+        models.select("qwen38-flash-next-tp2-sparkcache", 2)
+    with pytest.raises(ValueError, match=r"^qwen38-flash-next-tp2 requires 2 Sparks; this cluster has 4$"):
+        models.select("qwen38-flash-next-tp2", 4)
+
+    # Monkeypatching models.catalog routes select() through the patched catalog().
+    fake_rows = [
+        {"profile": "custom-tp2", "automated": True, "nodes": 2, "guide": "guide.md"},
+        {"profile": "custom-guide", "automated": False, "nodes": 2, "guide": "docs/custom.md"},
+    ]
+    monkeypatch.setattr(models, "catalog", lambda: fake_rows)
+    assert models.profile_nodes("custom-tp2") == 2
+    assert models.select("custom-tp2", 2) == "custom-tp2"
+    with pytest.raises(ValueError, match="custom-tp2 requires 2 Sparks; this cluster has 4"):
+        models.select("custom-tp2", 4)
+    with pytest.raises(ValueError, match="This profile uses its own guide: docs/custom.md"):
+        models.select("custom-guide", 2)
+    with pytest.raises(ValueError, match="Unknown profile"):
+        models.select("qwen38-flash-next-tp2", 2)

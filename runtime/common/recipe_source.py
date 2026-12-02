@@ -281,12 +281,23 @@ def _source_for(core: Path, recipes: Path, mode: str) -> RecipeSource:
     return RecipeSource(core_root=core, recipes_root=recipes, mode=mode)
 
 
+_CACHE_CLEARERS: list[Callable[[], None]] = []
+
+
+def register_cache_clearer(fn: Callable[[], None]) -> None:
+    """Register a downstream cache-clear callback invoked by :func:`clear_caches`."""
+    if fn not in _CACHE_CLEARERS:
+        _CACHE_CLEARERS.append(fn)
+
+
 def clear_caches() -> None:
-    """Clear mtime-keyed manifest and profile-group caches."""
+    """Clear mtime-keyed manifest, profile-group, and registered downstream caches."""
     _load_manifest_cached.cache_clear()
     _cached_required_vllm_pins.cache_clear()
     _cached_profile_groups.cache_clear()
     _cached_source.cache_clear()
+    for clearer in _CACHE_CLEARERS:
+        clearer()
 
 
 def _unique_tuple(items: Iterable[str]) -> tuple[str, ...]:
@@ -294,7 +305,8 @@ def _unique_tuple(items: Iterable[str]) -> tuple[str, ...]:
 
 
 def _read_catalog_entries(recipes_root: Path, relative: str) -> dict[str, Path]:
-    path = safe_relative_path(relative, recipes_root, must_exist=False)
+    resolved_root = Path(recipes_root).resolve()
+    path = safe_relative_path(relative, resolved_root, must_exist=False, root_resolved=True)
     if not path.is_file():
         return {}
     data = read_json_unique(path)
@@ -304,7 +316,9 @@ def _read_catalog_entries(recipes_root: Path, relative: str) -> dict[str, Path]:
     for row in data.get("profiles") or ():
         if isinstance(row, dict) and isinstance(row.get("id"), str) and isinstance(row.get("path"), str):
             try:
-                result[row["id"]] = safe_relative_path(row["path"], recipes_root, must_exist=True)
+                result[row["id"]] = safe_relative_path(
+                    row["path"], resolved_root, must_exist=True, root_resolved=True
+                )
             except ValueError:
                 continue
     return result
@@ -382,7 +396,7 @@ class RecipeSource:
         last_error: ValueError | None = None
         for root in order:
             try:
-                return safe_relative_path(relative, root, must_exist=True)
+                return safe_relative_path(relative, root, must_exist=True, root_resolved=True)
             except ValueError as error:
                 last_error = error
         assert last_error is not None
@@ -456,7 +470,7 @@ class RecipeSource:
         rel = self.manifest().get("experimental_overrides_path")
         if rel:
             for root in (self.recipes_root, self.core_root):
-                candidate = safe_relative_path(rel, root, must_exist=False)
+                candidate = safe_relative_path(rel, root, must_exist=False, root_resolved=True)
                 if candidate.is_file():
                     return candidate
         for candidate in (

@@ -242,8 +242,7 @@ def resolve_placement(args, cluster, state_root):
         requested = placements.parse(args.on, layout) if args.on else None
     except ValueError as error:
         raise NeedsInput(f"{error}. Nothing has been changed.", field="placement") from None
-    rows = {row["profile"]: row for row in models.catalog()}
-    nodes = (rows.get(args.profile) or {}).get("nodes") if args.profile else None
+    nodes = models.profile_nodes(args.profile) if args.profile else None
     if nodes is None and args.on:
         nodes = len(requested) if requested is not None else size
     try:

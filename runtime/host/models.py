@@ -35,11 +35,12 @@ def catalog():
     aliases = {}
     for alias, ident in ALIASES.items():
         aliases.setdefault(ident, []).append(alias)
+    installable = installer.INSTALLABLE
     for ident in profiles.catalog():
         definition, _ = profiles.load(ident)
         resolved = profiles.resolve(ident)
         record = thinking.of(ident)
-        automated = ident in installer.INSTALLABLE
+        automated = ident in installable
         rows.append({"profile": ident, "title": definition["title"],
                      "nodes": resolved.get("serving", {}).get("node_count"),
                      "model": resolved.get("model", {}), "guide": definition["guide"],
@@ -51,6 +52,21 @@ def catalog():
                          **{key: record[key] for key in THINKING_FIELDS if key in record},
                          "deployment_default": thinking.deployment_default(record, serving.defaults(ident))}})
     return rows
+
+
+_DEFAULT_CATALOG = catalog
+
+
+def profile_nodes(value):
+    """Node count of ``value``, or None when absent; avoids a full catalog scan when ``catalog`` is unpatched."""
+    if not value:
+        return None
+    if catalog is not _DEFAULT_CATALOG:
+        rows = {row["profile"]: row for row in catalog()}
+        return (rows.get(value) or {}).get("nodes")
+    if value not in profiles.catalog():
+        return None
+    return profiles.resolve(value).get("serving", {}).get("node_count")
 
 
 def thinking_text(record):
@@ -73,17 +89,30 @@ def select(value, nodes):
     if value in ("qwen", "glm", "deepseek"):
         raise ValueError(f"'{value}' names a model family. Run 'sparkring models' and select the exact profile.")
     value = canonical(value)
-    matches = [row for row in catalog() if row["profile"] == value]
-    if not matches:
+    if catalog is not _DEFAULT_CATALOG:
+        matches = [row for row in catalog() if row["profile"] == value]
+        if not matches:
+            replaced = profiles.replacement_message(value)
+            if replaced:
+                raise ValueError(replaced + ". Run 'sparkring models' for exact model/version/topology choices.")
+            raise ValueError("Unknown profile. Run 'sparkring models' for exact model/version/topology choices.")
+        row = matches[0]
+        if not row["automated"]:
+            raise ValueError("This profile uses its own guide: " + row["guide"])
+        if row["nodes"] != nodes:
+            raise ValueError(f"{value} requires {row['nodes']} Sparks; this cluster has {nodes}")
+        return value
+    if value not in profiles.catalog():
         replaced = profiles.replacement_message(value)
         if replaced:
             raise ValueError(replaced + ". Run 'sparkring models' for exact model/version/topology choices.")
         raise ValueError("Unknown profile. Run 'sparkring models' for exact model/version/topology choices.")
-    row = matches[0]
-    if not row["automated"]:
-        raise ValueError("This profile uses its own guide: " + row["guide"])
-    if row["nodes"] != nodes:
-        raise ValueError(f"{value} requires {row['nodes']} Sparks; this cluster has {nodes}")
+    definition, _ = profiles.load(value)
+    if value not in installer.INSTALLABLE:
+        raise ValueError("This profile uses its own guide: " + definition["guide"])
+    profile_nodes = profiles.resolve(value).get("serving", {}).get("node_count")
+    if profile_nodes != nodes:
+        raise ValueError(f"{value} requires {profile_nodes} Sparks; this cluster has {nodes}")
     return value
 
 
