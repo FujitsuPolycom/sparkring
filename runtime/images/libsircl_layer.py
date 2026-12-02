@@ -4,14 +4,15 @@ libsircl (``spark_transport/libsircl``) is SIRCL's NCCL-compatible C library;
 this repository is its source of record. The layer stacks on a parent with a
 ``sparkring-installer-image/v3`` lock, normally the SIRCL image, and adds:
 
-- ``/opt/sparkring/libsircl/lib/libsircl.so.<version>``, built from the
+- ``/opt/sparkring/libsircl/lib/libsircl.so.<version>`` and its companion
+  ``/opt/sparkring/libsircl/lib/libsircl_ep.so.<version>``, built from the
   library's committed source (every file git tracks under
   ``spark_transport/libsircl`` at ``HEAD``, read from git's objects, so edits
   not yet committed are not built and the build refuses to start while
   there are any) by libsircl's own Makefile (``make -j BUILD=build``, then
   ``make check``) in a network-less container of the parent image at the
   fixed path ``/tmp/libsircl`` with ``LD_PRELOAD`` unset. The build compiles
-  the four kernel packs from their CUDA C++ sources with the image's nvcc
+  the kernel packs from their CUDA C++ sources with the image's nvcc
   (``nvcc`` on the path, else ``/usr/local/cuda/bin/nvcc``) and embeds them,
   so it needs the image's CUDA toolkit, gcc, make, Python 3 and rdma-core
   headers; the natives record names the packs it built (SHA-256) and the
@@ -64,7 +65,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from runtime.common import image_lock, installer_image, libsircl  # noqa: E402
+from runtime.common import image_lock, installer_image, libsircl, stock_image  # noqa: E402
 from runtime.images import derived_layer, sircl_layer  # noqa: E402
 
 # libsircl's source in this repository; the layer builds what git holds there.
@@ -191,8 +192,9 @@ def architectures(files):
 # The library build.
 
 def build_script(version):
-    """The shell script the build container runs; logs and the library land in the output mount."""
+    """The shell script the build container runs; logs and the libraries land in the output mount."""
     name = f"libsircl.so.{version}"
+    ep_name = f"libsircl_ep.so.{version}"
     return "\n".join([
         "set -eu",
         f"rm -rf {BUILD_PATH}",
@@ -204,6 +206,7 @@ def build_script(version):
         f'make -j BUILD=build NVCC="$NVCC" > {OUTPUT_MOUNT}/build.log 2>&1',
         f'make check BUILD=build NVCC="$NVCC" > {OUTPUT_MOUNT}/check.log 2>&1',
         f"cp build/{name} {OUTPUT_MOUNT}/{name}",
+        f"cp build/{ep_name} {OUTPUT_MOUNT}/{ep_name}",
         f"mkdir -p {OUTPUT_MOUNT}/packs",
         f"cp build/packs/*.fatbin {OUTPUT_MOUNT}/packs/",
         f"gcc --version | head -n 1 > {OUTPUT_MOUNT}/compiler.txt",
@@ -237,9 +240,14 @@ def build_natives(image_id, output, *, repository=ROOT, run=_run, role="parent_i
         run([*command, image_id, "-c", build_script(version)])
     name = f"libsircl.so.{version}"
     library = (output / name).read_bytes()
+    ep_name = f"libsircl_ep.so.{version}"
+    ep_path = output / ep_name
+    require(ep_path.is_file(), f"the build wrote no companion EP library {ep_name}")
+    ep_library = ep_path.read_bytes()
     check = (output / "check.log").read_bytes()
     result = {"schema": NATIVES_SCHEMA, role: image_id, "source_tree": summary["source_tree"], "version": version,
               "library": {"name": name, "sha256": digest(library)},
+              "ep_library": {"name": ep_name, "sha256": digest(ep_library)},
               "compiler": (output / "compiler.txt").read_text(encoding="utf-8").strip(),
               "nvcc": (output / "nvcc.txt").read_text(encoding="utf-8").strip(),
               "kernel_packs": kernel_packs(output / "packs"), "architectures": arches,
@@ -263,6 +271,10 @@ def read_natives(natives, *, repository=ROOT, role="parent_image_id", image_id=N
             "natives.json names other kernel packs than the build wrote")
     data = (natives / record["library"]["name"]).read_bytes()
     require(digest(data) == record["library"]["sha256"], "The library differs from natives.json")
+    ep_entry = record.get("ep_library")
+    if ep_entry is not None:
+        ep_data = (natives / ep_entry["name"]).read_bytes()
+        require(digest(ep_data) == ep_entry["sha256"], "The companion EP library differs from natives.json")
     return record, data
 
 
@@ -293,11 +305,18 @@ def plugin_files(site, version):
 
 
 def layer_files(lock, natives, site, *, repository=ROOT):
-    """``({image path: bytes}, layer receipt)``: the library, the notices, the plugin and the receipt."""
+    """``({image path: bytes}, layer receipt)``: the library (and companion EP library when present), notices, plugin and receipt."""
     record, library = read_natives(natives, repository=repository, image_id=lock["image_id"])
     summary, files = tree_facts(repository)
     version = summary["version"]
     payloads = {libsircl.library_path(version): library}
+    ep_entry = record.get("ep_library")
+    ep_target = None
+    ep_library = None
+    if ep_entry is not None:
+        ep_target = stock_image.ep_library_target(version)
+        ep_library = (Path(natives) / ep_entry["name"]).read_bytes()
+        payloads[ep_target] = ep_library
     for name in libsircl.NOTICES:
         require(name in files, f"libsircl's source lacks the notice {name}")
         payloads[f"{libsircl.INSTALL_ROOT}/{name}"] = files[name]
@@ -313,6 +332,8 @@ def layer_files(lock, natives, site, *, repository=ROOT):
                "compiler": record["compiler"], "nvcc": record["nvcc"], "build": record["build"],
                "parent_image_id": lock["image_id"],
                "site_packages": site, "files": {path: digest(data) for path, data in sorted(payloads.items())}}
+    if ep_target is not None and ep_library is not None:
+        receipt["ep_library"] = {"path": ep_target, "sha256": digest(ep_library)}
     payloads[image_lock.LIBSIRCL_RECEIPT] = derived_layer.canonical_json(receipt)
     return payloads, receipt
 
@@ -463,15 +484,23 @@ def build(context, tag, name, output, *, run=_run, profiles=None):
 
 
 def host_library(builder_image, output, *, repository=ROOT, run=_run):
-    """Build the library a stock image mounts from the host, in local image ``builder_image``.
+    """Build the library and companion EP library a stock image mounts from the host, in local image ``builder_image``.
 
-    The result's ``install`` names the host path every Spark of a stock
-    deployment holds it at (``libsircl.host_library_path``).
+    The result's ``install`` names the host paths every Spark of a stock
+    deployment holds them at (``libsircl.host_library_path`` and
+    ``stock_image.ep_host_library_path``).
     """
     result = build_natives(builder_image, output, repository=repository, run=run, role="builder_image_id")
     path = libsircl.host_library_path(result["library"]["sha256"], result["version"])
-    result["install"] = {"path": path, "commands": [
-        f"sudo install -D -m 0444 {shlex.quote(str(Path(output) / result['library']['name']))} {path}"]}
+    ep_path = stock_image.ep_host_library_path(path, result["version"])
+    result["install"] = {
+        "path": path,
+        "ep_path": ep_path,
+        "commands": [
+            f"sudo install -D -m 0444 {shlex.quote(str(Path(output) / result['library']['name']))} {path}",
+            f"sudo install -D -m 0444 {shlex.quote(str(Path(output) / result['ep_library']['name']))} {ep_path}",
+        ],
+    }
     (Path(output) / "natives.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
     return result
 

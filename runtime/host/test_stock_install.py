@@ -4,18 +4,19 @@ Each simulated Spark answers ``docker image inspect``, ``sha256sum`` of the
 host library and the two runs of the stock-image probe.
 """
 import copy
+import hashlib
 import json
 from pathlib import Path
 
 import pytest
 import yaml
 
-from runtime.common import fabric_document, installer
+from runtime.common import fabric_document, installer, stock_image
 from runtime.common.test_stock_image import (
     FUNCTIONS, LIBRARY, REFERENCE, SGLANG_REFERENCE, TARGET, binding, facts, image, sglang_binding, sglang_facts,
 )
-from runtime.host import controller, fabric, install_workflow as flow, relays
-from runtime.host.test_install_workflow import machine, sparks  # noqa: F401  (pytest fixtures)
+from runtime.host import controller, fabric, install_workflow as flow, node, relays, stock_install
+from runtime.host.test_install_workflow import cluster, machine, sparks  # noqa: F401  (pytest fixtures)
 from scripts import sparkring
 
 MARKER = {"binary": relays.MARKER_BINARY, "sha256": "ab" * 32}
@@ -25,13 +26,20 @@ class Sparks:
     """``discovery.ssh`` of Sparks that hold the stock image and the host library."""
 
     def __init__(self):
-        self.images, self.facts, self.binding, self.digests, self.calls = {}, {}, {}, {}, []
+        self.images, self.facts, self.binding, self.digests, self.ep_digests, self.calls = {}, {}, {}, {}, {}, []
 
     def __call__(self, host, argv, *, data=None, **options):
         self.calls.append((host, list(argv), data is not None))
         if argv[:5] == ["sudo", "-n", "docker", "image", "inspect"]:
             return json.dumps([self.images.get(host, image())])
         if argv[0] == "sha256sum":
+            if "libsircl_ep.so." in argv[1]:
+                digest = self.ep_digests.get(host, "e" * 64)
+                if isinstance(digest, Exception):
+                    raise digest
+                if digest is None:
+                    raise RuntimeError(f"sha256sum: {argv[1]}: No such file or directory")
+                return f"{digest}  {argv[1]}\n"
             return f"{self.digests.get(host, 'b' * 64)}  {argv[1]}\n"
         assert argv[:4] == ["sudo", "-n", "docker", "run"] and "--network" in argv and "--read-only" in argv
         assert data is not None and "--pull" in argv and argv[argv.index("--pull") + 1] == "never"
@@ -347,4 +355,114 @@ def test_sglang_stock_plan_supports_pp_dp_and_dp_attention_end_to_end(stock, cap
     ]) == 3
     refused = json.loads(capsys.readouterr().out)
     assert "--enable-dp-attention requires --dp-size > 1" in refused["message"]
+
+
+@pytest.fixture
+def stock4(tmp_path, monkeypatch):
+    """A 4-Spark ring cluster with its fabric document recorded and simulated Sparks."""
+    monkeypatch.setenv("SPARKRING_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(controller, "STATE", tmp_path / "state")
+    monkeypatch.setenv("SUDO_USER", "operator")
+    four = cluster(4)
+    node.save(controller.STATE, "cluster.json", four)
+    monkeypatch.setattr(flow, "require_head", lambda *_: four["plan"]["nodes"][0]["node_id"])
+    document, _ = fabric.prepare(four["plan"], cluster="test4", marker=MARKER)
+    (controller.STATE / "fabric.json").write_text(fabric_document.encoded(document))
+    value = Sparks()
+    for row in four["plan"]["spec"]["hosts"]:
+        value.facts[row["host"]] = sglang_facts()
+    monkeypatch.setattr(flow.discovery, "ssh", value)
+    return value, document, [row["host"] for row in four["plan"]["spec"]["hosts"]]
+
+
+def test_sircl_ep_stock_plan_verifies_companion_library_and_hashes_it_into_identity(stock4, capsys):
+    value, document, hosts = stock4
+    ep_path = stock_image.ep_host_library_path(LIBRARY, "0.6.0")
+    args = ["--ep-size", "4", "--moe-a2a-backend", "sircl"]
+
+    assert sparkring.main([
+        "install", "--image", SGLANG_REFERENCE, "--transport", "libsircl",
+        "--libsircl-library", LIBRARY, "--model-path", "/srv/models/m", "--plan", "--json", "--", *args,
+    ]) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert first["state"] == "planned" and first["framework"] == "sglang"
+    assert first["ep_library"] == {"path": ep_path, "sha256": "e" * 64}
+    ep_sha_calls = [(h, argv) for h, argv, _ in value.calls if argv == ["sha256sum", ep_path]]
+    assert [h for h, _ in ep_sha_calls] == hosts
+    expected_identity = {
+        "image": image()["Id"], "library": "b" * 64, "ep_library": "e" * 64,
+        "positions": [0, 1, 2, 3], "model": "/srv/models/m", "arguments": args, "fabric": document["id"],
+    }
+    expected_name = "sr-stock-" + hashlib.sha256(json.dumps(expected_identity, sort_keys=True).encode()).hexdigest()[:12]
+    assert first["name"] == expected_name
+    assert json.loads((Path(first["directory"]["node_a"]) / "plan.json").read_text())["ep_library"] == {
+        "path": ep_path, "sha256": "e" * 64,
+    }
+
+    # Updating companion libsircl_ep.so bytes on every Spark changes the deployment identity hash.
+    for host in hosts:
+        value.ep_digests[host] = "f" * 64
+    assert sparkring.main([
+        "install", "--image", SGLANG_REFERENCE, "--transport", "libsircl",
+        "--libsircl-library", LIBRARY, "--model-path", "/srv/models/m", "--plan", "--json", "--", *args,
+    ]) == 0
+    second = json.loads(capsys.readouterr().out)
+    assert second["ep_library"] == {"path": ep_path, "sha256": "f" * 64}
+    assert second["name"] != first["name"]
+
+
+def test_sircl_ep_stock_plan_fails_closed_when_companion_library_is_missing_or_mismatched(stock4, capsys):
+    value, _, hosts = stock4
+    ep_path = stock_image.ep_host_library_path(LIBRARY, "0.6.0")
+    args = ["--ep-size", "4", "--moe-a2a-backend", "sircl"]
+
+    # Missing libsircl_ep.so.<version> on one Spark fails closed before writing any plan.
+    value.ep_digests[hosts[2]] = None
+    assert sparkring.main([
+        "install", "--image", SGLANG_REFERENCE, "--transport", "libsircl",
+        "--libsircl-library", LIBRARY, "--model-path", "/srv/models/m", "--plan", "--json", "--", *args,
+    ]) == 3
+    missing = json.loads(capsys.readouterr().out)
+    assert missing["state"] == "needs_input" and missing["field"] == "image"
+    rank2_problems = missing["details"]["problems"][f"rank 2 ({hosts[2]})"]
+    assert any(ep_path in p and "missing or unreadable" in p for p in rank2_problems)
+    assert "ep_library" not in missing["details"]["problems"]
+    assert not (controller.STATE / "stock").exists()
+
+    # Differing libsircl_ep.so.<version> bytes across Sparks fails closed cleanly.
+    value.ep_digests[hosts[2]] = "d" * 64
+    assert sparkring.main([
+        "install", "--image", SGLANG_REFERENCE, "--transport", "libsircl",
+        "--libsircl-library", LIBRARY, "--model-path", "/srv/models/m", "--plan", "--json", "--", *args,
+    ]) == 3
+    mismatch = json.loads(capsys.readouterr().out)
+    assert mismatch["state"] == "needs_input" and mismatch["field"] == "image"
+    assert mismatch["details"]["problems"]["ep_library"] == [f"the Sparks hold different bytes at {ep_path}"]
+    assert not (controller.STATE / "stock").exists()
+
+
+def test_non_sircl_stock_plans_skip_ep_library_check_and_keep_identity_unchanged(stock4, capsys):
+    value, document, hosts = stock4
+    ep_path = stock_image.ep_host_library_path(LIBRARY, "0.6.0")
+    for host in hosts:
+        value.ep_digests[host] = None
+    args = ["--ep-size", "4", "--moe-a2a-backend", "none"]
+
+    assert sparkring.main([
+        "install", "--image", SGLANG_REFERENCE, "--transport", "libsircl",
+        "--libsircl-library", LIBRARY, "--model-path", "/srv/models/m", "--plan", "--json", "--", *args,
+    ]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert "ep_library" not in result
+    assert not any(argv == ["sha256sum", ep_path] for _, argv, _ in value.calls)
+    expected_identity = {
+        "image": image()["Id"], "library": "b" * 64, "positions": [0, 1, 2, 3],
+        "model": "/srv/models/m", "arguments": args, "fabric": document["id"],
+    }
+    expected_name = "sr-stock-" + hashlib.sha256(json.dumps(expected_identity, sort_keys=True).encode()).hexdigest()[:12]
+    assert result["name"] == expected_name
+    assert stock_install.survey(
+        value, [{"host": h} for h in hosts], SGLANG_REFERENCE, LIBRARY, "0.6.0", args,
+    )[1] == {}
+
 
