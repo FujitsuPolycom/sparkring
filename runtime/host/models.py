@@ -91,10 +91,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="sparkring models", parents=[colour.parser()])
     parser.add_argument("action", nargs="?", choices=("list",), default="list")
     parser.add_argument("--json", action="store_true")
-    recipe_source.add_recipes_dir_argument(parser)
+    recipe_source.add_recipe_arguments(parser)
     args = parser.parse_args(argv)
     colour.set_mode(args.color)
-    with recipe_source.use(args.recipes_dir):
+    try:
+        resolved = recipe_source.resolve_from_args(args) if recipe_source.has_recipe_overrides(args) else None
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
+    with recipe_source.use(resolved):
         rows = catalog()
     if args.json:
         print(json.dumps(rows, indent=2))

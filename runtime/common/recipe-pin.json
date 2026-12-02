@@ -1,0 +1,8 @@
+{
+  "schema": "sparkring-recipe-pin/v1",
+  "repository": "https://github.com/FujitsuPolycom/sparkring-recipes",
+  "tag": "v0.1.0-recipes.1",
+  "commit": null,
+  "tarball_url": null,
+  "tarball_sha256": null
+}

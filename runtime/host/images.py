@@ -30,9 +30,13 @@ def main(argv=None):
                                      description="List the installer images this package can run, the default first.")
     parser.add_argument("--profile", help="only images that run this installer profile")
     parser.add_argument("--json", action="store_true")
-    recipe_source.add_recipes_dir_argument(parser)
+    recipe_source.add_recipe_arguments(parser)
     args = parser.parse_args(argv)
-    with recipe_source.use(args.recipes_dir):
+    try:
+        resolved = recipe_source.resolve_from_args(args) if recipe_source.has_recipe_overrides(args) else None
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
+    with recipe_source.use(resolved):
         if args.profile is not None:
             from runtime.host import models
             args.profile = models.canonical(args.profile)
