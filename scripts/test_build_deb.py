@@ -390,3 +390,82 @@ def test_cli_include_source_bundle_flag_forwards_to_build(tmp_path, monkeypatch)
     assert captured["include_source_bundle"] is False
     assert build_deb.main(["--output", str(tmp_path), "--relay-marker", "skip", "--include-source-bundle"]) == 0
     assert captured["include_source_bundle"] is True
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("v0.1.0", "0.1.0"),
+    ("0.1.0", "0.1.0"),
+    ("v0.1.0-rc.1", "0.1.0~rc.1"),
+    ("0.1.0-rc.1", "0.1.0~rc.1"),
+    ("0.1.0-alpha.2", "0.1.0~alpha.2"),
+    ("v0.1.0-beta.1+build.42", "0.1.0~beta.1+build.42"),
+    ("0.1.0~rc.1", "0.1.0~rc.1"),
+    ("2026.10.5", "2026.10.5"),
+    ("v2026.10.5", "2026.10.5"),
+    ("0.1.0~dev.1790000000+gitaaaaaaaaaaaa", "0.1.0~dev.1790000000+gitaaaaaaaaaaaa"),
+    ("1.0", "1.0"),
+])
+def test_normalize_debian_version_accepts_semver_tags_and_calver(raw, expected):
+    assert build_deb.normalize_debian_version(raw) == expected
+
+
+@pytest.mark.parametrize("bad", [
+    "",
+    "   ",
+    "v",
+    "abc",
+    "0.1.0-1",
+    "1.0-2",
+    "1:0.1.0",
+    "0.1.0-rc.",
+    "0.1.0-rc..1",
+    "0.1.0-rc.1-2",
+    "0.1.0 -rc.1",
+    "0.1.0-rc.1+",
+    None,
+])
+def test_normalize_debian_version_rejects_invalid_strings_and_revision_suffixes(bad):
+    with pytest.raises(ValueError, match="Debian upstream version"):
+        build_deb.normalize_debian_version(bad)
+
+
+def test_build_normalizes_semver_prerelease_tag_for_control_and_filename(tmp_path, monkeypatch):
+    import tarfile
+
+    source = tmp_path / "source.tar"
+    with tarfile.open(source, "w") as tar:
+        tar.add(ROOT / "packaging/debian", arcname="packaging/debian")
+    seen = {}
+
+    def run(argv, **kwargs):
+        if argv[:2] == ["git", "archive"]:
+            shutil.copyfile(source, argv[argv.index("-o") + 1])
+        elif argv[0] == "dpkg-deb":
+            seen["control"] = (Path(argv[-2]) / "DEBIAN/control").read_text(encoding="utf-8")
+            seen["dist"] = json.loads((Path(argv[-2]) / "usr/lib/sparkring/distribution.json").read_text(encoding="utf-8"))
+            Path(argv[-1]).write_bytes(b"deb")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(build_deb.distribution, "identity", lambda root: "a" * 40)
+    monkeypatch.setattr(build_deb, "subprocess", SimpleNamespace(run=run, check_output=lambda *a, **k: "1790000000\n"))
+    result = build_deb.build(tmp_path, tmp_path / "dist", version="v0.1.0-rc.1", marker="skip")
+    assert result["version"] == "0.1.0~rc.1"
+    assert Path(result["path"]).name == "sparkring_0.1.0.rc.1_arm64.deb"
+    assert "Version: 0.1.0~rc.1\n" in seen["control"]
+    assert seen["dist"]["version"] == "0.1.0~rc.1"
+
+
+def test_dpkg_version_ordering_for_semver_prerelease_and_calver_transition():
+    import subprocess
+    import sys
+
+    if not sys.platform.startswith("linux") or shutil.which("dpkg") is None:
+        pytest.skip("dpkg is only available on Debian/Ubuntu Linux")
+    rc1 = build_deb.normalize_debian_version("v0.1.0-rc.1")
+    alpha2 = build_deb.normalize_debian_version("0.1.0-alpha.2")
+    final = build_deb.normalize_debian_version("v0.1.0")
+    calver = build_deb.normalize_debian_version("2026.10.5")
+    dev = "0.1.0~dev.1790000000+gitaaaaaaaaaaaa"
+    for older, newer in ((alpha2, rc1), (dev, rc1), (rc1, final), (final, calver)):
+        assert subprocess.run(["dpkg", "--compare-versions", older, "lt", newer]).returncode == 0
+

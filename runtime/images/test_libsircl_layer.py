@@ -13,7 +13,7 @@ import sys
 
 import pytest
 
-from runtime.common import image_lock, installer_image, libsircl
+from runtime.common import image_lock, installer_image, libsircl, stock_image
 from runtime.common.test_image_lock import sircl_lock
 from runtime.images import derived_layer, libsircl_layer
 
@@ -61,7 +61,7 @@ def parent(**changes):
     return lock, files.__getitem__, base
 
 
-def natives(tmp_path, lock, tree, *, library=b"\x7fELF libsircl 0.6.0"):
+def natives(tmp_path, lock, tree, *, library=b"\x7fELF libsircl 0.6.0", ep_library=b"\x7fELF libsircl_ep 0.6.0"):
     """A natives directory as ``build_natives`` writes it, with stand-in library bytes."""
     directory = tmp_path / "natives"
 
@@ -69,6 +69,8 @@ def natives(tmp_path, lock, tree, *, library=b"\x7fELF libsircl 0.6.0"):
         output = Path(next(item.split("src=")[1].split(",")[0] for item in argv if f"dst={libsircl_layer.OUTPUT_MOUNT}"
                            in item))
         (output / "libsircl.so.0.6.0").write_bytes(library)
+        if ep_library is not None:
+            (output / "libsircl_ep.so.0.6.0").write_bytes(ep_library)
         (output / "check.log").write_text("9 suites OK\n")
         (output / "build.log").write_text("cc ...\n")
         (output / "compiler.txt").write_text("gcc (Ubuntu 13.3.0-6ubuntu2~24.04) 13.3.0\n")
@@ -103,9 +105,12 @@ def test_the_library_builds_in_a_network_less_container_of_the_parent_with_libsi
     assert f"cd {libsircl_layer.BUILD_PATH}" in script and "unset LD_PRELOAD" in script
     assert 'make -j BUILD=build NVCC="$NVCC"' in script and 'make check BUILD=build NVCC="$NVCC"' in script
     assert "command -v nvcc || echo /usr/local/cuda/bin/nvcc" in script and "cp build/packs/*.fatbin" in script
+    assert f"cp build/libsircl_ep.so.0.6.0 {libsircl_layer.OUTPUT_MOUNT}/libsircl_ep.so.0.6.0" in script
     assert result["source_tree"] == digest and result["version"] == "0.6.0"
     assert result["library"] == {"name": "libsircl.so.0.6.0",
                                  "sha256": hashlib.sha256(b"\x7fELF libsircl 0.6.0").hexdigest()}
+    assert result["ep_library"] == {"name": "libsircl_ep.so.0.6.0",
+                                    "sha256": hashlib.sha256(b"\x7fELF libsircl_ep 0.6.0").hexdigest()}
     assert result["architectures"] == ["sm_120", "sm_121"]
     # The packs the build compiled, by SHA-256, and the nvcc that compiled them.
     assert result["kernel_packs"] == {pack: hashlib.sha256(pack.encode() * 64).hexdigest()
@@ -141,8 +146,13 @@ def test_the_context_installs_the_library_notices_plugin_and_receipt_and_records
     derived = json.loads((context / "files" / derived_layer.BASE_RECEIPT.lstrip("/")).read_text())
     layer = json.loads((context / "files" / image_lock.LIBSIRCL_RECEIPT.lstrip("/")).read_text())
     library = "/opt/sparkring/libsircl/lib/libsircl.so.0.6.0"
+    ep_library = "/opt/sparkring/libsircl/lib/libsircl_ep.so.0.6.0"
     assert layer["library"] == {"path": library, "sha256": hashlib.sha256(b"\x7fELF libsircl 0.6.0").hexdigest(),
                                 "soname": "libnccl.so.2"}
+    assert layer["ep_library"] == {"path": ep_library,
+                                   "sha256": hashlib.sha256(b"\x7fELF libsircl_ep 0.6.0").hexdigest()}
+    assert ep_library in layer["files"]
+    assert (context / "files" / ep_library.lstrip("/")).read_bytes() == b"\x7fELF libsircl_ep 0.6.0"
     assert layer["source_tree"] == digest and layer["nccl_api_version"] == 22705 and layer["site_packages"] == SITE
     for name in libsircl.NOTICES:
         assert ((context / "files" / f"opt/sparkring/libsircl/{name}").read_bytes()
@@ -309,16 +319,55 @@ def test_the_host_library_names_its_content_addressed_host_path(tmp_path):
     def run(argv, text=True):
         output = Path(next(item.split("src=")[1].split(",")[0] for item in argv
                            if f"dst={libsircl_layer.OUTPUT_MOUNT}" in item))
-        for name, data in (("libsircl.so.0.6.0", b"lib"), ("check.log", b""), ("compiler.txt", b"gcc 13\n"),
-                           ("nvcc.txt", b"Build cuda_13.4\n")):
+        for name, data in (("libsircl.so.0.6.0", b"lib"), ("libsircl_ep.so.0.6.0", b"ep-lib"),
+                           ("check.log", b""), ("compiler.txt", b"gcc 13\n"), ("nvcc.txt", b"Build cuda_13.4\n")):
             (output / name).write_bytes(data)
         (output / "packs").mkdir()
         for pack in libsircl_layer.PACKS:
             (output / "packs" / f"{pack}.fatbin").write_bytes(pack.encode())
         return subprocess.CompletedProcess(argv, 0, "", "")
     result = libsircl_layer.host_library("sha256:" + "4" * 64, tmp_path / "host", repository=tree, run=run)
+    expected_digest = hashlib.sha256(b"lib").hexdigest()
+    expected_path = f"/var/lib/sparkring/libsircl/{expected_digest}/libsircl.so.0.6.0"
+    expected_ep_path = stock_image.ep_host_library_path(expected_path, "0.6.0")
     assert result["builder_image_id"] == "sha256:" + "4" * 64
-    assert result["install"]["path"] == f"/var/lib/sparkring/libsircl/{hashlib.sha256(b'lib').hexdigest()}/libsircl.so.0.6.0"
+    assert result["ep_library"] == {"name": "libsircl_ep.so.0.6.0", "sha256": hashlib.sha256(b"ep-lib").hexdigest()}
+    assert result["install"]["path"] == expected_path
+    assert result["install"]["ep_path"] == expected_ep_path
+    assert len(result["install"]["commands"]) == 2
+    assert result["install"]["commands"][0].startswith("sudo install -D -m 0444 ")
+    assert result["install"]["commands"][0].endswith(f" {expected_path}")
+    assert result["install"]["commands"][1].startswith("sudo install -D -m 0444 ")
+    assert result["install"]["commands"][1].endswith(f" {expected_ep_path}")
+    assert "libsircl_ep.so.0.6.0" in result["install"]["commands"][1]
+
+
+def test_build_natives_refuses_missing_companion_ep_library(tmp_path):
+    tree, _ = fixture_tree(tmp_path)
+    lock, _, _ = parent()
+    with pytest.raises(ValueError, match="companion EP library libsircl_ep.so.0.6.0"):
+        natives(tmp_path, lock, tree, ep_library=None)
+
+
+def test_prepare_accepts_legacy_natives_without_ep_library_and_refuses_tampered_ep_library(tmp_path):
+    tree, _ = fixture_tree(tmp_path)
+    lock, read, _ = parent()
+    directory, record, _ = natives(tmp_path, lock, tree)
+
+    # Tampered companion EP library bytes are rejected before preparing a context.
+    (directory / "libsircl_ep.so.0.6.0").write_bytes(b"corrupted")
+    with pytest.raises(ValueError, match="companion EP library differs"):
+        libsircl_layer.prepare(lock, read, directory, tmp_path / "ctx-bad", repository=tree)
+
+    # Legacy natives.json without ep_library stays compatible with prepare().
+    legacy = dict(record)
+    legacy.pop("ep_library")
+    (directory / "natives.json").write_text(json.dumps(legacy, indent=2, sort_keys=True) + "\n")
+    (directory / "libsircl_ep.so.0.6.0").unlink()
+    result = libsircl_layer.prepare(lock, read, directory, tmp_path / "ctx-legacy", repository=tree)
+    layer = json.loads((Path(result["context"]) / "files" / image_lock.LIBSIRCL_RECEIPT.lstrip("/")).read_text())
+    assert "ep_library" not in layer
+    assert "/opt/sparkring/libsircl/lib/libsircl_ep.so.0.6.0" not in layer["files"]
 
 
 def test_the_committed_source_holds_the_pack_sources_and_architectures_the_layer_records():

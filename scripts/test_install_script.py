@@ -127,7 +127,7 @@ def test_unrecognized_options_pass_through_to_sparkring_install():
         "--download-limit", "850Mbit", "--events", "/var/tmp/install-events.jsonl"]
 
 
-def run_script(tmp_path, *arguments, installed=None, git_fails=False, plan="planned", revision=None, ancestor=True, real_git=False, approval=None):
+def run_script(tmp_path, *arguments, installed=None, built=BUILT, git_fails=False, plan="planned", revision=None, ancestor=True, real_git=False, approval=None):
     """Run install.sh with stub commands; returns the process and the logged apt and sparkring calls.
 
     ``plan`` is the stand-in payload's behavior (see ``PLANNER``).
@@ -147,7 +147,7 @@ def run_script(tmp_path, *arguments, installed=None, git_fails=False, plan="plan
     log = tmp_path / "calls.log"
     log.touch()
     environment = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "STUB_LOG": str(log),
-                   "STUB_BUILT": BUILT, "STUB_INSTALLED": installed or "", "STUB_GIT_FAILS": "1" if git_fails else "",
+                   "STUB_BUILT": built, "STUB_INSTALLED": installed or "", "STUB_GIT_FAILS": "1" if git_fails else "",
                    "STUB_WORK": str(tmp_path / "work"), "STUB_PAYLOAD": str(payload),
                    "STUB_PLANNER": str(tmp_path / "planner.json"), "STUB_PLAN": plan,
                    "STUB_REAL_GIT": shutil.which("git") if real_git else "",
@@ -425,3 +425,57 @@ def test_divergent_package_requires_explicit_terminal_approval(tmp_path, answer)
     if not accepted:
         assert only_document(result.stdout)["state"] == "needs_input"
         assert calls == []
+
+
+@pytest.mark.parametrize(("ref", "expected_version"), [
+    ("v0.1.0", "0.1.0"),
+    ("v0.1.0-rc.1", "0.1.0~rc.1"),
+    ("v0.1.0-alpha.2", "0.1.0~alpha.2"),
+    ("v2026.10.5", "2026.10.5"),
+])
+def test_release_tag_ref_derives_debian_package_version(tmp_path, ref, expected_version):
+    result, calls = run_script(
+        tmp_path, "--ref", ref, "--relay-marker-binary", "/srv/marker",
+        "--profile", "qwen38-flash-next-tp2", "--yes", "--json", built=expected_version,
+    )
+    assert result.returncode == 0, result.stderr
+    build = (tmp_path / "work.build").read_text().split()
+    assert build[1:] == ["--output", build[2], "--relay-marker-binary", "/srv/marker", "--version", expected_version]
+    assert calls[-1] == "sparkring install --profile qwen38-flash-next-tp2 --yes --json"
+
+
+def test_explicit_version_option_forwards_to_build_deb_and_stays_out_of_sparkring_install(tmp_path):
+    result, calls = run_script(
+        tmp_path, "--ref", "main", "--version", "0.1.0~rc.1",
+        "--profile", "qwen38-flash-next-tp2", "--yes", "--json", built="0.1.0~rc.1",
+    )
+    assert result.returncode == 0, result.stderr
+    build = (tmp_path / "work.build").read_text().split()
+    assert build[1:] == ["--output", build[2], "--version", "0.1.0~rc.1"]
+    assert calls[-1] == "sparkring install --profile qwen38-flash-next-tp2 --yes --json"
+
+
+@pytest.mark.parametrize("target", ["0.1.0", "0.1.0~rc.1"])
+def test_calver_to_semver_ancestor_upgrade_uses_clear_message_and_allow_downgrades(tmp_path, target):
+    result, calls = run_script(
+        tmp_path, "--ref", "v0.1.0", "--yes", "--json",
+        installed="2026.10.5", built=target, revision="b" * 40, ancestor=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"Upgrade SparkRing 2026.10.5 (CalVer) to {target} (SemVer)" in result.stderr
+    assert "with the earlier version" not in result.stderr
+    assert calls[0] == "apt-get update"
+    assert calls[1].startswith("apt-get install --yes --allow-downgrades ")
+
+
+def test_calver_to_semver_divergent_source_still_requires_terminal_approval(tmp_path):
+    result, calls = run_script(
+        tmp_path, "--ref", "v0.1.0", "--yes", "--json",
+        installed="2026.10.5", built="0.1.0", revision="c" * 40, ancestor=False,
+    )
+    assert result.returncode == 3, result.stderr
+    document = only_document(result.stdout)
+    assert (document["state"], document["field"]) == ("needs_input", "approval")
+    assert "CalVer to SemVer; installed source is divergent or unidentified" in result.stderr
+    assert calls == []
+

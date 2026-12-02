@@ -244,6 +244,36 @@ def relay_marker(payload, *, mode="prebuilt", binary=None, run=None, which=shuti
     return {"path": MARKER_PATH, "sha256": digest, "source_sha256": source_sha256, "origin": origin}
 
 
+_SEMVER_PRERELEASE = re.compile(
+    r"^([0-9]+\.[0-9]+\.[0-9]+)-([A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)*)(\+[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)?$"
+)
+_DEBIAN_UPSTREAM_VERSION = re.compile(r"^[0-9][A-Za-z0-9.+~]*$")
+
+
+def normalize_debian_version(raw):
+    """Normalize a release tag or SemVer/CalVer string into a Debian upstream version.
+
+    Strips a leading ``v`` prefix (``v0.1.0`` -> ``0.1.0``) and converts a SemVer
+    pre-release hyphen into a Debian ``~`` so pre-releases order before the final
+    release in ``dpkg`` (``v0.1.0-rc.1`` -> ``0.1.0~rc.1``,
+    ``0.1.0-alpha.2`` -> ``0.1.0~alpha.2``). Rejects Debian revision suffixes
+    (such as ``0.1.0-1``), epochs, and other invalid upstream strings.
+    """
+    if not isinstance(raw, str):
+        raise ValueError("Use a Debian upstream version without a revision suffix")
+    value = raw.strip()
+    if not value:
+        raise ValueError("Use a Debian upstream version without a revision suffix")
+    if value.startswith("v") and len(value) > 1 and value[1].isdigit():
+        value = value[1:]
+    semver = _SEMVER_PRERELEASE.fullmatch(value)
+    if semver:
+        value = f"{semver.group(1)}~{semver.group(2)}{semver.group(3) or ''}"
+    if not _DEBIAN_UPSTREAM_VERSION.fullmatch(value):
+        raise ValueError("Use a Debian upstream version without a revision suffix")
+    return value
+
+
 def package_file_name(version):
     """The package's file name: the Debian version with ``~`` written as ``.``.
 
@@ -261,9 +291,8 @@ def build(root, output, *, version=None, marker="prebuilt", marker_binary=None,
     root, output = Path(root).resolve(), Path(output).resolve()
     revision = distribution.identity(root)
     epoch = int(subprocess.check_output(["git", "show", "-s", "--format=%ct", revision], cwd=root, text=True))
-    version = version or f"0.1.0~dev.{epoch}+git" + revision[:12]
-    if not re.fullmatch(r"[0-9][A-Za-z0-9.+~]*", version):
-        raise ValueError("Use a Debian upstream version without a revision suffix")
+    version = (normalize_debian_version(version) if version is not None
+               else f"0.1.0~dev.{epoch}+git" + revision[:12])
     output.mkdir(parents=True, exist_ok=True)
     artifact = output / package_file_name(version)
     if artifact.exists():
