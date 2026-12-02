@@ -23,6 +23,7 @@ exceeds a Spark's total less HEADROOM_GIB for the system.
 
 The serving A/B runner (performance/harnesses/serving_ab) applies the same steps before each of its starts.
 """
+import concurrent.futures
 import time
 
 from runtime.common import engine_adapter
@@ -127,9 +128,9 @@ def settle(
     engine=None,
     contract=None,
 ):
-    """Drop caches on each of ``hosts`` (in rank order, each once), wait for settled memory and return one row
-    per host: ``host``, ``total_gib``, ``available_gib``, ``asks_gib`` (None without ``utilization``) and
-    whether the readings ``settled``.
+    """Drop caches on each of ``hosts`` (each once, in parallel), wait for settled memory and return one row
+    per host in input order: ``host``, ``total_gib``, ``available_gib``, ``asks_gib`` (None without
+    ``utilization``) and whether the readings ``settled``.
 
     Dispatches engine-specific memory rules through ``contract`` (or ``engine`` via
     ``EngineAdapter.memory_settle_contract``): vLLM enforces ``--gpu-memory-utilization`` and SparkCache
@@ -144,34 +145,40 @@ def settle(
     display_name, flag_name, _ = _contract_labels(contract, engine)
     effective_utilization = None if (contract is not None and not contract.enforce_utilization) else utilization
     hosts = list(dict.fromkeys(hosts))
-    if contract is None or contract.drop_caches:
-        for host in hosts:
-            run(host, DROP_CACHES)
+    max_workers = max(1, min(len(hosts), 8))
 
-    def reading():
-        values = []
-        for host in hosts:
-            total, available = run(host, MEMINFO).split()
-            values.append((int(total), int(available)))
-        return values
+    def read_host(host):
+        total, available = run(host, MEMINFO).split()
+        return int(total), int(available)
 
-    previous, deadline = reading(), now() + SETTLE_SECONDS
-    problem = budget_problem(
-        [(host, total) for host, (total, _) in zip(hosts, previous)],
-        effective_utilization,
-        pinned_bytes,
-        contract=contract,
-        engine=engine,
-    )
-    if problem:
-        raise MemoryShort(problem)
-    while True:
-        sleep(SETTLE_STEP)
-        current = reading()
-        settled = all(abs(a[1] - b[1]) < STABLE_KIB for a, b in zip(previous, current))
-        previous = current
-        if settled or now() > deadline:
-            break
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        if hosts and (contract is None or contract.drop_caches):
+            for future in [pool.submit(run, host, DROP_CACHES) for host in hosts]:
+                future.result()
+
+        def reading():
+            if not hosts:
+                return []
+            futures = [pool.submit(read_host, host) for host in hosts]
+            return [future.result() for future in futures]
+
+        previous, deadline = reading(), now() + SETTLE_SECONDS
+        problem = budget_problem(
+            [(host, total) for host, (total, _) in zip(hosts, previous)],
+            effective_utilization,
+            pinned_bytes,
+            contract=contract,
+            engine=engine,
+        )
+        if problem:
+            raise MemoryShort(problem)
+        while True:
+            sleep(SETTLE_STEP)
+            current = reading()
+            settled = all(abs(a[1] - b[1]) < STABLE_KIB for a, b in zip(previous, current))
+            previous = current
+            if settled or now() > deadline:
+                break
     rows = [{"host": host, "total_gib": _gib(total), "available_gib": _gib(available),
              "asks_gib": _gib(effective_utilization * total) if effective_utilization else None, "settled": settled}
             for host, (total, available) in zip(hosts, current)]

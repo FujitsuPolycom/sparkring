@@ -1,5 +1,6 @@
 """Authenticated bulk paths derived from the approved fabric, on Node A only."""
 from collections import deque
+import concurrent.futures
 import ipaddress
 import json
 from pathlib import Path
@@ -152,21 +153,33 @@ class Transport:
     def verify(self):
         """Authenticate the selected physical path against the enrolled node ID."""
         probe = "import json; print(json.load(open('/etc/sparkring/node.json'))['node_id'])"
-        # Prove each SSH endpoint's kernel route uses the discovered data link.
-        # A static address alone must not silently route traffic over Ethernet.
-        if self.mode == "fiber-ssh":
-            for route in self.routes[1:]:
-                result = self.run(self.command(route["parent"], ["ip", "-j", "route", "get", route["address"]]),
-                                  capture_output=True, text=True, timeout=30, check=True)
-                observed = json.loads(result.stdout)
-                if not observed or any(row.get("dev") != route["source_interface"] for row in observed):
-                    raise ValueError("Bulk transfer route does not use the discovered fabric interface")
-        for host in self.hosts:
+
+        def verify_route(route):
+            result = self.run(self.command(route["parent"], ["ip", "-j", "route", "get", route["address"]]),
+                              capture_output=True, text=True, timeout=30, check=True)
+            observed = json.loads(result.stdout)
+            if not observed or any(row.get("dev") != route["source_interface"] for row in observed):
+                raise ValueError("Bulk transfer route does not use the discovered fabric interface")
+
+        def verify_host(host):
             rank = host["rank"]
             result = self.run(self.command(rank, ["python3", "-I", "-c", probe]),
                               capture_output=True, text=True, timeout=30, check=True)
             if result.stdout.strip() != host["node_id"]:
                 raise ValueError(f"Node {rank}: fabric path reached a different persistent node identity")
+
+        # Prove each SSH endpoint's kernel route uses the discovered data link
+        # before probing node IDs; a static address alone must not silently
+        # route traffic over Ethernet.
+        max_workers = max(1, min(len(self.hosts), 8))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            if self.mode == "fiber-ssh" and len(self.routes) > 1:
+                route_futures = [pool.submit(verify_route, route) for route in self.routes[1:]]
+                for future in route_futures:
+                    future.result()
+            host_futures = [pool.submit(verify_host, host) for host in self.hosts]
+            for future in host_futures:
+                future.result()
         return {"transport": self.mode, "ranks": len(self.hosts), "caller_relay": False}
 
 

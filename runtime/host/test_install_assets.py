@@ -941,3 +941,167 @@ def test_a_half_without_node_a_downloads_on_its_first_spark_and_streams_over_its
     assert all(held == REQUIRED for held in spark.held.values())
     with pytest.raises(ValueError, match="Node 1 and Node 0 copy only over their shared cable"):
         current.copy(spark, rows, {"repository": REPO, "revision": REV, "files": {}, "sizes": {}}, 1, 0, [])
+
+
+def test_images_observe_probes_ranks_concurrently_and_preserves_order_and_errors(tmp_path):
+    barrier = threading.Barrier(4, timeout=5)
+    finished = {rank: threading.Event() for rank in range(4)}
+    completion_order = []
+    lock = threading.Lock()
+
+    def remote(rank, fn, *args, **kwargs):
+        assert fn == assets.image_probe
+        barrier.wait()
+        # Force reverse completion order so rank 3 returns before rank 0.
+        if rank < 3:
+            assert finished[rank + 1].wait(timeout=5)
+        with lock:
+            completion_order.append(rank)
+        finished[rank].set()
+        return {"present": True, "image_id": "sha256:a", "size_bytes": 30 * 1024**3, "free_bytes": 200 * 1024**3}
+
+    current = assets.Assets(Transport(), tmp_path / "ok", run=lambda *a, **k: pytest.fail("unexpected pull"))
+    current.remote = remote
+    result = current.images(REGISTRY_CARD)
+    assert completion_order == [3, 2, 1, 0]
+    assert result["reused_ranks"] == [0, 1, 2, 3] and result["imported"] == []
+
+    # When multiple ranks fail during observe() (later rank faster), the earliest rank's error propagates.
+    fail_barrier = threading.Barrier(4, timeout=5)
+    rank3_failed = threading.Event()
+
+    def failing_remote(rank, fn, *args, **kwargs):
+        fail_barrier.wait()
+        if rank == 3:
+            rank3_failed.set()
+            raise RuntimeError("image probe failed on rank 3")
+        if rank == 1:
+            assert rank3_failed.wait(timeout=5)
+            raise RuntimeError("image probe failed on rank 1")
+        return {"present": True, "image_id": "sha256:a", "size_bytes": 30 * 1024**3, "free_bytes": 200 * 1024**3}
+
+    failing = assets.Assets(Transport(), tmp_path / "err", run=lambda *a, **k: pytest.fail("unexpected pull"))
+    failing.remote = failing_remote
+    with pytest.raises(RuntimeError, match="image probe failed on rank 1"):
+        failing.images(REGISTRY_CARD)
+
+
+def test_sync_packages_probes_and_updates_workers_concurrently_preserving_order(tmp_path, monkeypatch):
+    revisions = {1: "b" * 40, 2: "b" * 40, 3: "b" * 40}
+    monkeypatch.setattr(assets.distribution, "identity", lambda root: "a" * 40)
+
+    def build(directory, key):
+        directory.mkdir()
+        (directory / "manifest.json").write_text("{}")
+        archive = directory.with_suffix(".tar")
+        archive.write_bytes(b"bundle")
+        return archive
+
+    monkeypatch.setattr(assets.packages, "build", build)
+
+    probe_barrier = threading.Barrier(3, timeout=5)
+    probe_done = {rank: threading.Event() for rank in (1, 2, 3)}
+    probe_order = []
+    update_barrier = threading.Barrier(3, timeout=5)
+    update_done = {rank: threading.Event() for rank in (1, 2, 3)}
+    update_order = []
+    sent, discarded = [], []
+    lock = threading.Lock()
+    probed_once = set()
+
+    def transfer(transport, rank, archive, target):
+        assert Path(archive).is_file()
+        update_barrier.wait()
+        with lock:
+            sent.append((rank, target))
+
+    def install(argv, **kwargs):
+        rank = int(argv[0][4:])
+        if rank < 3:
+            assert update_done[rank + 1].wait(timeout=5)
+        with lock:
+            revisions[rank] = "a" * 40
+            update_order.append(rank)
+        update_done[rank].set()
+
+    monkeypatch.setattr(assets.packages, "transfer", transfer)
+    monkeypatch.setattr(assets.progress, "command", install)
+    current = assets.Assets(Transport(), tmp_path)
+
+    def remote(rank, function, *args):
+        if function is assets.worker_revision:
+            with lock:
+                first_probe = rank not in probed_once
+                probed_once.add(rank)
+            if first_probe:
+                probe_barrier.wait()
+                if rank < 3:
+                    assert probe_done[rank + 1].wait(timeout=5)
+                with lock:
+                    probe_order.append(rank)
+                probe_done[rank].set()
+            with lock:
+                return revisions[rank]
+        assert function is assets.packages.discard_staging
+        with lock:
+            discarded.append((rank, args[0]))
+        return True
+
+    monkeypatch.setattr(current, "remote", remote)
+    result = current.sync_packages()
+    assert probe_order == [3, 2, 1]
+    assert update_order == [3, 2, 1]
+    assert result == {"updated": [1, 2, 3], "revision": "a" * 40}
+    assert sorted(discarded) == sorted(sent) and sorted(rank for rank, _ in sent) == [1, 2, 3]
+    assert not list(tmp_path.glob("worker-*"))
+
+
+def test_sync_packages_propagates_worker_failures_deterministically_and_keeps_failed_staging(tmp_path, monkeypatch):
+    revisions = {1: "b" * 40, 2: "b" * 40, 3: "b" * 40}
+    monkeypatch.setattr(assets.distribution, "identity", lambda root: "a" * 40)
+
+    def build(directory, key):
+        directory.mkdir()
+        (directory / "manifest.json").write_text("{}")
+        archive = directory.with_suffix(".tar")
+        archive.write_bytes(b"bundle")
+        return archive
+
+    monkeypatch.setattr(assets.packages, "build", build)
+
+    update_barrier = threading.Barrier(3, timeout=5)
+    rank3_failed = threading.Event()
+    discarded = []
+    lock = threading.Lock()
+
+    def transfer(transport, rank, archive, target):
+        update_barrier.wait()
+
+    def install(argv, **kwargs):
+        rank = int(argv[0][4:])
+        if rank == 2:
+            with lock:
+                revisions[2] = "a" * 40
+        elif rank == 3:
+            rank3_failed.set()
+        elif rank == 1:
+            assert rank3_failed.wait(timeout=5)
+
+    monkeypatch.setattr(assets.packages, "transfer", transfer)
+    monkeypatch.setattr(assets.progress, "command", install)
+    current = assets.Assets(Transport(), tmp_path)
+
+    def remote(rank, function, *args):
+        if function is assets.worker_revision:
+            with lock:
+                return revisions[rank]
+        assert function is assets.packages.discard_staging
+        with lock:
+            discarded.append(rank)
+        return True
+
+    monkeypatch.setattr(current, "remote", remote)
+    with pytest.raises(ValueError, match="Node 1: installed package revision differs"):
+        current.sync_packages()
+    assert discarded == [2]
+    assert not list(tmp_path.glob("worker-*"))
