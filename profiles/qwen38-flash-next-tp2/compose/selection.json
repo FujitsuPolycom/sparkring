@@ -3,5 +3,5 @@
   "profile": "qwen38-flash-next-tp2",
   "checkpoint": "csf",
   "image_lock": "runtime/releases/dev-20261016-sparkcache-4a17f1f5198e-status038/installer-image.json",
-  "deployment": "d0bb7c44b4c7ac1e5be0759a2a2dc0e4c45df262e7423a4808fe0b1a0d34aadf"
+  "deployment": "4e43cf39b1316cf6e2266ccbdf73ae8804e50a4081d1d9ec3dd39beaffb03186"
 }

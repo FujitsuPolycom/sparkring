@@ -7,6 +7,8 @@ import io
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tarfile
 
 import pytest
@@ -311,3 +313,50 @@ def test_validate_recipes_fails_on_broken_alias(tmp_path):
     with pytest.raises(ValueError, match="unknown profile"):
         validate_recipes.validate_all(broken, core_root=CORE_ROOT)
     assert validate_recipes.main(["--recipes-dir", str(broken)]) == 1
+
+
+def test_check_repository_layout_and_validate_recipes_run_on_stdlib_only():
+    """CI's repository-layout job runs on bare stdlib Python without PyYAML or other third-party packages."""
+    probe = """
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+fixture = Path(sys.argv[2]).resolve()
+sys.path.insert(0, str(root))
+allowed = (
+    set(sys.stdlib_module_names)
+    | set(sys.builtin_module_names)
+    | {"runtime", "scripts", "spark_transport", "sparkring_fabric", "integrations"}
+)
+
+class BlockThirdParty:
+    def find_spec(self, fullname, path=None, target=None):
+        top = fullname.split(".")[0]
+        if top not in allowed:
+            raise ModuleNotFoundError(f"Blocked non-stdlib import: {fullname}", name=fullname)
+        return None
+
+sys.meta_path.insert(0, BlockThirdParty())
+
+try:
+    import yaml  # noqa: F401
+except ModuleNotFoundError:
+    pass
+else:
+    raise AssertionError("BlockThirdParty failed to block yaml")
+
+from runtime.common import compose, installer  # noqa: F401
+from scripts import check_repository_layout, validate_recipes
+
+assert validate_recipes.main(["--recipes-dir", str(fixture)]) == 0
+assert check_repository_layout.validate_locked_profile_assets(root) > 0
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", probe, str(CORE_ROOT), str(FIXTURE_ROOT)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+

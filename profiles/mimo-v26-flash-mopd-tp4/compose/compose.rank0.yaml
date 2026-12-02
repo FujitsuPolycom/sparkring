@@ -163,7 +163,7 @@ services:
       VLLM_WORKER_MULTIPROC_METHOD: spawn
       XDG_CACHE_HOME: /cache/mimo-v26-flash-rl-f625053225d4-2479e2d0029e
     labels:
-      io.sparkring.deployment: a1733f5b04620af4f3a3d489c321e6c88a9030e82b5eb51b922d1299e708ae4c
+      io.sparkring.deployment: 870ba1f11b7ab234d00af98241719a16c5b04706430f5eb82015313062b7db07
       io.sparkring.rank: '0'
     network_mode: host
     ipc: host
