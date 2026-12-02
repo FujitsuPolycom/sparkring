@@ -242,8 +242,7 @@ def resolve_placement(args, cluster, state_root):
         requested = placements.parse(args.on, layout) if args.on else None
     except ValueError as error:
         raise NeedsInput(f"{error}. Nothing has been changed.", field="placement") from None
-    rows = {row["profile"]: row for row in models.catalog()}
-    nodes = (rows.get(args.profile) or {}).get("nodes") if args.profile else None
+    nodes = models.profile_nodes(args.profile) if args.profile else None
     if nodes is None and args.on:
         nodes = len(requested) if requested is not None else size
     try:
@@ -2107,7 +2106,7 @@ def main(argv=None):
                                      description="Set up this Spark ring and deploy one exact model profile.")
     parser.add_argument("--profile", help="exact profile from sparkring models; prompted in a terminal")
     from runtime.common import recipe_source
-    recipe_source.add_recipes_dir_argument(parser)
+    recipe_source.add_recipe_arguments(parser)
     parser.add_argument("--on", metavar="ARC",
                         help="the Sparks a profile of fewer Sparks than the fabric runs on: consecutive positions in "
                              "cable order, such as 0,1, 0-3, 4-7 or 6-1 (across the cable to Node A); without it, the "
@@ -2217,11 +2216,12 @@ def main(argv=None):
             print(json.dumps(document, indent=2), file=sys.stdout)
         return 0 if document["state"] in ("idle", "cancelled", "requested") else 2
     with contextlib.ExitStack() as recipe_stack:
-        if args.recipes_dir is not None:
+        if recipe_source.has_recipe_overrides(args):
             try:
-                recipe_stack.enter_context(recipe_source.use(args.recipes_dir))
-            except ValueError as error:
-                parser.error(f"--recipes-dir: {error}")
+                resolved = recipe_source.resolve_from_args(args)
+                recipe_stack.enter_context(recipe_source.use(resolved))
+            except (ValueError, OSError) as error:
+                parser.error(str(error))
         return _run_main(parser, args, vllm_arguments)
 
 

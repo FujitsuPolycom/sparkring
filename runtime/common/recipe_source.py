@@ -9,9 +9,13 @@ Resolution precedence is fail-closed and deterministic:
 
 1. Explicit local directory (``--recipes-dir`` / ``recipes_dir`` argument)
 2. Environment override (``SPARKRING_RECIPES_DIR``)
-3. Bundled in-repo recipes tree (Phase 1 default when ``profiles/catalog.json``
-   lives inside ``core_root``)
-4. System-installed offline recipes package (``/usr/share/sparkring/recipes/``)
+3. Explicit remote repository/ref (``--recipe-repo`` / ``--recipe-ref`` via
+   ``runtime.common.recipe_fetch``, fail-closed)
+4. Bundled in-repo recipes tree (Phase 2 default when ``profiles/catalog.json``
+   lives inside ``core_root`` — zero network calls)
+5. System-installed offline recipes package (``/usr/share/sparkring/recipes/``)
+6. Cached / auto-fetched pinned ``runtime/common/recipe-pin.json`` (Phase 3
+   unbundled default, refused when ``commit`` or ``tarball_sha256`` is pending)
 
 This module imports only the Python standard library so lightweight tools such
 as ``runtime/common/profile_aliases.py`` and ``scripts/generate_profiles.py``
@@ -94,12 +98,19 @@ def _check_relative_posix(value: str, label: str = "Repository references") -> P
     return pure
 
 
-def safe_relative_path(value: str, root: Path, *, must_exist: bool = True, allow_dir: bool = False) -> Path:
+def safe_relative_path(
+    value: str,
+    root: Path,
+    *,
+    must_exist: bool = True,
+    allow_dir: bool = False,
+    root_resolved: bool = False,
+) -> Path:
     """Resolve POSIX relative path ``value`` strictly inside ``root``."""
     _check_relative_posix(value)
-    root_resolved = Path(root).resolve()
-    target = (root_resolved / value).resolve()
-    if not target.is_relative_to(root_resolved):
+    resolved_root = root if root_resolved else Path(root).resolve()
+    target = (resolved_root / value).resolve()
+    if not target.is_relative_to(resolved_root):
         raise ValueError(f"Missing or escaping repository file: {value}")
     if must_exist:
         ok = target.is_dir() if allow_dir else target.is_file()
@@ -253,11 +264,40 @@ def _cached_profile_groups(
     return src._compute_installer_profile_groups()
 
 
+@functools.lru_cache(maxsize=32)
+def _cached_source(
+    core_str: str,
+    recipes_str: str,
+    mode: str,
+    manifest_sig: tuple[int, int],
+) -> RecipeSource:
+    return RecipeSource(core_root=Path(core_str), recipes_root=Path(recipes_str), mode=mode)
+
+
+def _source_for(core: Path, recipes: Path, mode: str) -> RecipeSource:
+    sig = _file_sig(recipes / MANIFEST_NAME)
+    if sig is not None:
+        return _cached_source(str(core), str(recipes), mode, sig)
+    return RecipeSource(core_root=core, recipes_root=recipes, mode=mode)
+
+
+_CACHE_CLEARERS: list[Callable[[], None]] = []
+
+
+def register_cache_clearer(fn: Callable[[], None]) -> None:
+    """Register a downstream cache-clear callback invoked by :func:`clear_caches`."""
+    if fn not in _CACHE_CLEARERS:
+        _CACHE_CLEARERS.append(fn)
+
+
 def clear_caches() -> None:
-    """Clear mtime-keyed manifest and profile-group caches."""
+    """Clear mtime-keyed manifest, profile-group, and registered downstream caches."""
     _load_manifest_cached.cache_clear()
     _cached_required_vllm_pins.cache_clear()
     _cached_profile_groups.cache_clear()
+    _cached_source.cache_clear()
+    for clearer in _CACHE_CLEARERS:
+        clearer()
 
 
 def _unique_tuple(items: Iterable[str]) -> tuple[str, ...]:
@@ -265,7 +305,8 @@ def _unique_tuple(items: Iterable[str]) -> tuple[str, ...]:
 
 
 def _read_catalog_entries(recipes_root: Path, relative: str) -> dict[str, Path]:
-    path = safe_relative_path(relative, recipes_root, must_exist=False)
+    resolved_root = Path(recipes_root).resolve()
+    path = safe_relative_path(relative, resolved_root, must_exist=False, root_resolved=True)
     if not path.is_file():
         return {}
     data = read_json_unique(path)
@@ -275,7 +316,9 @@ def _read_catalog_entries(recipes_root: Path, relative: str) -> dict[str, Path]:
     for row in data.get("profiles") or ():
         if isinstance(row, dict) and isinstance(row.get("id"), str) and isinstance(row.get("path"), str):
             try:
-                result[row["id"]] = safe_relative_path(row["path"], recipes_root, must_exist=True)
+                result[row["id"]] = safe_relative_path(
+                    row["path"], resolved_root, must_exist=True, root_resolved=True
+                )
             except ValueError:
                 continue
     return result
@@ -333,19 +376,19 @@ class RecipeSource:
 
     def recipe_path(self, relative: str) -> Path:
         """Resolve an existing file strictly under ``recipes_root``."""
-        return safe_relative_path(relative, self.recipes_root, must_exist=True)
+        return safe_relative_path(relative, self.recipes_root, must_exist=True, root_resolved=True)
 
     def recipe_file(self, relative: str) -> Path:
         """Resolve a safe path under ``recipes_root`` without requiring existence."""
-        return safe_relative_path(relative, self.recipes_root, must_exist=False)
+        return safe_relative_path(relative, self.recipes_root, must_exist=False, root_resolved=True)
 
     def core_path(self, relative: str) -> Path:
         """Resolve an existing file strictly under ``core_root``."""
-        return safe_relative_path(relative, self.core_root, must_exist=True)
+        return safe_relative_path(relative, self.core_root, must_exist=True, root_resolved=True)
 
     def core_file(self, relative: str) -> Path:
         """Resolve a safe path under ``core_root`` without requiring existence."""
-        return safe_relative_path(relative, self.core_root, must_exist=False)
+        return safe_relative_path(relative, self.core_root, must_exist=False, root_resolved=True)
 
     def resolve_path(self, relative: str, *, prefer: str = "recipes") -> Path:
         """Resolve an existing file in ``recipes_root`` or ``core_root`` (in ``prefer`` order)."""
@@ -353,7 +396,7 @@ class RecipeSource:
         last_error: ValueError | None = None
         for root in order:
             try:
-                return safe_relative_path(relative, root, must_exist=True)
+                return safe_relative_path(relative, root, must_exist=True, root_resolved=True)
             except ValueError as error:
                 last_error = error
         assert last_error is not None
@@ -427,7 +470,7 @@ class RecipeSource:
         rel = self.manifest().get("experimental_overrides_path")
         if rel:
             for root in (self.recipes_root, self.core_root):
-                candidate = safe_relative_path(rel, root, must_exist=False)
+                candidate = safe_relative_path(rel, root, must_exist=False, root_resolved=True)
                 if candidate.is_file():
                     return candidate
         for candidate in (
@@ -678,6 +721,11 @@ def resolve(
     core_root: str | Path | None = None,
     env: dict[str, str] | os._Environ[str] | None = None,
     system_dir: Path = SYSTEM_RECIPES_DIR,
+    recipe_repo: str | None = None,
+    recipe_ref: str | None = None,
+    allow_unpinned_recipes: bool = False,
+    cache_dir: str | Path | None = None,
+    opener: Any = None,
 ) -> RecipeSource:
     """Resolve a ``RecipeSource`` using strict fail-closed precedence."""
     core = Path(core_root).resolve() if core_root is not None else CORE_ROOT
@@ -696,18 +744,49 @@ def resolve(
         source.manifest(required=True)
         return source
 
+    if recipe_repo is not None or recipe_ref is not None:
+        from runtime.common import recipe_fetch
+
+        return recipe_fetch.fetch(
+            repo=recipe_repo,
+            ref=recipe_ref,
+            allow_unpinned=allow_unpinned_recipes,
+            core_root=core,
+            cache_dir=cache_dir,
+            env=environ,
+            opener=opener,
+            mode="remote",
+        ).source
+
     if (
         (core / "profiles" / "catalog.json").is_file()
         or (core / MANIFEST_NAME).is_file()
         or ((core / "profiles").is_dir() and (core / "runtime" / "releases").is_dir())
     ):
-        return RecipeSource(core_root=core, recipes_root=core, mode="in-repo")
+        return _source_for(core, core, "in-repo")
 
     sys_path = Path(system_dir)
     if (sys_path / MANIFEST_NAME).is_file():
         source = RecipeSource(core_root=core, recipes_root=sys_path, mode="system")
         source.manifest(required=True)
         return source
+
+    from runtime.common import recipe_fetch
+
+    if recipe_fetch.pin_path(core).is_file():
+        pin = recipe_fetch.load_pin(core)
+        if recipe_fetch.is_pin_populated(pin):
+            return recipe_fetch.fetch_pinned(
+                core_root=core,
+                cache_dir=cache_dir,
+                env=environ,
+                opener=opener,
+            ).source
+        raise ValueError(
+            f"No recipe repository found; {recipe_fetch.pin_path(core)} does not yet populate both "
+            f"'commit' and 'tarball_sha256'; pass --recipes-dir PATH, set {ENV_VAR}=PATH, "
+            f"or pass --recipe-ref TAG (or install recipes into {sys_path})"
+        )
 
     raise ValueError(
         f"No recipe repository found; pass --recipes-dir PATH or set {ENV_VAR}=PATH "
@@ -735,9 +814,9 @@ def as_source(root: Path | str | RecipeSource | None = None, *, core_root: Path 
         return current()
     if isinstance(root, RecipeSource):
         return root
-    path = Path(root).resolve()
-    return RecipeSource(core_root=Path(core_root).resolve() if core_root is not None else path,
-                        recipes_root=path, mode="explicit")
+    path = root if root == CORE_ROOT else Path(root).resolve()
+    core = path if core_root is None else (core_root if core_root == CORE_ROOT else Path(core_root).resolve())
+    return _source_for(core, path, "explicit")
 
 
 @contextlib.contextmanager
@@ -762,6 +841,69 @@ def add_recipes_dir_argument(parser: Any) -> None:
         default=None,
         metavar="PATH",
         help=f"local recipe repository directory containing {MANIFEST_NAME} (overrides {ENV_VAR})",
+    )
+
+
+def add_recipe_arguments(parser: Any) -> None:
+    """Add standard local and remote recipe selection flags to an ``argparse.ArgumentParser``."""
+    add_recipes_dir_argument(parser)
+    parser.add_argument(
+        "--recipe-repo",
+        default=None,
+        metavar="REPO",
+        help="remote recipe repository (owner/repo or https:// URL); requires --recipe-ref",
+    )
+    parser.add_argument(
+        "--recipe-ref",
+        default=None,
+        metavar="REF",
+        help="pinned recipe release tag or 40-character commit SHA",
+    )
+    parser.add_argument(
+        "--allow-unpinned-recipes",
+        action="store_true",
+        default=False,
+        help="allow a moving branch ref with --recipe-ref (not recommended for production)",
+    )
+
+
+def has_recipe_overrides(args: Any) -> bool:
+    """Return True if any explicit recipe source flag was supplied on ``args``."""
+    return (
+        getattr(args, "recipes_dir", None) is not None
+        or getattr(args, "recipe_repo", None) is not None
+        or getattr(args, "recipe_ref", None) is not None
+    )
+
+
+def resolve_from_args(
+    args: Any,
+    *,
+    core_root: str | Path | None = None,
+    env: dict[str, str] | os._Environ[str] | None = None,
+    system_dir: Path = SYSTEM_RECIPES_DIR,
+    cache_dir: str | Path | None = None,
+    opener: Any = None,
+) -> RecipeSource:
+    """Resolve a ``RecipeSource`` from parsed CLI ``args`` created with :func:`add_recipe_arguments`."""
+    recipes_dir = getattr(args, "recipes_dir", None)
+    recipe_repo = getattr(args, "recipe_repo", None)
+    recipe_ref = getattr(args, "recipe_ref", None)
+    allow_unpinned = bool(getattr(args, "allow_unpinned_recipes", False))
+
+    if recipes_dir is not None and (recipe_repo is not None or recipe_ref is not None):
+        raise ValueError("Cannot combine --recipes-dir with --recipe-repo or --recipe-ref")
+
+    return resolve(
+        recipes_dir,
+        core_root=core_root,
+        env=env,
+        system_dir=system_dir,
+        recipe_repo=recipe_repo,
+        recipe_ref=recipe_ref,
+        allow_unpinned_recipes=allow_unpinned,
+        cache_dir=cache_dir,
+        opener=opener,
     )
 
 
