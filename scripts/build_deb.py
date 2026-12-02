@@ -3,8 +3,9 @@
 
 By default the package stages an explicit runtime manifest (runtime code,
 transport, integrations, packaging, profiles, scripts, active release
-selection JSONs, and root license/entry-point files) and omits benchmark dumps
-(``performance/``), historical ``runtime/releases/*`` payloads, raw
+selection JSONs, and root license/manifest/entry-point files) and omits test
+suites (``test_*.py``, ``*_test.py``, ``conftest.py``, ``tests/``), benchmark
+dumps (``performance/``), historical ``runtime/releases/*`` payloads, raw
 ``.tar.gz``/``.gz`` archives, and the full Git history bundle
 (``source.bundle``). Pass ``--include-source-bundle`` to build the legacy
 full-source package carrying the entire ``git archive`` tree plus
@@ -69,17 +70,29 @@ RUNTIME_TOP_DIRS = frozenset({
     "profiles", "scripts", "third_party",
 })
 RUNTIME_ROOT_FILES = frozenset({
-    "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md",
+    "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "recipes.json",
     "install.sh", "bootstrap.sh", "requirements-dev.txt",
 })
 ACTIVE_RELEASE_CONFIG_NAMES = frozenset({
     "installer-image.json", "release.json", "publication.json", "glm-profile-contract.json",
+})
+ACTIVE_RELEASE_TOP_FILES = frozenset({
+    "runtime/releases/installer-releases.json",
+    "runtime/releases/installer-capabilities.json",
 })
 EXCLUDED_ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".gz")
 EXCLUDED_SUBTREES = (
     "performance/",
     "runtime/glm53-spark-mtp3-mesh/performance/",
 )
+
+
+def is_test_path(parts):
+    """Whether POSIX path components ``parts`` belong to a Python test file or ``tests/`` directory."""
+    if "tests" in parts[:-1] or parts[-1] == "tests":
+        return True
+    name = parts[-1]
+    return name == "conftest.py" or (name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py")))
 
 
 def is_runtime_manifest_path(relative):
@@ -92,12 +105,14 @@ def is_runtime_manifest_path(relative):
     if normalized.lower().endswith(EXCLUDED_ARCHIVE_SUFFIXES):
         return False
     parts = normalized.split("/")
+    if is_test_path(parts):
+        return False
     if len(parts) == 1:
         return normalized in RUNTIME_ROOT_FILES
     if parts[0] not in RUNTIME_TOP_DIRS:
         return False
     if parts[0] == "runtime" and len(parts) >= 2 and parts[1] == "releases":
-        if normalized == "runtime/releases/installer-releases.json":
+        if normalized in ACTIVE_RELEASE_TOP_FILES:
             return True
         return len(parts) == 4 and parts[3] in ACTIVE_RELEASE_CONFIG_NAMES
     return True

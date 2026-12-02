@@ -10,37 +10,44 @@ import subprocess
 
 import yaml
 
-from runtime.common import atomic_io, profiles, toolchain_profiles
+from runtime.common import atomic_io, profiles, recipe_source, toolchain_profiles
 from runtime.common import serving as serving_settings
 
-ROOT = Path(__file__).resolve().parents[2]
-# Qwen Flash-Next profiles: the two installer profiles, which run on the shared
-# toolchain image, and their SparkCache variants, which run on the
-# shared-2026.09.3 native image.
-EXAMPLE_TP4 = ("qwen38-flash-next-qad-tp4", "qwen38-flash-next-qad-tp4-sparkcache")
-EXAMPLES = ("qwen38-flash-next-tp2", "qwen38-flash-next-tp2-sparkcache", *EXAMPLE_TP4)
-# DeepSeek, GLM, MiMo and Swift installer profiles. Like the two Qwen installer profiles
-# they run only on the shared toolchain image of an installer image lock; see
-# installer_container for how Compose exports apply that image.
-TOOLCHAIN_TP4 = ("deepseek-v41-flash-tp4", "glm53-flash-nvfp4-spark-tp4", "mimo-v26-flash-mopd-tp4",
-                 "swift15-qwen38-flash-next-tp4")
-TOOLCHAIN = ("glm53-flash-nvfp4-spark-tp2", "mimo-v26-flash-mopd-tp2", "swift15-qwen38-flash-next-tp2",
-             *TOOLCHAIN_TP4)
-# Four-node profiles require each host's prepared mesh fabric reference.
-# The research SparkCache variant needs the same mesh reference without a public export.
-TP4_PROFILES = (*EXAMPLE_TP4, *TOOLCHAIN_TP4, "deepseek-v41-flash-sparkcache-tp4")
-# Every supported profile has generated public examples under profiles/*/compose.
-SUPPORTED = (*EXAMPLES, *TOOLCHAIN)
-# Installer profiles on the shared toolchain image of an image lock that carries SIRCL
-# (installer_image.SIRCL_ONLY, runtime/common/image_lock.py): the research-only profiles whose
-# ranks reach each other through relays (profiles.relayed_research). Only SIRCL ring sessions run
-# them: `sparkring install` renders them, and each host's row carries the fabric document
-# reference of the relay table. A Compose deployment runs the prepared transport, so they have no
-# Compose exports. They are read from profiles.RESEARCH_CATALOG, which no Compose label hashes.
-FABRIC_PROFILES = tuple(profiles.relayed_research())
+_DEFAULT_ROOT = Path(__file__).resolve().parents[2]
+ROOT = _DEFAULT_ROOT
 # Node counts of the sites the adapter renders.
 NODE_COUNTS = (2, 4, 6, 8)
 LABEL = "io.sparkring.deployment"
+
+_GROUP_ATTRS = {
+    "EXAMPLE_TP4": "compose_example_tp4",
+    "EXAMPLES": "compose_examples",
+    "TOOLCHAIN_TP4": "compose_toolchain_tp4",
+    "TOOLCHAIN": "compose_toolchain",
+    "TP4_PROFILES": "compose_tp4_profiles",
+    "SUPPORTED": "compose_supported",
+    "FABRIC_PROFILES": "compose_fabric_profiles",
+}
+
+
+def _source():
+    if ROOT != _DEFAULT_ROOT:
+        return recipe_source.as_source(ROOT)
+    return recipe_source.current()
+
+
+def _groups(source=None):
+    src = source or _source()
+    if (not (src.recipes_root / recipe_source.MANIFEST_NAME).is_file()
+            and not (src.recipes_root / src.catalog_rel()).is_file()):
+        src = recipe_source.current()
+    return src.installer_profile_groups()
+
+
+def __getattr__(name):
+    if name in _GROUP_ATTRS:
+        return _groups()[_GROUP_ATTRS[name]]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def encoded(document):
@@ -171,7 +178,11 @@ def site_settings(site, *, nodes=2):
 
 def installer_image_lock_path():
     from runtime.common import image_lock
-    return image_lock.default_row()["path"].relative_to(ROOT).as_posix()
+    src = _source()
+    path = image_lock.default_row()["path"]
+    if path.is_relative_to(src.recipes_root):
+        return path.relative_to(src.recipes_root).as_posix()
+    return path.relative_to(ROOT).as_posix()
 
 
 def _profile_checkpoint_ids(profile):
@@ -199,8 +210,9 @@ def _profile_thinking_view(document, profile_id):
     """Project ``profiles/thinking.json`` down to only the checkpoints and behaviours ``profile_id`` references."""
     if not isinstance(document, dict) or "checkpoints" not in document or "behaviours" not in document:
         return document
+    src = _source()
     metadata, _ = profiles.load(profile_id)
-    profile = toolchain_profiles.read(ROOT / metadata["configuration"]["path"])
+    profile = toolchain_profiles.read(profiles.local_path(metadata["configuration"]["path"], src))
     checkpoint_ids = _profile_checkpoint_ids(profile)
     selected_checkpoints = {
         key: value for key, value in document["checkpoints"].items() if key in checkpoint_ids
@@ -216,15 +228,16 @@ def _profile_thinking_view(document, profile_id):
     }
 
 
-def source_inventory(profile_id, *, local_source_extension=None, image_runtime=None):
-    """Bind host-verified code and only the release/profile inputs actually referenced by ``profile_id``.
+def source_inventory_split(profile_id, *, local_source_extension=None, image_runtime=None):
+    """Split deployment inputs into ``(core_inputs, recipe_inputs)`` keyed by POSIX relative path.
 
-    Scoping the inventory to ``profile_id``'s own configuration, selected image
-    metadata, and referenced transport/composition files prevents edits to
-    unrelated profiles, catalogs, or other releases' ``installer-image.json``
-    locks from churning this profile's deployment identity.
+    ``core_inputs`` hashes SparkRing runtime modules relative to ``core_root``;
+    ``recipe_inputs`` hashes the profile, release, checkpoint/thinking and image
+    lock inputs relative to ``recipes_root``.
     """
-    paths = {
+    src = _source()
+    groups = _groups(src)
+    core_paths = {
         "runtime/common/__init__.py",
         "runtime/common/atomic_io.py",
         "runtime/common/compose.py",
@@ -234,6 +247,7 @@ def source_inventory(profile_id, *, local_source_extension=None, image_runtime=N
         "runtime/common/toolchain_profiles.py",
         "runtime/common/derived_checkpoint.py",
         "runtime/common/profiles.py",
+        "runtime/common/recipe_source.py",
         "runtime/common/candidate.py",
         "runtime/common/cache_candidate.py",
         "runtime/common/serving.py",
@@ -241,68 +255,94 @@ def source_inventory(profile_id, *, local_source_extension=None, image_runtime=N
         "runtime/common/thinking.py",
         "scripts/sparkring_compose.py",
         "scripts/deploy_engine.py",
-        f"profiles/{profile_id}/profile.json",
     }
+    recipe_paths = {f"profiles/{profile_id}/profile.json"}
     metadata, release = profiles.load(profile_id)
-    paths.add(metadata["release"])
-    paths.update(item["path"] for item in release["inputs"])
-    paths.add(metadata["configuration"]["path"])
-    profile = toolchain_profiles.read(ROOT / metadata["configuration"]["path"])
+    recipe_paths.add(metadata["release"])
+    recipe_paths.update(item["path"] for item in release["inputs"])
+    recipe_paths.add(metadata["configuration"]["path"])
+    profile = toolchain_profiles.read(profiles.local_path(metadata["configuration"]["path"], src))
     if _is_sparkcache_profile(profile_id, profile):
-        paths.add("runtime/common/sparkcache-debug-logging.json")
-    thinking_path = ROOT / "profiles/thinking.json"
+        core_paths.add("runtime/common/sparkcache-debug-logging.json")
+    thinking_path = src.recipes_root / "profiles/thinking.json"
     if thinking_path.is_file():
         thinking_doc = json.loads(source_bytes("profiles/thinking.json"))
         if _profile_checkpoint_ids(profile) & set(thinking_doc.get("checkpoints") or ()):
-            paths.add("profiles/thinking.json")
+            recipe_paths.add("profiles/thinking.json")
     policy = toolchain_profiles.image_policy(profile, local_source_extension=local_source_extension)
     if policy["kind"] == "native":
-        paths.add("runtime/common/native_candidate.py")
-        paths.add(f"runtime/releases/{policy['native_release']}/publication.json")
+        core_paths.add("runtime/common/native_candidate.py")
+        recipe_paths.add(f"runtime/releases/{policy['native_release']}/publication.json")
     if policy["kind"] == "toolchain":
         from runtime.common import image_lock, installer_image, loader_policy
         # Compose reads the seccomp file named by security_opt on each host,
         # from that host's repository checkout; its hash is checked there.
-        paths.update(("runtime/common/installer_image.py", "runtime/common/image_lock.py", "runtime/common/setup.py",
-                      "runtime/releases/installer-releases.json",
-                      "runtime/common/loader_policy.py", loader_policy.RELATIVE))
+        core_paths.update((
+            "runtime/common/installer_image.py", "runtime/common/image_lock.py", "runtime/common/setup.py",
+            "runtime/common/loader_policy.py", loader_policy.RELATIVE,
+        ))
+        recipe_paths.add("runtime/releases/installer-releases.json")
         # Scope image-lock metadata to this profile's selected lock (plus the frozen fallback lock
         # that installer_image.default_lock() reads), rather than hashing every release's lock.
         selected_lock = None
         if isinstance(image_runtime, dict) and image_runtime.get("name"):
             lock_candidate = image_lock.lock_path(image_runtime["name"])
-            if lock_candidate is not None and lock_candidate.is_relative_to(ROOT):
-                selected_lock = lock_candidate.relative_to(ROOT).as_posix()
-        paths.add(selected_lock or installer_image_lock_path())
-        if installer_image.DEFAULT_LOCK.is_relative_to(ROOT):
-            paths.add(installer_image.DEFAULT_LOCK.relative_to(ROOT).as_posix())
-    if profile_id in TP4_PROFILES:
+            if lock_candidate is not None and lock_candidate.is_relative_to(src.recipes_root):
+                selected_lock = lock_candidate.relative_to(src.recipes_root).as_posix()
+        recipe_paths.add(selected_lock or installer_image_lock_path())
+        fallback = installer_image.default_lock_path(src)
+        if fallback is not None and fallback.is_relative_to(src.recipes_root):
+            recipe_paths.add(fallback.relative_to(src.recipes_root).as_posix())
+    if profile_id in groups["compose_tp4_profiles"]:
         from runtime.common import qwen_mesh
-        paths.update(qwen_mesh.SOURCE_FILES)
+        core_paths.update(qwen_mesh.SOURCE_FILES)
     folders = []
     if policy["kind"] in ("base", "cache", "feature", "source"):
         folders.append("lil-r37-glm-spark")
     if policy["kind"] in ("cache", "feature", "source"):
         folders.append("lil-r37-cache64")
     if policy["kind"] in ("feature", "source"):
-        paths.add("runtime/common/feature_candidate.py")
+        core_paths.add("runtime/common/feature_candidate.py")
         folders.append("lil-r37-shared")
     if policy["source_extension"] is not None:
         from runtime.common import source_candidate
         source_candidate.descriptor(policy["source_extension"])
-        paths.update(("runtime/common/source_candidate.py", "runtime/common/feature_candidate.py"))
+        core_paths.update(("runtime/common/source_candidate.py", "runtime/common/feature_candidate.py"))
         folders.append(policy["source_extension"])
     for folder in folders:
-        paths.update(
-            p.relative_to(ROOT).as_posix()
-            for p in (ROOT / "runtime/images/compositions" / folder).glob("*.json")
-        )
-    return {name: digest(source_bytes(name)) for name in sorted(paths)}
+        comp_dir = src.recipes_root / "runtime/images/compositions" / folder
+        if not comp_dir.is_dir():
+            comp_dir = src.core_root / "runtime/images/compositions" / folder
+        base_root = src.recipes_root if comp_dir.is_relative_to(src.recipes_root) else src.core_root
+        recipe_paths.update(p.relative_to(base_root).as_posix() for p in comp_dir.glob("*.json"))
+    core_inputs = {name: digest(source_bytes(name)) for name in sorted(core_paths)}
+    recipe_inputs = {name: digest(source_bytes(name)) for name in sorted(recipe_paths)}
+    return core_inputs, recipe_inputs
+
+
+def source_inventory(profile_id, *, local_source_extension=None, image_runtime=None):
+    """Bind host-verified code and only the release/profile inputs actually referenced by ``profile_id``.
+
+    Scoping the inventory to ``profile_id``'s own configuration, selected image
+    metadata, and referenced transport/composition files prevents edits to
+    unrelated profiles, catalogs, or other releases' ``installer-image.json``
+    locks from churning this profile's deployment identity.
+    """
+    core_inputs, recipe_inputs = source_inventory_split(
+        profile_id, local_source_extension=local_source_extension, image_runtime=image_runtime
+    )
+    return dict(sorted({**core_inputs, **recipe_inputs}.items()))
 
 
 def source_bytes(name):
-    """A repository file's bytes with CRLF line ends normalized to LF."""
-    return (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
+    """A repository or recipe file's bytes with CRLF line ends normalized to LF."""
+    if ROOT != _DEFAULT_ROOT:
+        return (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
+    src = recipe_source.current()
+    prefer = "recipes" if (name == recipe_source.MANIFEST_NAME or name.startswith((
+        "profiles/", "runtime/releases/", "overrides/", "derivations/", "runtime/images/compositions/",
+    ))) else "core"
+    return src.resolve_path(name, prefer=prefer).read_bytes().replace(b"\r\n", b"\n")
 
 
 def identity_inventory(inventory, *, profile_id=None):
@@ -395,8 +435,9 @@ def installer_image_runtime(profile_id):
     run only through an installer image lock; other profiles name their image
     in their release.
     """
+    src = _source()
     metadata, _ = profiles.load(profile_id)
-    profile = toolchain_profiles.read(ROOT / metadata["configuration"]["path"])
+    profile = toolchain_profiles.read(profiles.local_path(metadata["configuration"]["path"], src))
     if toolchain_profiles.image_policy(profile)["kind"] != "toolchain":
         return None
     from runtime.common import image_lock
@@ -425,8 +466,10 @@ def specifications(profile_id, site, *, local_image_id=None, local_source_extens
     toolchain profiles return the canonical envelope that
     runtime/common/installer.py adapts itself.
     """
+    src = _source()
+    groups = _groups(src)
     from runtime.common import installer_image as image_locks
-    if (profile_id not in SUPPORTED and profile_id not in FABRIC_PROFILES
+    if (profile_id not in groups["compose_supported"] and profile_id not in groups["compose_fabric_profiles"]
             and profile_id not in image_locks.NOT_SHARED):
         raise ValueError(
             "Compose adapter unsupported for "
@@ -434,7 +477,7 @@ def specifications(profile_id, site, *, local_image_id=None, local_source_extens
             + "; use its profile quickstart"
         )
     metadata, release = profiles.load(profile_id)
-    profile = toolchain_profiles.read(ROOT / metadata["configuration"]["path"])
+    profile = toolchain_profiles.read(profiles.local_path(metadata["configuration"]["path"], src))
     site_settings(site, nodes=toolchain_profiles.node_count(profile))
     policy = toolchain_profiles.image_policy(profile, local_source_extension=local_source_extension)
     if image_runtime is not None:
@@ -446,7 +489,7 @@ def specifications(profile_id, site, *, local_image_id=None, local_source_extens
         from runtime.common import source_candidate
         publication = source_candidate.release_publication(release, policy["source_extension"])
     else:
-        publication = toolchain_profiles.read(ROOT / release["inputs"][0]["path"])
+        publication = toolchain_profiles.read(profiles.local_path(release["inputs"][0]["path"], src))
     local = publication.get("schema") == "sparkring-local-image-build/v1"
     image = publication["image_tag"] if local else publication["image_reference"]
     image_id = publication["image_id"]
@@ -533,8 +576,9 @@ def checkpoint_selection(profile_id, name):
     """
     if name is None:
         return None
+    src = _source()
     metadata, _ = profiles.load(profile_id)
-    profile = toolchain_profiles.read(ROOT / metadata["configuration"]["path"])
+    profile = toolchain_profiles.read(profiles.local_path(metadata["configuration"]["path"], src))
     default, _ = toolchain_profiles.checkpoint_names(profile)
     name = toolchain_profiles.checkpoint_name(profile, name)
     toolchain_profiles.checkpoint_settings(profile, name)
@@ -651,10 +695,11 @@ def build(profile_id, site, *, local_image_id=None, local_source_extension=None,
     profile ID, the site, the selection options and identity_inventory of the
     source inventory. The manifest's ``inputs`` keep every file's byte digest.
     """
-    if profile_id in FABRIC_PROFILES:
+    groups = _groups()
+    if profile_id in groups["compose_fabric_profiles"]:
         raise ValueError(f"{profile_id} runs only on SIRCL ring sessions, which a Compose deployment does not use; "
                          "install it with sudo sparkring install")
-    if image_runtime is None and profile_id in SUPPORTED:
+    if image_runtime is None and profile_id in groups["compose_supported"]:
         image_runtime = installer_image_runtime(profile_id)
     from runtime.common import image_lock
     if checkpoint is None and image_runtime is not None:

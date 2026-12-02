@@ -1,0 +1,1 @@
+{"schema":"sparkring-installer-capabilities/v1","capabilities":{"shm_reader_window":{"summary":"Synthetic shared-memory reader window.","added_by":{"fixture-v3":"runtime/releases/fixture-v3/release.json"}}}}

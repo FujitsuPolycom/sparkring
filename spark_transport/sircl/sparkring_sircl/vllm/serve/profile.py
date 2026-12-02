@@ -57,15 +57,17 @@ configuration disagree). The checks are:
 
 from __future__ import annotations
 
-import dataclasses
 import copy
+import dataclasses
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
 
 DEFAULT_PROFILE = "glm53-flash-nvfp4-spark-tp4"
+ENV_RECIPES_DIR = "SPARKRING_RECIPES_DIR"
 TOOLCHAIN_ENTRYPOINT = ("python3", "/opt/sparkring/toolchain/toolchain.py")
 SECCOMP_RELATIVE = "runtime/common/loader-seccomp.json"
 INSTALLER_PLUGIN = "sparkring_status"
@@ -390,7 +392,42 @@ def _check_rank(container: RankContainer, *, rank: int, served: str, arguments: 
         raise ProfileError(f"{relative}: expected bind mounts at /models/target and /cache, found {sorted(targets)}")
 
 
-def serving_environment(repository: str | Path, profile_id: str) -> tuple[dict[str, str], dict[str, str]]:
+def _default_core_root() -> Path | None:
+    """Locate the containing SparkRing core checkout when ``sparkring_sircl`` runs from a repo tree."""
+    parents = Path(__file__).resolve().parents
+    if len(parents) > 5:
+        candidate = parents[5]
+        if (candidate / SECCOMP_RELATIVE).is_file():
+            return candidate
+    return None
+
+
+def _resolve_recipes_root(repository: str | Path | None, recipes_dir: str | Path | None) -> Path:
+    if recipes_dir is not None:
+        return Path(recipes_dir)
+    if repository is not None:
+        return Path(repository)
+    env_dir = (os.environ.get(ENV_RECIPES_DIR) or "").strip()
+    if env_dir:
+        return Path(env_dir)
+    raise ProfileError(f"specify --recipes-dir, --repository, or {ENV_RECIPES_DIR}")
+
+
+def _read_seccomp(core_root: Path | None, recipes_root: Path, sources: dict[str, str]) -> bytes:
+    if core_root is not None and (core_root / SECCOMP_RELATIVE).is_file():
+        return _read(core_root, SECCOMP_RELATIVE, sources)
+    if (recipes_root / SECCOMP_RELATIVE).is_file():
+        return _read(recipes_root, SECCOMP_RELATIVE, sources)
+    target = core_root if core_root is not None else recipes_root
+    return _read(target, SECCOMP_RELATIVE, sources)
+
+
+def serving_environment(
+    repository: str | Path | None = None,
+    profile_id: str = DEFAULT_PROFILE,
+    *,
+    recipes_dir: str | Path | None = None,
+) -> tuple[dict[str, str], dict[str, str]]:
     """``(environment, sources)``: the environment of the serving configuration that
     ``profiles/<id>/profile.json`` names, and the SHA-256 of each file read.
 
@@ -398,7 +435,7 @@ def serving_environment(repository: str | Path, profile_id: str) -> tuple[dict[s
     profile, including those of eight Sparks that only SIRCL ring sessions
     run; the bundle takes the profile's SIRCL settings from it (``--profile``).
     """
-    root = Path(repository)
+    root = _resolve_recipes_root(repository, recipes_dir)
     sources: dict[str, str] = {}
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,80}", profile_id):
         raise ProfileError(f"profile id {profile_id!r} is not a profile directory name")
@@ -455,8 +492,18 @@ def _checkpoint_config(config: dict, name: str | None, relative: str) -> dict:
     return result
 
 
-def load(repository: str | Path, profile_id: str = DEFAULT_PROFILE) -> ServingProfile:
-    root = Path(repository)
+def load(
+    repository: str | Path | None = None,
+    profile_id: str = DEFAULT_PROFILE,
+    *,
+    recipes_dir: str | Path | None = None,
+    core_root: str | Path | None = None,
+) -> ServingProfile:
+    root = _resolve_recipes_root(repository, recipes_dir)
+    seccomp_root = (
+        Path(core_root) if core_root is not None
+        else (Path(repository) if repository is not None else _default_core_root())
+    )
     sources: dict[str, str] = {}
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,80}", profile_id):
         raise ProfileError(f"profile id {profile_id!r} is not a profile directory name")
@@ -570,7 +617,7 @@ def load(repository: str | Path, profile_id: str = DEFAULT_PROFILE) -> ServingPr
         if name not in by_name or by_name[name].sha256 != model[key]:
             raise ProfileError(f"{name}: the profile pins {model[key]}, SHA256SUMS holds "
                                f"{by_name[name].sha256 if name in by_name else 'nothing'}")
-    seccomp = _read(root, SECCOMP_RELATIVE, sources)
+    seccomp = _read_seccomp(seccomp_root, root, sources)
     thinking = thinking_behaviour(root, str(model["repository"]), str(model["revision"]), sources)
     for container in ranks:
         if container.security_opt and container.security_opt != (f"seccomp=/opt/sparkring/{SECCOMP_RELATIVE}",):

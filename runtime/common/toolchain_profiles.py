@@ -31,27 +31,31 @@ if str(ROOT) not in sys.path:
 from runtime.common import candidate  # noqa: E402
 from runtime.common import cache_candidate  # noqa: E402
 from runtime.common import derived_checkpoint  # noqa: E402
+from runtime.common import recipe_source  # noqa: E402
 from runtime.common.container_spec import Bind, ContainerSpec, docker_create  # noqa: E402
 
-CONFIG_ROOT = ROOT / "profiles/qwen38-flash-next-tp2"
 CONFIG_NAMES = ("config.json", "sparkcache.json")
-TP4_CONFIG = ROOT / "profiles/qwen38-flash-next-qad-tp4/config.json"
-TP4_CACHE_CONFIG = ROOT / "profiles/qwen38-flash-next-qad-tp4/sparkcache.json"
-# Serving profiles for the shared toolchain image. They reuse this module's
-# rank and transport envelope; the installer image lock supplies the image's
-# entrypoint, NCCL/CUDA paths, status plugin and runtime binding.
-TOOLCHAIN_CONFIGS = tuple(ROOT / "profiles" / name / "config.json" for name in (
-    "deepseek-v41-flash-sparkcache-tp4", "deepseek-v41-flash-tp4", "glm53-flash-nvfp4-spark-tp2", "glm53-flash-nvfp4-spark-tp4",
-    "glm53-flash-nvfp4-spark-tp2-dcp2", "glm53-flash-nvfp4-sparkcache-tp2",
-    "glm53-flash-nvfp4-sparkcache-tp4", "glm53-flash-nvfp4-sparkcache-crc32-tp2",
-    "glm53-flash-nvfp4-sparkcache-crc32-tp4",
-    "qwen38-flash-next-csf-sparkcache-tp2", "qwen38-flash-next-step5500-sparkcache-tp4",
-    "mimo-v26-flash-mopd-tp2", "mimo-v26-flash-mopd-tp4",
-    "qwen38-flash-next-tp2", "qwen38-flash-next-qad-tp4",
-    "swift15-qwen38-flash-next-tp2", "swift15-qwen38-flash-next-tp4"))
 # Topology of each node count a serving profile runs on.
 TOPOLOGIES = {2: "direct-pair-2", 4: "direct-cycle-4", 6: "direct-path-6", 8: "direct-cycle-8"}
 TOOLCHAIN_ENTRYPOINT = "/opt/sparkring/toolchain/toolchain.py"
+
+
+def _serving_config_paths(source=None):
+    src = recipe_source.as_source(source)
+    return tuple(src.recipes_root / rel for rel in src.installer_profile_groups()["toolchain_configs"])
+
+
+def __getattr__(name):
+    src = recipe_source.current()
+    if name == "TOOLCHAIN_CONFIGS":
+        return tuple(p for p in _serving_config_paths(src) if p.name == "config.json")
+    if name == "CONFIG_ROOT":
+        return src.recipes_root / "profiles/qwen38-flash-next-tp2"
+    if name == "TP4_CONFIG":
+        return src.recipes_root / "profiles/qwen38-flash-next-qad-tp4/config.json"
+    if name == "TP4_CACHE_CONFIG":
+        return src.recipes_root / "profiles/qwen38-flash-next-qad-tp4/sparkcache.json"
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def read(path):
@@ -111,11 +115,14 @@ def fabric_configs():
     toolchain image (profiles.relayed_research; installer_image.SIRCL_ONLY); they keep the envelope above.
     A source tree without profiles.RESEARCH_CATALOG renders the other profiles."""
     from runtime.common import profiles
-    catalog_path = Path(profiles.ROOT) / profiles.RESEARCH_CATALOG
+    src = recipe_source.current()
+    research_rel = (src.research_catalog_rel() if profiles.RESEARCH_CATALOG == "profiles/research-catalog.json"
+                    else profiles.RESEARCH_CATALOG)
+    catalog_path = src.recipes_root / research_rel
     if catalog_path.is_file():
         st = catalog_path.stat()
-        return _fabric_configs_cached(str(profiles.ROOT), str(profiles.RESEARCH_CATALOG), st.st_mtime_ns, st.st_size)
-    return _fabric_configs_cached(str(profiles.ROOT), str(profiles.RESEARCH_CATALOG), None, None)
+        return _fabric_configs_cached(str(src.recipes_root), str(research_rel), st.st_mtime_ns, st.st_size)
+    return _fabric_configs_cached(str(src.recipes_root), str(research_rel), None, None)
 
 
 def canonical(profile):
@@ -126,12 +133,14 @@ def canonical(profile):
     fabric_set = _canonical_fingerprints(_path_stats(fabric_configs()))
     fabric = needle in fabric_set
     if not fabric:
-        standard_paths = (
-            *(CONFIG_ROOT / name for name in CONFIG_NAMES),
-            TP4_CONFIG,
-            TP4_CACHE_CONFIG,
-            *TOOLCHAIN_CONFIGS,
-        )
+        patched = []
+        if "CONFIG_ROOT" in globals():
+            cfg_root = Path(globals()["CONFIG_ROOT"])
+            patched.extend(cfg_root / name for name in CONFIG_NAMES)
+        for key in ("TP4_CONFIG", "TP4_CACHE_CONFIG"):
+            if key in globals():
+                patched.append(Path(globals()[key]))
+        standard_paths = (*patched, *_serving_config_paths())
         if needle not in _canonical_fingerprints(_path_stats(standard_paths)):
             raise ValueError("Select an unchanged canonical serving configuration")
     topologies = ("direct-path-6", "direct-cycle-8") if fabric else ("direct-pair-2", "direct-cycle-4")

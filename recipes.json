@@ -1,0 +1,148 @@
+{
+  "schema": "sparkring-recipe-repo/v1",
+  "core_api_version": 1,
+  "min_sparkring_version": "2026.10.5",
+  "repository": "https://github.com/FujitsuPolycom/sparkring",
+  "catalogs": {
+    "main": "profiles/catalog.json",
+    "research": "profiles/research-catalog.json"
+  },
+  "aliases": {
+    "glm53-flash-tp2": "glm53-flash-nvfp4-spark-tp2",
+    "glm53-flash-tp4": "glm53-flash-nvfp4-spark-tp4",
+    "glm53-flash-tp2-dcp2": "glm53-flash-nvfp4-spark-tp2-dcp2",
+    "qwen38-flash-next-tp4": "qwen38-flash-next-qad-tp4",
+    "qwen38-flash-next-tp8": "qwen38-flash-next-qad-tp8"
+  },
+  "replaced": {
+    "mimo-v26-flash-rl-tp2": "mimo-v26-flash-mopd-tp2",
+    "mimo-v26-flash-rl-tp4": "mimo-v26-flash-mopd-tp4"
+  },
+  "defaults": {
+    "glm53:2": "glm53-flash-nvfp4-spark-tp2",
+    "glm53:4": "glm53-flash-nvfp4-spark-tp4",
+    "mimo26:2": "mimo-v26-flash-mopd-tp2",
+    "mimo26:4": "mimo-v26-flash-mopd-tp4",
+    "qwen38:2": "qwen38-flash-next-tp2",
+    "qwen38:4": "qwen38-flash-next-qad-tp4"
+  },
+  "legacy_backends": {
+    "glm_legacy": {
+      "2": "glm53-flash-spark-tp2-dcp1-sparkcache",
+      "4": "glm53-flash-spark-tp4-dcp1-sparkcache"
+    },
+    "glm_no_cache": {
+      "2": "glm53-flash-spark-tp2-dcp1-nocache",
+      "4": "glm53-flash-spark-tp4-dcp1-nocache"
+    }
+  },
+  "default_fallback_lock": "runtime/releases/dev-20261004-kraken-cuda1342-nccl2323-status034/installer-image.json",
+  "experimental_overrides_path": "runtime/common/experimental-overrides.json",
+  "checkpoint_builds": {
+    "local-inference-lab/GLM-5.3-Flash-NVFP4-MXFP8-CSF-QAD@dec48abd33efa73c3bb7c95b74eee10cad34f9be": [
+      "sparkring-kraken-beta-20261007-bc9ea774",
+      "sparkring-kraken-bc9ea774-tp2-dcp2-prefill"
+    ],
+    "local-inference-lab/Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD@dc5b8ab2fa14bc4fecd6886273b7ebc6095662e2": [
+      "sparkring-kraken-beta-20261007-bc9ea774",
+      "sparkring-kraken-bc9ea774-tp2-dcp2-prefill"
+    ],
+    "local-inference-lab/GLM-5.3-NVFP4-CSF@a4d406932f2db96db8e852867c7939f448e0cd6f": [
+      "sparkring-kraken-beta-20261007-bc9ea774",
+      "sparkring-kraken-bc9ea774-tp2-dcp2-prefill"
+    ]
+  },
+  "checkpoint_status": {
+    "local-inference-lab/GLM-5.3-NVFP4-CSF@a4d406932f2db96db8e852867c7939f448e0cd6f": "research-only: no installation of it has passed the installer's checks, and its first start settles whether the online MXFP8 linears, the MTP draft's load-time quantization and glm53full_speedups' column-split loading work through the nvfp4_csf loader (profiles/glm53-nvfp4-csf-tp8/README.md)"
+  },
+  "required_vllm_pins": {
+    "glm53-flash-nvfp4-spark-tp2-dcp2": [
+      "sparkring-kraken-bc9ea774-tp2-dcp2-prefill"
+    ]
+  },
+  "expert_parallel": {
+    "all2all_backend": "allgather_reducescatter",
+    "loader_plugins": [
+      "b12x_loader"
+    ],
+    "link_env": {
+      "SIRCL_ONESHOT_MAX_BYTES": "262144",
+      "SIRCL_LINK_SLOT_BYTES": "1048576",
+      "SIRCL_GATHER_LINK_CHUNK_BYTES": "1048576",
+      "SIRCL_REDUCE_LINK_CHUNK_BYTES": "1048576",
+      "SIRCL_SCATTER_LINK_CHUNK_BYTES": "1048576",
+      "SIRCL_FORWARD_CHUNK_BYTES": "65536",
+      "SIRCL_PROGRESS_CPU": "9",
+      "B12X_DYNAMIC_W4A8_SHARE_INPUT": "1",
+      "VLLM_MOE_SKIP_PADDING": "1",
+      "OMP_NUM_THREADS": "4"
+    }
+  },
+  "installer_profiles": {
+    "qwen_v1": [
+      "qwen38-flash-next-tp2",
+      "qwen38-flash-next-qad-tp4"
+    ],
+    "qwen4_exp_prepared": [
+      "qwen38-flash-next-tp2",
+      "qwen38-flash-next-qad-tp4",
+      "swift15-qwen38-flash-next-tp2",
+      "swift15-qwen38-flash-next-tp4"
+    ],
+    "shared": [
+      "qwen38-flash-next-tp2",
+      "qwen38-flash-next-qad-tp4",
+      "swift15-qwen38-flash-next-tp2",
+      "swift15-qwen38-flash-next-tp4",
+      "deepseek-v41-flash-tp4",
+      "glm53-flash-nvfp4-spark-tp2",
+      "glm53-flash-nvfp4-spark-tp4",
+      "mimo-v26-flash-mopd-tp2",
+      "mimo-v26-flash-mopd-tp4"
+    ],
+    "sparkcache_crc32_variants": [
+      "glm53-flash-nvfp4-sparkcache-crc32-tp2",
+      "glm53-flash-nvfp4-sparkcache-crc32-tp4"
+    ],
+    "qwen_sparkcache_variants": [
+      "qwen38-flash-next-csf-sparkcache-tp2",
+      "qwen38-flash-next-step5500-sparkcache-tp4"
+    ],
+    "deepseek_sparkcache_variants": [
+      "deepseek-v41-flash-sparkcache-tp4"
+    ],
+    "sparkcache_unlisted_variants": [
+      "glm53-flash-nvfp4-sparkcache-tp2",
+      "glm53-flash-nvfp4-sparkcache-tp4"
+    ],
+    "dcp_variants": [
+      "glm53-flash-nvfp4-spark-tp2-dcp2"
+    ],
+    "compose_examples_tp2": [
+      "qwen38-flash-next-tp2",
+      "qwen38-flash-next-tp2-sparkcache"
+    ],
+    "compose_examples_tp4": [
+      "qwen38-flash-next-qad-tp4",
+      "qwen38-flash-next-qad-tp4-sparkcache"
+    ],
+    "compose_toolchain_tp2": [
+      "glm53-flash-nvfp4-spark-tp2",
+      "mimo-v26-flash-mopd-tp2",
+      "swift15-qwen38-flash-next-tp2"
+    ],
+    "compose_toolchain_tp4": [
+      "deepseek-v41-flash-tp4",
+      "glm53-flash-nvfp4-spark-tp4",
+      "mimo-v26-flash-mopd-tp4",
+      "swift15-qwen38-flash-next-tp4"
+    ],
+    "compose_extra_tp4": [
+      "deepseek-v41-flash-sparkcache-tp4"
+    ],
+    "extra_serving_configs": [
+      "profiles/qwen38-flash-next-tp2/sparkcache.json",
+      "profiles/qwen38-flash-next-qad-tp4/sparkcache.json"
+    ]
+  }
+}

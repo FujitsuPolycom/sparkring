@@ -9,10 +9,19 @@ import os
 from pathlib import Path
 import re
 
+from runtime.common import recipe_source
+
 ROOT = Path(__file__).resolve().parents[2]
 STATUS = {"implemented", "qualified", "research-only", "unsupported"}
 OVERRIDES = {"max_model_len", "max_num_seqs", "max_num_batched_tokens"}
 PROFILE_FIELDS = {"schema", "id", "title", "recommendation", "status", "configuration", "release", "guide", "evidence_scope", "overrides", "launcher"}
+OPTIONAL_PROFILE_FIELDS = {"quickstart_status", "capabilities"}
+CAPABILITY_BOOL_FIELDS = frozenset({
+    "installable", "shared_image", "compose_export", "v1_lock_eligible",
+    "sparkcache_variant", "sparkcache_listed", "dcp_variant", "compose_example", "tp4_fabric",
+})
+CAPABILITY_FIELDS = CAPABILITY_BOOL_FIELDS | {"transport_class", "architecture_family"}
+REQUIRES_FIELDS = frozenset({"architecture_family", "vllm_pins", "vllm_plugins", "image_capabilities"})
 COMMON = {"decode_context_parallel_size": 1, "pipeline_parallel_size": 1}
 # A serving profile's group of Sparks: ``direct-<shape>-<size>`` names the fabric layout
 # (runtime/common/fabric_layout.py) of a group of that many ranks, one per Spark; the
@@ -47,21 +56,43 @@ DESCRIPTIVE_FIELDS = {
 }
 # Installer profile IDs outside the catalog that image locks in runtime/releases
 # still list, each mapped to the catalog profile with the same serving settings.
-# The mapped profile serves another checkpoint under another served model name,
-# so a request for a listed ID is refused with the replacement named, never
-# redirected.
-REPLACED = {
-    "mimo-v26-flash-rl-tp2": "mimo-v26-flash-mopd-tp2",
-    "mimo-v26-flash-rl-tp4": "mimo-v26-flash-mopd-tp4",
-}
+# Loaded dynamically from the active recipe repository's recipes.json.
+REPLACED = recipe_source.LiveRecipeMap(lambda src: src.replaced())
 
 
-def replacement_message(profile_id):
+def replacement_message(profile_id, *, source=None):
     """The refusal for a profile ID in REPLACED, or None for any other ID."""
-    if profile_id not in REPLACED:
+    replaced = REPLACED if source is None else recipe_source.as_source(source).replaced()
+    if profile_id not in replaced:
         return None
-    return (f"Profile {profile_id} is not in the catalog; use {REPLACED[profile_id]}, which has the same "
+    return (f"Profile {profile_id} is not in the catalog; use {replaced[profile_id]}, which has the same "
             "serving settings on another checkpoint and serves it under another model name")
+
+
+def _validate_capabilities(profile_id, value):
+    if not isinstance(value, dict) or not set(value) <= CAPABILITY_FIELDS:
+        raise ValueError(f"{profile_id}: unsupported capabilities fields")
+    for key in CAPABILITY_BOOL_FIELDS:
+        if key in value and type(value[key]) is not bool:
+            raise ValueError(f"{profile_id}: capability {key} must be a boolean")
+    if "transport_class" in value and value["transport_class"] not in {"prepared", "sircl_only"}:
+        raise ValueError(f"{profile_id}: capability transport_class must be 'prepared' or 'sircl_only'")
+    if "architecture_family" in value and (
+            not isinstance(value["architecture_family"], str) or not value["architecture_family"]):
+        raise ValueError(f"{profile_id}: capability architecture_family must be a nonempty string")
+
+
+def _validate_requires(profile_id, value):
+    if not isinstance(value, dict) or not set(value) <= REQUIRES_FIELDS:
+        raise ValueError(f"{profile_id}: unsupported serving-profile requires fields")
+    if "architecture_family" in value and (
+            not isinstance(value["architecture_family"], str) or not value["architecture_family"]):
+        raise ValueError(f"{profile_id}: requires.architecture_family must be a nonempty string")
+    for list_key in ("vllm_pins", "vllm_plugins", "image_capabilities"):
+        if list_key in value:
+            items = value[list_key]
+            if not isinstance(items, list) or any(not isinstance(item, str) or not item for item in items):
+                raise ValueError(f"{profile_id}: requires.{list_key} must be a list of nonempty strings")
 
 
 def read_json(path):
@@ -88,70 +119,76 @@ def identity_view(document):
     return {key: value for key, value in document.items() if key not in fields}
 
 
-def local_path(value, root=ROOT):
-    if not isinstance(value, str) or not value or "\\" in value:
-        raise ValueError("Repository references must be nonempty POSIX relative paths")
-    path = (root / value).resolve()
-    if Path(value).is_absolute() or not path.is_relative_to(root.resolve()) or not path.is_file():
-        raise ValueError(f"Missing or escaping repository file: {value}")
-    return path
+def local_path(value, root=None):
+    target_root = recipe_source.as_source(root).recipes_root
+    return recipe_source.safe_relative_path(value, target_root, must_exist=True)
 
 
 def _catalog_file(root, name):
     """``{id: profile path}`` of one catalog file (CATALOG or RESEARCH_CATALOG)."""
-    data = read_json(root / name)
+    recipes_root = recipe_source.as_source(root).recipes_root
+    data = read_json(recipes_root / name)
     if set(data) != {"schema", "profiles"} or data["schema"] != CATALOG_SCHEMA:
         raise ValueError(f"{name}: expected {CATALOG_SCHEMA}")
     result = {}
     for row in data["profiles"]:
         if set(row) != {"id", "path"} or row["id"] in result:
             raise ValueError("Catalog entries require unique id and path")
-        result[row["id"]] = local_path(row["path"], root)
+        result[row["id"]] = local_path(row["path"], recipes_root)
     return result
 
 
-def research_catalog(root=ROOT):
+def research_catalog(root=None):
     """``{id: profile path}`` of RESEARCH_CATALOG, whose every profile is research-only; empty without the file."""
-    if not (Path(root) / RESEARCH_CATALOG).is_file():
+    source = recipe_source.as_source(root)
+    recipes_root = source.recipes_root
+    name = source.research_catalog_rel() if RESEARCH_CATALOG == "profiles/research-catalog.json" else RESEARCH_CATALOG
+    if not (recipes_root / name).is_file():
         return {}
-    result = _catalog_file(root, RESEARCH_CATALOG)
+    result = _catalog_file(recipes_root, name)
     for profile_id, path in result.items():
         if read_json(path).get("status") != "research-only":
-            raise ValueError(f"{RESEARCH_CATALOG}: {profile_id} is not research-only; a profile that graduates "
+            raise ValueError(f"{name}: {profile_id} is not research-only; a profile that graduates "
                              f"moves to {CATALOG}")
     return result
 
 
-def catalog(root=ROOT):
+def catalog(root=None):
     """``{id: profile path}`` of every discoverable profile: CATALOG and RESEARCH_CATALOG."""
-    result = _catalog_file(root, CATALOG)
-    research = research_catalog(root)
+    source = recipe_source.as_source(root)
+    recipes_root = source.recipes_root
+    main_name = source.catalog_rel() if CATALOG == "profiles/catalog.json" else CATALOG
+    result = _catalog_file(recipes_root, main_name)
+    research = research_catalog(source)
     both = sorted(set(result) & set(research))
     if both:
-        raise ValueError(f"{', '.join(both)} appear in both {CATALOG} and {RESEARCH_CATALOG}")
+        raise ValueError(f"{', '.join(both)} appear in both {main_name} and {RESEARCH_CATALOG}")
     return {**result, **research}
 
 
-def relayed_research(root=ROOT):
+def relayed_research(root=None):
     """``{id: serving configuration path}`` of the research profiles whose serving configuration's topology is
     RELAYED, sorted by ID: the installer profiles that only SIRCL ring sessions run."""
+    source = recipe_source.as_source(root)
     found = {}
-    for profile_id, path in sorted(research_catalog(root).items()):
-        source = read_json(path).get("configuration") or {}
-        if source.get("format") != "serving-profile":
+    for profile_id, path in sorted(research_catalog(source).items()):
+        cfg = read_json(path).get("configuration") or {}
+        if cfg.get("format") != "serving-profile":
             continue
-        configuration = local_path(source["path"], root)
+        configuration = local_path(cfg["path"], source)
         if read_json(configuration).get("topology") in RELAYED:
             found[profile_id] = configuration
     return found
 
 
-def load(profile_id, root=ROOT):
-    entries = catalog(root)
+def load(profile_id, root=None):
+    source = recipe_source.as_source(root)
+    entries = catalog(source)
     if profile_id not in entries:
-        raise ValueError(replacement_message(profile_id) or f"Unknown profile: {profile_id}; use list to discover IDs")
+        raise ValueError(replacement_message(profile_id, source=source)
+                         or f"Unknown profile: {profile_id}; use list to discover IDs")
     p = read_json(entries[profile_id])
-    if not PROFILE_FIELDS <= set(p) <= PROFILE_FIELDS | {"quickstart_status"} or p["schema"] != "sparkring-deployment/v1":
+    if not PROFILE_FIELDS <= set(p) <= PROFILE_FIELDS | OPTIONAL_PROFILE_FIELDS or p["schema"] != "sparkring-deployment/v1":
         raise ValueError(f"{profile_id}: expected exact sparkring-deployment/v1 fields")
     if p["id"] != profile_id or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", profile_id):
         raise ValueError(f"{profile_id}: invalid or mismatched profile id")
@@ -159,6 +196,8 @@ def load(profile_id, root=ROOT):
         raise ValueError(f"{profile_id}: invalid evidence status or recommendation")
     if "quickstart_status" in p and (not isinstance(p["quickstart_status"], str) or p["quickstart_status"] not in STATUS):
         raise ValueError(f"{profile_id}: invalid quickstart_status")
+    if "capabilities" in p:
+        _validate_capabilities(profile_id, p["capabilities"])
     if not p["evidence_scope"] or not isinstance(p["overrides"], list) or not set(p["overrides"]) <= OVERRIDES:
         raise ValueError(f"{profile_id}: specify evidence scope and supported overrides")
     adapter = p["launcher"]
@@ -168,26 +207,26 @@ def load(profile_id, root=ROOT):
             or adapter["configuration_input"] not in {"env", "profile"}):
         raise ValueError(f"{profile_id}: launcher configuration_input must be env or profile")
     if adapter["kind"] != "guide":
-        local_path(adapter["path"], root)
+        source.resolve_path(adapter["path"], prefer="core")
         if adapter.get("receipt"):
-            local_path(adapter["receipt"], root)
-    local_path(p["guide"], root)
-    source = p["configuration"]
-    allowed = {"format", "path", "key"} if source.get("format") == "release-profile" else {"format", "path"}
-    if set(source) != allowed or source["format"] not in {"recipe", "release-profile", "serving-profile"}:
+            source.resolve_path(adapter["receipt"], prefer="recipes")
+    source.resolve_path(p["guide"], prefer="recipes")
+    cfg = p["configuration"]
+    allowed = {"format", "path", "key"} if cfg.get("format") == "release-profile" else {"format", "path"}
+    if set(cfg) != allowed or cfg["format"] not in {"recipe", "release-profile", "serving-profile"}:
         raise ValueError(f"{profile_id}: unsupported configuration format or fields")
-    local_path(source["path"], root)
-    release = read_json(local_path(p["release"], root))
+    local_path(cfg["path"], source)
+    release = read_json(local_path(p["release"], source))
     if set(release) != {"schema", "id", "selection", "inputs", "image"} or release["schema"] != "sparkring-release-selection/v1":
         raise ValueError(f"{profile_id}: unsupported release selection")
     if isinstance(release["image"], dict) and "configuration_runtime" in release["image"]:
-        if release["image"]["configuration_runtime"] != source["path"]:
+        if release["image"]["configuration_runtime"] != cfg["path"]:
             raise ValueError(f"{profile_id}: release runtime reference must identify its authoritative recipe")
-        local_path(release["image"]["configuration_runtime"], root)
+        local_path(release["image"]["configuration_runtime"], source)
     for item in release["inputs"]:
         if set(item) != {"path", "sha256"} or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"]):
             raise ValueError(f"{profile_id}: invalid release input digest")
-        if hashlib.sha256(local_path(item["path"], root).read_bytes()).hexdigest() != item["sha256"]:
+        if hashlib.sha256(local_path(item["path"], source).read_bytes()).hexdigest() != item["sha256"]:
             remedy = "select a distinct release instead of relabeling evidence"
             if Path(item["path"]).name == "installer-image.json":
                 # Admitting a profile to an installer image lock rewrites the lock and
@@ -202,14 +241,15 @@ def quickstart_status(profile):
     return profile.get("quickstart_status", profile["status"])
 
 
-def configuration(p, root=ROOT):
+def configuration(p, root=None):
+    recipes_root = recipe_source.as_source(root).recipes_root
     source = p["configuration"]
-    data = read_json(local_path(source["path"], root))
+    data = read_json(local_path(source["path"], recipes_root))
     if source["format"] == "recipe":
         if data.get("schema") not in {"sparkring-recipe/v1", "sparkring-sparkcache-composition/v1"}:
             raise ValueError(f"{p['id']}: unsupported recipe schema {data.get('schema')}")
         if data.get("base_recipe"):
-            base = read_json(local_path(data["base_recipe"], root))
+            base = read_json(local_path(data["base_recipe"], recipes_root))
             if base.get("base_recipe"):
                 raise ValueError("Composition recipes reference one base recipe; nested inheritance is unsupported")
             for key in ("repository", "revision"):
@@ -237,7 +277,7 @@ def configuration(p, root=ROOT):
             raise ValueError("Unsupported release-profile schema")
         if data["schema"] == "sparkring-native-glm-profile-contract/v1" and source["key"] not in data["profiles"]:
             from runtime.common import glm_native_candidate
-            data = glm_native_candidate.complete_planning_contract(data, root=root)
+            data = glm_native_candidate.complete_planning_contract(data, root=recipes_root)
         selected = data["profiles"][source["key"]]
         serving = {k: selected[k] for k in ("tensor_parallel_size", "decode_context_parallel_size", "node_count", "kv_cache_memory_bytes")}
         serving.update(selected.get("serving", {}))
@@ -249,14 +289,16 @@ def configuration(p, root=ROOT):
             return data["model"], serving, selected["transport"], p["evidence_scope"], {
                 "release_profile": source["key"], "image_release": data["release"]}
         template = (Path(source["path"]).parent / selected["template"]).as_posix()
-        local_path(template, root)
+        local_path(template, recipes_root)
         return data["model"], serving, selected["transport"], p["evidence_scope"], {"release_profile": source["key"], "template": template}
     if data.get("schema") != "sparkring-serving-profile/v1":
         raise ValueError("Unsupported serving-profile schema")
+    if "requires" in data:
+        _validate_requires(p.get("id", source["path"]), data["requires"])
     if "serving_defaults" in data:
         from runtime.common import serving as serving_settings, toolchain_profiles
         for checkpoint in data.get("checkpoints") or [None]:
-            serving_settings.profile_defaults(toolchain_profiles.checkpoint_settings(data, checkpoint), root=root)
+            serving_settings.profile_defaults(toolchain_profiles.checkpoint_settings(data, checkpoint), root=recipes_root)
     args = data["vllm_args"]
     serving = {}
     for key in ("tensor_parallel_size", "decode_context_parallel_size", "max_model_len", "max_num_seqs", "max_num_batched_tokens", "kv_cache_memory_bytes"):
@@ -285,9 +327,10 @@ def configuration(p, root=ROOT):
     return data["model"], serving, data.get("topology", "switched"), data.get("qualification", {}), {"vllm_args": args, "environment": data["environment"]}
 
 
-def resolve(profile_id, overrides=None, site=None, root=ROOT):
-    p, release = load(profile_id, root)
-    model, defaults, topology, evidence, runtime = configuration(p, root)
+def resolve(profile_id, overrides=None, site=None, root=None):
+    source = recipe_source.as_source(root)
+    p, release = load(profile_id, source)
+    model, defaults, topology, evidence, runtime = configuration(p, source)
     values = {**COMMON, **defaults}
     if not isinstance(topology, str) or topology not in TOPOLOGIES:
         raise ValueError(f"Unsupported profile topology: {topology!r}")
@@ -338,35 +381,37 @@ def resolve(profile_id, overrides=None, site=None, root=ROOT):
             "evidence": evidence, "modified_defaults": changed, "guide": p["guide"]}
 
 
-def legacy_recipe_bytes(source, destination, root=ROOT):
+def legacy_recipe_bytes(source, destination, root=None):
     """Export repository-root recipe references in the historical relative format."""
-    text = local_path(source, root).read_text(encoding="utf-8-sig")
-    data = read_json(local_path(source, root))
+    recipes_root = recipe_source.as_source(root).recipes_root
+    text = local_path(source, recipes_root).read_text(encoding="utf-8-sig")
+    data = read_json(local_path(source, recipes_root))
     if data.get("base_recipe"):
-        rows = read_json(root / "profiles/compatibility.json")["mirrors"]
+        rows = read_json(recipes_root / "profiles/compatibility.json")["mirrors"]
         locations = {row["source"]: row["destination"] for row in rows if row["kind"] == "recipe"}
         if data["base_recipe"] not in locations:
             raise ValueError("Base recipe has no compatible public export")
-        relative = os.path.relpath(root / locations[data["base_recipe"]], (root / destination).parent).replace("\\", "/")
+        relative = os.path.relpath(recipes_root / locations[data["base_recipe"]], (recipes_root / destination).parent).replace("\\", "/")
         data["base_recipe"] = relative
         text = json.dumps(data, indent=2) + "\n"
     return text.encode("utf-8")
 
 
-def legacy_profile(path, root=ROOT):
+def legacy_profile(path, root=None):
+    recipes_root = recipe_source.as_source(root).recipes_root
     supplied = read_json(path)
     matches = []
-    for id in catalog(root):
-        p, _ = load(id, root)
+    for id in catalog(recipes_root):
+        p, _ = load(id, recipes_root)
         if p["configuration"]["format"] == "recipe":
             source = p["configuration"]["path"]
-            canonical = read_json(local_path(source, root))
+            canonical = read_json(local_path(source, recipes_root))
             if canonical == supplied:
                 matches.append(id)
                 continue
-            rows = read_json(root / "profiles/compatibility.json")["mirrors"]
+            rows = read_json(recipes_root / "profiles/compatibility.json")["mirrors"]
             exports = [row for row in rows if row["source"] == source and row["kind"] == "recipe"]
-            if len(exports) == 1 and json.loads(legacy_recipe_bytes(source, exports[0]["destination"], root)) == supplied:
+            if len(exports) == 1 and json.loads(legacy_recipe_bytes(source, exports[0]["destination"], recipes_root)) == supplied:
                 matches.append(id)
     if len(matches) != 1:
         raise ValueError("Legacy recipe must match exactly one catalog definition; migrate edits to its authoritative recipe")
@@ -381,37 +426,39 @@ def main(argv=None):
     parser.add_argument("--site", type=Path)
     parser.add_argument("--site-values", type=Path)
     parser.add_argument("--set", action="append", default=[], metavar="KEY=INTEGER")
+    recipe_source.add_recipes_dir_argument(parser)
     args = parser.parse_args(argv)
     try:
-        if args.action == "list":
-            for id in catalog():
-                p, _ = load(id)
-                print(f"{id}\t{p['status']}\t{p['recommendation']}")
-            return
-        if args.action == "validate":
-            for id in catalog():
-                resolve(id)
-            print(f"Validated {len(catalog())} deployment profiles")
-            return
-        if bool(args.profile) == bool(args.legacy):
-            raise ValueError("Select either a profile ID or --legacy recipe.json")
-        overrides = {}
-        for assignment in args.set:
-            key, separator, value = assignment.partition("=")
-            if not separator or key in overrides:
-                raise ValueError("Overrides require unique KEY=INTEGER assignments")
-            overrides[key] = int(value)
-        profile_id = args.profile or legacy_profile(args.legacy)
-        if args.action == 'render-env':
-            from runtime.common.environment import render_environment
-            if args.site or not args.site_values:
-                raise ValueError('render-env requires --site-values with per-rank placeholder values')
-            print(render_environment(profile_id, read_json(args.site_values), overrides), end='')
-            return
-        if args.site_values:
-            raise ValueError('--site-values applies to render-env only')
-        result = resolve(profile_id, overrides, read_json(args.site) if args.site else None)
-        print(json.dumps(result, indent=2, sort_keys=True))
+        with recipe_source.use(args.recipes_dir):
+            if args.action == "list":
+                for id in catalog():
+                    p, _ = load(id)
+                    print(f"{id}\t{p['status']}\t{p['recommendation']}")
+                return
+            if args.action == "validate":
+                for id in catalog():
+                    resolve(id)
+                print(f"Validated {len(catalog())} deployment profiles")
+                return
+            if bool(args.profile) == bool(args.legacy):
+                raise ValueError("Select either a profile ID or --legacy recipe.json")
+            overrides = {}
+            for assignment in args.set:
+                key, separator, value = assignment.partition("=")
+                if not separator or key in overrides:
+                    raise ValueError("Overrides require unique KEY=INTEGER assignments")
+                overrides[key] = int(value)
+            profile_id = args.profile or legacy_profile(args.legacy)
+            if args.action == 'render-env':
+                from runtime.common.environment import render_environment
+                if args.site or not args.site_values:
+                    raise ValueError('render-env requires --site-values with per-rank placeholder values')
+                print(render_environment(profile_id, read_json(args.site_values), overrides), end='')
+                return
+            if args.site_values:
+                raise ValueError('--site-values applies to render-env only')
+            result = resolve(profile_id, overrides, read_json(args.site) if args.site else None)
+            print(json.dumps(result, indent=2, sort_keys=True))
     except (ValueError, KeyError, TypeError, OSError) as error:
         parser.error(str(error))
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 from pathlib import Path
 import sys
@@ -11,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from runtime.common import installer, serving  # noqa: E402
+from runtime.common import installer, recipe_source, serving  # noqa: E402
 from runtime.host import colour  # noqa: E402
 from scripts.installer_runner import Runner, discover  # noqa: E402
 
@@ -30,10 +31,12 @@ def main(argv=None):
     initialize.add_argument("--name")
     initialize.add_argument("--workspace")
     initialize.add_argument("--output", type=Path)
+    recipe_source.add_recipes_dir_argument(initialize)
     serving.add_arguments(initialize)
     for operation in ("up", "down", "status", "export"):
         command = commands.add_parser(operation, parents=[colour.parser()])
         command.add_argument("--deployment", type=Path, default=Path(".sparkring/deployment"))
+        recipe_source.add_recipes_dir_argument(command)
         if operation in ("up", "down"):
             command.add_argument("--execute", action="store_true", help="apply this locked deployment's printed scope")
         if operation == "status":
@@ -47,6 +50,16 @@ def main(argv=None):
         command.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     colour.set_mode(getattr(args, "color", None))
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(recipe_source.use(getattr(args, "recipes_dir", None)))
+            return _run(args)
+        except (ValueError, KeyError, TypeError, OSError, RuntimeError, subprocess.SubprocessError) as error:
+            print("Installer: " + str(error), file=sys.stderr)
+            return 2
+
+
+def _run(args):
     try:
         if args.action == "init":
             if args.site and args.host:

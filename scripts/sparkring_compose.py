@@ -433,11 +433,14 @@ def main(argv=None):
                         help="another checkpoint the profile lists, with the settings it needs, as sparkring install selects it")
     render.add_argument("--image", metavar="NAME",
                         help="another installer image, by a name or release tag that sparkring images lists, as sparkring install --image selects it")
+    from runtime.common import recipe_source
+    recipe_source.add_recipes_dir_argument(render)
     serving_settings.add_arguments(render)
     check = sub.add_parser(
         "check", help="check canonical inputs and resolved Compose equivalence"
     )
     check.add_argument("--deployment", type=Path, required=True)
+    recipe_source.add_recipes_dir_argument(check)
     check.add_argument(
         "--hosts", action="store_true", help="also run read-only checks over SSH"
     )
@@ -455,6 +458,24 @@ def main(argv=None):
             help="recheck a receipt and resume safe actions",
         )
     args = parser.parse_args(argv)
+    import contextlib
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(recipe_source.use(getattr(args, "recipes_dir", None)))
+            return _dispatch(args)
+        except (
+            ValueError,
+            KeyError,
+            TypeError,
+            OSError,
+            RuntimeError,
+            subprocess.SubprocessError,
+        ) as exc:
+            print("Compose error: " + str(exc), file=sys.stderr)
+            return 2
+
+
+def _dispatch(args):
     try:
         if args.operation == "render":
             manifest = compose.render(

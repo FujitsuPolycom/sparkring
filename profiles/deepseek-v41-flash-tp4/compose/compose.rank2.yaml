@@ -150,7 +150,7 @@ services:
       VLLM_WORKER_MULTIPROC_METHOD: spawn
       XDG_CACHE_HOME: /cache/deepseek-v41-flash-f625053225d4-dba1be0a40aa
     labels:
-      io.sparkring.deployment: 563ef2cc4550edcea41a68ed058c6f956b690981b771328a9dcca98ed4423629
+      io.sparkring.deployment: b52cdd9b6e9e7c35cfb8cf0232d47fb1f64e1d2699feefaf9eee2e40cc0147f4
       io.sparkring.rank: '2'
     network_mode: host
     ipc: host

@@ -48,7 +48,7 @@ profile of the main catalog serves its checkpoint.
 """
 import re
 
-from runtime.common import profiles
+from runtime.common import profiles, recipe_source
 
 ROOT = profiles.ROOT
 CATALOG = "profiles/thinking.json"
@@ -95,11 +95,12 @@ def _file(path, name):
     return data
 
 
-def catalog(root=ROOT):
+def catalog(root=None):
     """profiles/thinking.json with profiles/research-thinking.json merged in, validated."""
-    data = _file(root / CATALOG, CATALOG)
-    if (root / RESEARCH).is_file():
-        research = _file(root / RESEARCH, RESEARCH)
+    recipes_root = recipe_source.as_source(root).recipes_root
+    data = _file(recipes_root / CATALOG, CATALOG)
+    if (recipes_root / RESEARCH).is_file():
+        research = _file(recipes_root / RESEARCH, RESEARCH)
         for part in ("behaviours", "checkpoints"):
             both = sorted(set(data[part]) & set(research[part]))
             if both:
@@ -114,20 +115,21 @@ def catalog(root=ROOT):
     return data
 
 
-def model(profile_id, checkpoint=None, root=ROOT):
+def model(profile_id, checkpoint=None, root=None):
     """``<repository>@<revision>`` that ``profile_id`` serves with ``checkpoint``, or None for a profile without records.
 
     ``checkpoint`` is a name or alias of the profile's checkpoints table, or
     None for its default checkpoint. A derived checkpoint is the derived
     repository, whose files the containers serve.
     """
-    entries = profiles.catalog(root)
+    source = recipe_source.as_source(root)
+    entries = profiles.catalog(source)
     if profile_id not in entries:
         return None
-    source = profiles.read_json(entries[profile_id]).get("configuration") or {}
-    if source.get("format") != "serving-profile":
+    cfg_meta = profiles.read_json(entries[profile_id]).get("configuration") or {}
+    if cfg_meta.get("format") != "serving-profile":
         return None
-    configuration = profiles.read_json(profiles.local_path(source["path"], root))
+    configuration = profiles.read_json(profiles.local_path(cfg_meta["path"], source))
     if configuration.get("image_extension") != "toolchain":
         return None
     from runtime.common import toolchain_profiles
@@ -135,7 +137,7 @@ def model(profile_id, checkpoint=None, root=ROOT):
     return f"{served['repository']}@{served['revision']}"
 
 
-def of(profile_id, checkpoint=None, root=ROOT):
+def of(profile_id, checkpoint=None, root=None):
     """The thinking record of the checkpoint that ``profile_id`` serves with ``checkpoint``, or None when none is recorded.
 
     A record is the behaviour's fields with ``name``, the behaviour's name,
@@ -148,7 +150,7 @@ def of(profile_id, checkpoint=None, root=ROOT):
     return for_model({"repository": repository, "revision": revision}, root=root)
 
 
-def for_model(model, root=ROOT):
+def for_model(model, root=None):
     """The recorded behaviour of a served model's repository and revision, or None."""
     key = f"{model['repository']}@{model['revision']}"
     data = catalog(root)
