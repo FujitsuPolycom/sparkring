@@ -1,4 +1,5 @@
 """The page-cache drop and memory settle before a deployment starts; offline."""
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -16,10 +17,11 @@ class Sparks:
 
     def __init__(self, readings, total=121 * GIB):
         self.readings = {host: list(values) for host, values in readings.items()}
-        self.total, self.calls = total, []
+        self.total, self.calls, self.lock = total, [], threading.Lock()
 
     def run(self, host, argv):
-        self.calls.append((host, argv))
+        with self.lock:
+            self.calls.append((host, argv))
         if argv == memory_settle.DROP_CACHES:
             return ""
         assert argv == memory_settle.MEMINFO
@@ -50,8 +52,8 @@ def test_caches_drop_once_per_spark_and_the_start_waits_for_settled_memory():
     rows = memory_settle.settle(["operator@192.0.2.10", "operator@192.0.2.11", "operator@192.0.2.10"], 0.91,
                                 run=sparks.run, sleep=sleep, now=now, say=said.append)
     drops = [host for host, argv in sparks.calls if argv == memory_settle.DROP_CACHES]
-    assert drops == ["operator@192.0.2.10", "operator@192.0.2.11"]
-    assert sparks.calls[:2] == [(host, memory_settle.DROP_CACHES) for host in drops]
+    assert sorted(drops) == ["operator@192.0.2.10", "operator@192.0.2.11"]
+    assert all(argv == memory_settle.DROP_CACHES for _, argv in sparks.calls[:2])
     assert [row["available_gib"] for row in rows] == [115.0, 116.0] and all(row["settled"] for row in rows)
     assert rows[0]["asks_gib"] == round(0.91 * 121, 2) and now() == 15
     assert said == ["Memory before the start (settled; vLLM asks for 0.91 of the total): operator@192.0.2.10 "
@@ -288,4 +290,79 @@ def test_contract_with_drop_caches_false_and_enforce_utilization_true_skips_cach
     assert all(argv != memory_settle.DROP_CACHES for _, argv in short_sparks.calls)
     assert "after dropping caches" not in str(refused.value)
     assert "CustomEngine" in str(refused.value) and "--mem-fraction" in str(refused.value)
+
+
+def test_settle_drops_caches_and_reads_meminfo_concurrently_preserving_host_order():
+    hosts = ["operator@192.0.2.10", "operator@192.0.2.11", "operator@192.0.2.12", "operator@192.0.2.13"]
+    avail = {host: (112 + index) * GIB for index, host in enumerate(hosts)}
+    drop_barrier = threading.Barrier(len(hosts), timeout=5)
+    meminfo_barriers = [threading.Barrier(len(hosts), timeout=5), threading.Barrier(len(hosts), timeout=5)]
+    round_of = {host: 0 for host in hosts}
+    # Force later hosts to finish before earlier hosts on the final reading to prove deterministic output order.
+    finished = {host: threading.Event() for host in hosts}
+    completion_order = []
+    lock = threading.Lock()
+
+    def run(host, argv):
+        if argv == memory_settle.DROP_CACHES:
+            drop_barrier.wait()
+            return ""
+        assert argv == memory_settle.MEMINFO
+        step = round_of[host]
+        round_of[host] += 1
+        meminfo_barriers[step].wait()
+        if step == 1:
+            index = hosts.index(host)
+            if index < len(hosts) - 1:
+                assert finished[hosts[index + 1]].wait(timeout=5)
+            with lock:
+                completion_order.append(host)
+            finished[host].set()
+        return f"{121 * GIB}\n{avail[host]}\n"
+
+    sleep, now = clock()
+    said = []
+    rows = memory_settle.settle(hosts, 0.90, run=run, sleep=sleep, now=now, say=said.append)
+    assert completion_order == list(reversed(hosts))
+    assert [row["host"] for row in rows] == hosts
+    assert [row["available_gib"] for row in rows] == [112.0, 113.0, 114.0, 115.0]
+    assert all(row["settled"] for row in rows)
+    assert said == [
+        "Memory before the start (settled; vLLM asks for 0.9 of the total): "
+        "operator@192.0.2.10 112.00 GiB available, operator@192.0.2.11 113.00 GiB available, "
+        "operator@192.0.2.12 114.00 GiB available, operator@192.0.2.13 115.00 GiB available."
+    ]
+
+
+def test_settle_propagates_host_failures_deterministically_in_input_order():
+    hosts = ["spark-0", "spark-1", "spark-2", "spark-3"]
+    drop_barrier = threading.Barrier(len(hosts), timeout=5)
+    later_failed = threading.Event()
+
+    def failing_drop(host, argv):
+        drop_barrier.wait()
+        if host == "spark-3":
+            later_failed.set()
+            raise RuntimeError("drop_caches failed on spark-3")
+        if host == "spark-1":
+            assert later_failed.wait(timeout=5)
+            raise RuntimeError("drop_caches failed on spark-1")
+        return ""
+
+    sleep, now = clock()
+    with pytest.raises(RuntimeError, match="drop_caches failed on spark-1"):
+        memory_settle.settle(hosts, 0.90, run=failing_drop, sleep=sleep, now=now, say=lambda line: None)
+
+    meminfo_barrier = threading.Barrier(len(hosts), timeout=5)
+
+    def failing_meminfo(host, argv):
+        if argv == memory_settle.DROP_CACHES:
+            return ""
+        meminfo_barrier.wait()
+        if host == "spark-2":
+            raise RuntimeError("meminfo failed on spark-2")
+        return f"{121 * GIB}\n{115 * GIB}\n"
+
+    with pytest.raises(RuntimeError, match="meminfo failed on spark-2"):
+        memory_settle.settle(hosts, 0.90, run=failing_meminfo, sleep=sleep, now=now, say=lambda line: None)
 

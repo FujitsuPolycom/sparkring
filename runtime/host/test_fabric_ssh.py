@@ -1,6 +1,9 @@
 """Fabric routing follows enrolled topology and rejects wrong-node paths."""
 import copy
 import ipaddress
+import json
+import subprocess
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -94,3 +97,108 @@ def test_ssh_argv_inserts_separator_and_rejects_leading_dash_targets(tmp_path):
     transport.hosts[1]["host"] = "-E/tmp/out"
     with pytest.raises(ValueError, match="Invalid SSH target"):
         transport.argv(1)
+
+
+def _rank_from_verify_argv(argv):
+    if argv[0] == "ssh":
+        target = argv[argv.index("--") + 1]
+        return int(target.removeprefix("sparkring-r"))
+    return 0
+
+
+def test_verify_probes_routes_and_node_ids_concurrently_in_two_ordered_phases(tmp_path):
+    value = cluster(4)
+    hosts = value["plan"]["spec"]["hosts"]
+    route_by_address = {row["address"]: row for row in fabric_ssh.routes(value)[1:]}
+    route_barrier = threading.Barrier(len(hosts) - 1, timeout=5)
+    host_barrier = threading.Barrier(len(hosts), timeout=5)
+    finished = {rank: threading.Event() for rank in range(len(hosts))}
+    phases = []
+    lock = threading.Lock()
+
+    def run(argv, **kwargs):
+        if argv[:2] == ["ssh", "-G"]:
+            return SimpleNamespace(stdout="hostname 192.0.2.8\nuser root\nport 22\n")
+        if "ip -j route get" in argv[-1] or argv[:4] == ["ip", "-j", "route", "get"]:
+            route_barrier.wait()
+            address = argv[-1].split()[-1]
+            with lock:
+                phases.append(("route", address))
+            dev = route_by_address[address]["source_interface"]
+            return SimpleNamespace(stdout=json.dumps([{"dev": dev}]))
+        rank = _rank_from_verify_argv(argv)
+        host_barrier.wait()
+        # Reverse completion order: rank 3 completes before rank 0.
+        if rank < len(hosts) - 1:
+            assert finished[rank + 1].wait(timeout=5)
+        with lock:
+            phases.append(("host", rank))
+        finished[rank].set()
+        return SimpleNamespace(stdout=hosts[rank]["node_id"] + "\n")
+
+    transport = fabric_ssh.Transport(value, tmp_path / "ssh", root=tmp_path, run=run)
+    assert transport.verify() == {"transport": "fiber-ssh", "ranks": 4, "caller_relay": False}
+    assert [kind for kind, _ in phases[:3]] == ["route", "route", "route"]
+    assert [rank for kind, rank in phases[3:]] == [3, 2, 1, 0]
+
+
+def test_verify_propagates_route_and_host_failures_deterministically(tmp_path):
+    value = cluster(4)
+    hosts = value["plan"]["spec"]["hosts"]
+    route_by_address = {row["address"]: row for row in fabric_ssh.routes(value)[1:]}
+    probed_hosts = []
+
+    def bad_route(argv, **kwargs):
+        if argv[:2] == ["ssh", "-G"]:
+            return SimpleNamespace(stdout="hostname 192.0.2.8\nuser root\nport 22\n")
+        if "ip -j route get" in argv[-1] or argv[:4] == ["ip", "-j", "route", "get"]:
+            address = argv[-1].split()[-1]
+            dev = "eth0" if route_by_address[address]["rank"] == 2 else route_by_address[address]["source_interface"]
+            return SimpleNamespace(stdout=json.dumps([{"dev": dev}]))
+        probed_hosts.append(argv)
+        return SimpleNamespace(stdout=hosts[_rank_from_verify_argv(argv)]["node_id"] + "\n")
+
+    transport = fabric_ssh.Transport(value, tmp_path / "ssh-route", root=tmp_path, run=bad_route)
+    with pytest.raises(ValueError, match="discovered fabric interface"):
+        transport.verify()
+    assert probed_hosts == []
+
+    # When both rank 1 and rank 3 mismatch (with rank 3 finishing first), rank 1 is reported deterministically.
+    host_barrier = threading.Barrier(len(hosts), timeout=5)
+    rank3_done = threading.Event()
+
+    def multi_mismatch(argv, **kwargs):
+        if argv[:2] == ["ssh", "-G"]:
+            return SimpleNamespace(stdout="hostname 192.0.2.8\nuser root\nport 22\n")
+        if "ip -j route get" in argv[-1] or argv[:4] == ["ip", "-j", "route", "get"]:
+            address = argv[-1].split()[-1]
+            return SimpleNamespace(stdout=json.dumps([{"dev": route_by_address[address]["source_interface"]}]))
+        rank = _rank_from_verify_argv(argv)
+        host_barrier.wait()
+        if rank == 3:
+            rank3_done.set()
+            return SimpleNamespace(stdout="wrong-3\n")
+        if rank == 1:
+            assert rank3_done.wait(timeout=5)
+            return SimpleNamespace(stdout="wrong-1\n")
+        return SimpleNamespace(stdout=hosts[rank]["node_id"] + "\n")
+
+    transport2 = fabric_ssh.Transport(value, tmp_path / "ssh-mismatch", root=tmp_path, run=multi_mismatch)
+    with pytest.raises(ValueError, match="Node 1: fabric path reached a different persistent node identity"):
+        transport2.verify()
+
+    # Subprocess failures on one worker propagate cleanly.
+    def ssh_error(argv, **kwargs):
+        if argv[:2] == ["ssh", "-G"]:
+            return SimpleNamespace(stdout="hostname 192.0.2.8\nuser root\nport 22\n")
+        if "ip -j route get" in argv[-1] or argv[:4] == ["ip", "-j", "route", "get"]:
+            address = argv[-1].split()[-1]
+            return SimpleNamespace(stdout=json.dumps([{"dev": route_by_address[address]["source_interface"]}]))
+        rank = _rank_from_verify_argv(argv)
+        if rank == 2:
+            raise subprocess.CalledProcessError(255, argv)
+        return SimpleNamespace(stdout=hosts[rank]["node_id"] + "\n")
+
+    transport3 = fabric_ssh.Transport(value, tmp_path / "ssh-err", root=tmp_path, run=ssh_error)
+    with pytest.raises(subprocess.CalledProcessError):
+        transport3.verify()

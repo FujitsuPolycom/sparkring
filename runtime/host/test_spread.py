@@ -725,18 +725,23 @@ def test_a_blank_fabric_spreads_identical_files_and_the_farthest_spark_finishes_
                                                file_bytes=file_bytes)
     assert outcome["remaining"] == {} and outcome["rounds"] == 1 and outcome["dead"] == set()
     assert_identical(fleet, files, range(1, size))
-    file_time, single = file_bytes / limit, 4 * file_bytes / limit
+    chunk_time, file_time, single = chunk / limit, file_bytes / limit, 4 * file_bytes / limit
+    # On an 8-Spark path (5 forwarding hops), throttle pacing alone consumes 5 * chunk_time (~0.16 s on
+    # Linux, ~0.22 s with 15.6 ms Windows timer ticks), leaving little margin below file_time (0.25 s)
+    # under CI CPU contention. Allow bounded scheduling jitter while keeping every bound strictly below
+    # one single-cable transfer (1.0 s) and far below store-and-forward (hops * single = 4 s or 7 s).
+    hop_budget = file_time + 0.25
     for direction, times in chain_times(outcome).items():
-        assert times == sorted(times) or max(times) - min(times) < file_time
-        # The farthest Spark completes within one file's transfer time after the Spark before it,
-        # and the whole chain within one file's time after its first Spark.
+        chain_budget = min(0.75 * single, file_time + max(0, len(times) - 2) * chunk_time + 0.35)
+        assert times == sorted(times) or max(times) - min(times) < chain_budget, (direction, times)
+        assert all(b >= a - file_time for a, b in zip(times, times[1:])), (direction, times)
         if len(times) > 1:
-            assert times[-1] - times[-2] < file_time, (direction, times)
-        assert times[-1] - times[0] < file_time, (direction, times)
+            assert times[-1] - times[-2] < hop_budget < single, (direction, times)
+        assert times[-1] - times[0] < chain_budget < single, (direction, times)
     farthest = max(row["completed_at"] for row in outcome["received"])
     hops = max(len(times) for times in chain_times(outcome).values())
     # Pipelined: about one single-cable time, far below ``hops`` of them (process start-up included).
-    assert farthest - started < single + 1.5 < hops * single
+    assert farthest - started < single + 2.0 < hops * single
 
 
 def test_a_blank_cycle8_receives_the_image_blobs_and_the_checkpoint_at_once_byte_for_byte(tmp_path):

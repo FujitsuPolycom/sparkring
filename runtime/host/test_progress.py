@@ -222,3 +222,34 @@ def test_a_failing_report_leaves_the_plain_heartbeat(tmp_path, monkeypatch):
     log = (tmp_path / "install.log").read_text()
     assert any(line.endswith("Still working: Node 0: Wait for API readiness (0s)") for line in log.splitlines())
     assert "Done: Node 0: Wait for API readiness" in log
+
+
+def test_concurrent_progress_commands_run_in_parallel_without_interleaving_details(tmp_path, monkeypatch):
+    import concurrent.futures
+
+    monkeypatch.setenv("SPARKRING_LOG_DIR", str(tmp_path))
+    workers = 4
+    barrier = threading.Barrier(workers, timeout=5)
+
+    def invoke(argv, *, stdout=None, stderr=None, **kwargs):
+        barrier.wait()
+        return subprocess.run(argv, stdout=stdout, stderr=stderr, **kwargs)
+
+    def run_worker(rank):
+        script = f"print('worker-{rank}-line-1')\nprint('worker-{rank}-line-2')\n"
+        progress.command([sys.executable, "-c", script], title=f"Node {rank}: Install bundle",
+                         invoke=invoke, check=True)
+
+    with progress.run("setup"):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(run_worker, rank) for rank in range(workers)]
+            for future in futures:
+                future.result()
+
+    details = (tmp_path / "install-details.log").read_text(encoding="utf-8")
+    op_details = next(tmp_path.glob("operation-*-details.log")).read_text(encoding="utf-8")
+    assert details == op_details
+    for rank in range(workers):
+        block = f"COMMAND Node {rank}: Install bundle\nworker-{rank}-line-1\nworker-{rank}-line-2\n"
+        assert details.count(block) == 1, details
+    assert "worker-0-line-1" not in (tmp_path / "install.log").read_text(encoding="utf-8")

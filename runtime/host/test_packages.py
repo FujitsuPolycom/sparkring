@@ -108,7 +108,7 @@ def test_a_worker_bundle_and_each_workers_copy_are_removed_after_the_update(tmp_
         return True
     monkeypatch.setattr(current, "remote", remote)
     assert current.sync_packages() == {"updated": [1, 3], "revision": "a" * 40}
-    assert discarded == sent and [rank for rank, _ in sent] == [1, 3]
+    assert sorted(discarded) == sorted(sent) and sorted(rank for rank, _ in sent) == [1, 3]
     assert all(target.startswith("/var/tmp/sparkring-enroll-update-aaaaaaaaaaaa-") for _, target in sent)
     assert not list(tmp_path.glob("worker-*"))
     # A failed update keeps that worker's copy for inspection; Node A's bundle goes either way.

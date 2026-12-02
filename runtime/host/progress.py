@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -364,25 +365,23 @@ def step(message, *, phase=None, report=None):
 def command(argv, *, title, invoke=subprocess.run, **kwargs):
     if _details is None:
         return invoke(argv, **kwargs)
-    with step(title):
-        _details.write("COMMAND " + colour.plain(title) + "\n")
-        _details.flush()
-        destination = _details.streams[-1] if isinstance(_details, Copies) else _details
-        offset = destination.tell()
+    with step(title), tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as captured:
         try:
-            return invoke(argv, stdout=destination, stderr=destination, **kwargs)
+            return invoke(argv, stdout=captured, stderr=captured, **kwargs)
         except subprocess.CalledProcessError as error:
             raise RuntimeError(title + "; see " + str(directory() / "install-details.log")) from error
         finally:
-            if isinstance(_details, Copies):
-                # The child writes directly to its own file descriptor. Copy
-                # that completed segment to the compatibility log on return;
-                # no tee process or background reader is needed.
-                with open(destination.name, encoding="utf-8", errors="replace") as source:
-                    source.seek(offset)
-                    while block := source.read(65536):
-                        _details.streams[0].write(block)
-                _details.streams[0].flush()
+            captured.flush()
+            captured.seek(0)
+            # Capture each child's output privately so concurrent callers never
+            # interleave or duplicate blocks in install-details.log.
+            with _lock:
+                details = _details
+                if details is not None:
+                    details.write("COMMAND " + colour.plain(title) + "\n")
+                    while block := captured.read(65536):
+                        details.write(block)
+                    details.flush()
 
 
 def unreadable(path: Path) -> bool:

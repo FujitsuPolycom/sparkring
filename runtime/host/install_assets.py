@@ -243,9 +243,12 @@ class Assets:
     def sync_packages(self):
         """Install Node A's SparkRing package on every worker that runs another revision.
 
-        With a fabric document, workers are read and updated in bootstrap order
-        (``spread.bootstrap_order``); one that does not answer stops the
+        With a fabric document, worker revisions are checked in bootstrap order
+        (``spread.bootstrap_order``) so one that does not answer stops the
         install with ``needs_input`` naming it and the cable that leads to it.
+        Without a fabric document, worker revisions are probed in parallel.
+        Outdated workers are then updated in parallel, preserving ``order`` in
+        the returned ``updated`` list.
         """
         current = distribution.identity(node.ROOT)
         order = list(range(1, len(self.transport.hosts)))
@@ -256,17 +259,23 @@ class Assets:
             order = [rank_of[row["position"]] for row in spread.bootstrap_order(document)
                      if rank_of.get(row["position"], 0) != 0]
         outdated = []
-        for index, rank in enumerate(order):
-            try:
-                revision = self.remote(rank, worker_revision)
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                if fabric is None:
-                    raise
-                done = [positions[0], *(positions[other] for other in order[:index])]
-                raise NeedsInput(spread.unreached_message(document, positions[rank], done), field="spark",
-                                 details={"position": positions[rank]}) from error
-            if revision != current:
-                outdated.append(rank)
+        if fabric is not None:
+            for index, rank in enumerate(order):
+                try:
+                    revision = self.remote(rank, worker_revision)
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    done = [positions[0], *(positions[other] for other in order[:index])]
+                    raise NeedsInput(spread.unreached_message(document, positions[rank], done), field="spark",
+                                     details={"position": positions[rank]}) from error
+                if revision != current:
+                    outdated.append(rank)
+        elif order:
+            max_workers = max(1, min(len(order), 8))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = [pool.submit(self.remote, rank, worker_revision) for rank in order]
+                for rank, future in zip(order, futures):
+                    if future.result() != current:
+                        outdated.append(rank)
         if not outdated:
             return {"updated": [], "revision": current}
         if not getattr(self, "allow_package_updates", True):
@@ -277,8 +286,9 @@ class Assets:
         archive = bundle.with_suffix(".tar")
         try:
             packages.build(bundle, "")
-            for rank in outdated:
-                target = "/var/tmp/sparkring-enroll-update-" + current[:12] + "-" + str(time.time_ns())
+
+            def update_worker(rank):
+                target = f"/var/tmp/sparkring-enroll-update-{current[:12]}-{rank}-{time.time_ns()}"
                 with progress.step(f"Node {rank}: Update SparkRing from Node A's package"):
                     packages.transfer(self.transport, rank, archive, target)
                     progress.command(self.command(rank, ["python3", "-I", target + "/install.py", "--apply"]),
@@ -291,6 +301,12 @@ class Assets:
                     self.remote(rank, packages.discard_staging, target)
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     progress.record(f"Node {rank}: {target} was not removed: {error}")
+
+            max_workers = max(1, min(len(outdated), 8))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = [pool.submit(update_worker, rank) for rank in outdated]
+                for future in futures:
+                    future.result()
         finally:
             # Each update builds its own bundle, so a later one never reads this one.
             packages.discard(archive)
@@ -538,7 +554,10 @@ class Assets:
         probed = sorted({0, *wanted})
 
         def observe():
-            return {rank: self.remote(rank, image_probe, card["image_id"]) for rank in probed}
+            max_workers = max(1, min(len(probed), 8))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = [pool.submit(self.remote, rank, image_probe, card["image_id"]) for rank in probed]
+                return {rank: future.result() for rank, future in zip(probed, futures)}
         observations = observe()
         missing = [rank for rank in wanted if not observations[rank]["present"]]
         if missing and card["image_reference"] != card["image_id"]:
