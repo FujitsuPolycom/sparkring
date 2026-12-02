@@ -292,3 +292,65 @@ def test_dashboard_summary_and_detect_engine_resolution():
     assert engine_adapter.detect_engine(["serve", "/model", "--gpu-memory-utilization", "0.9"]).name == "vllm"
     assert engine_adapter.detect_engine({"environment": {"SGLANG_NCCL_SO_PATH": TARGET}}).name == "sglang"
     assert engine_adapter.detect_engine({"environment": {"SPARKRING_HEALTH_URL": "http://127.0.0.1:9000/h"}}).name == "generic"
+
+
+def test_sglang_adapter_opt_in_sircl_ep_preserves_stock_default_and_merges_pythonpath():
+    adapter = engine_adapter.get_engine_adapter("sglang")
+    rows, routes = _rows_and_routes("cycle", 4, [0, 1, 2, 3])
+    found = sglang_facts()
+    img = image()
+    img["Config"]["Env"].append("PYTHONPATH=/opt/sglang/python")
+
+    # Stock default without --moe-a2a-backend sircl: untouched env, mounts, and command.
+    stock_spec = adapter.build_container_spec(
+        img, found, ["--ep-size", "4", "--moe-a2a-backend", "none"],
+        name="sr-sglang-stock", reference=SGLANG_REFERENCE, rank=0, row=rows[0],
+        master=rows[0]["fabric_ip"], size=4, routes=routes[0], host_library=LIBRARY,
+        version="0.6.0", model_path="/srv/models/m", directory="/var/lib/sparkring/stock/sr-sglang-stock",
+    )
+    assert stock_spec.environment["PYTHONPATH"] == "/opt/sglang/python"
+    assert "SIRCL_EP_ALL2ALL" not in stock_spec.environment
+    assert "SIRCL_EP_LIB" not in stock_spec.environment
+    assert "LIBSIRCL_P2P_CHANNELS" not in stock_spec.environment
+    assert list(stock_spec.command)[list(stock_spec.command).index("--moe-a2a-backend") + 1] == "none"
+
+    # Opt-in --moe-a2a-backend=sircl: wires P2P channels, SIRCL_EP_ALL2ALL, SIRCL_EP_LIB, merged PYTHONPATH,
+    # read-only companion library + adapter mounts, and rewrites --moe-a2a-backend=sircl -> --moe-a2a-backend=none.
+    opt_in = adapter.build_container_spec(
+        img, found, ["--ep-size", "4", "--moe-a2a-backend=sircl"],
+        name="sr-sglang-sircl-ep", reference=SGLANG_REFERENCE, rank=1, row=rows[1],
+        master=rows[0]["fabric_ip"], size=4, routes=routes[1], host_library=LIBRARY,
+        version="0.6.0", model_path="/srv/models/m", directory="/var/lib/sparkring/stock/sr-sglang-sircl-ep",
+    )
+    assert opt_in.environment["LIBSIRCL_P2P_CHANNELS"] == "on"
+    assert opt_in.environment["SIRCL_EP_ALL2ALL"] == "1"
+    assert opt_in.environment["SIRCL_EP_LIB"] == engine_adapter.stock_image.ep_library_target("0.6.0")
+    assert opt_in.environment["PYTHONPATH"] == (
+        f"{engine_adapter.stock_image.SGLANG_EP_BOOTSTRAP_PYTHONPATH}:"
+        f"{engine_adapter.stock_image.SGLANG_EP_PYTHONPATH}:/opt/sglang/python"
+    )
+    assert "--moe-a2a-backend=none" in opt_in.command
+    assert "--moe-a2a-backend=sircl" not in opt_in.command
+    mount_targets = {m.target: m for m in opt_in.mounts}
+    assert mount_targets[engine_adapter.stock_image.ep_library_target("0.6.0")].read_only is True
+    adapter_mount = mount_targets[engine_adapter.stock_image.SGLANG_EP_ADAPTER_TARGET]
+    assert adapter_mount.source == "/usr/lib/sparkring/integrations/sglang/libsircl_ep"
+    assert adapter_mount.read_only is True
+
+    # Opt-in via extra_env SIRCL_EP_ALL2ALL=1 also wires mounts and preserves custom SIRCL_EP_LIB override.
+    custom_lib = "/opt/custom/libsircl_ep.so"
+    env_opt_in = adapter.build_container_spec(
+        img, found, ["--ep-size", "4"],
+        name="sr-sglang-sircl-env", reference=SGLANG_REFERENCE, rank=0, row=rows[0],
+        master=rows[0]["fabric_ip"], size=4, routes=routes[0], host_library=LIBRARY,
+        version="0.6.0", model_path="/srv/models/m", directory="/var/lib/sparkring/stock/sr-sglang-sircl-env",
+        extra_env={"SIRCL_EP_ALL2ALL": "1", "SIRCL_EP_LIB": custom_lib},
+    )
+    assert env_opt_in.environment["LIBSIRCL_P2P_CHANNELS"] == "on"
+    assert env_opt_in.environment["SIRCL_EP_ALL2ALL"] == "1"
+    assert env_opt_in.environment["SIRCL_EP_LIB"] == custom_lib
+    assert env_opt_in.environment["PYTHONPATH"].split(":")[:2] == [
+        engine_adapter.stock_image.SGLANG_EP_BOOTSTRAP_PYTHONPATH,
+        engine_adapter.stock_image.SGLANG_EP_PYTHONPATH,
+    ]
+
