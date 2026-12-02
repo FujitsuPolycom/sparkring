@@ -439,6 +439,17 @@ class EngineAdapter(ABC):
             "NCCL_DEBUG_SUBSYS": "INIT",
         }
 
+    def _extra_container_mounts(
+        self,
+        arguments: list[str] | tuple[str, ...],
+        *,
+        host_library: str,
+        version: str,
+        extra_env: dict[str, str] | None = None,
+    ) -> tuple[Bind, ...]:
+        """Optional read-only mounts needed by engine-specific opt-in extensions."""
+        return ()
+
     def build_container_spec(
         self,
         image: dict[str, Any],
@@ -479,6 +490,11 @@ class EngineAdapter(ABC):
             arguments=arguments,
         )
         mounts: list[Bind] = list(injection.mounts)
+        mounts.extend(
+            self._extra_container_mounts(
+                arguments, host_library=host_library, version=version, extra_env=extra_env,
+            )
+        )
         if model_path is not None:
             mounts.append(Bind(model_path, stock_image.MODEL_TARGET, True))
         mounts.append(Bind(str(PurePosixPath(directory) / stock_image.RECEIPTS), transport.RECEIPT_TARGET, False))
@@ -757,6 +773,15 @@ class VllmAdapter(EngineAdapter):
         )
 
 
+def _prepend_pythonpath(existing: str, entries: tuple[str, ...]) -> str:
+    """Prepend ``entries`` (in order, deduplicated) ahead of colon-separated ``existing`` entries."""
+    ordered = list(entries)
+    for item in existing.split(":"):
+        if item and item not in ordered:
+            ordered.append(item)
+    return ":".join(ordered)
+
+
 class SglangAdapter(EngineAdapter):
     """First-class adapter for SGLang (``python3 -m sglang.launch_server``, shadow mounts, ``parallel_groups``)."""
 
@@ -808,7 +833,35 @@ class SglangAdapter(EngineAdapter):
             distributed += ["--ep-size", str(plan.ep)]
         if rank == 0:
             distributed += ["--host", "0.0.0.0", "--port", str(api_port)]
-        return stock_image.sglang_command(entrypoint, [*distributed, *arguments])
+        cli_arguments = (
+            stock_image.sglang_rewrite_sircl_ep_arguments(arguments)
+            if stock_image.sglang_uses_sircl_ep(arguments)
+            else list(arguments)
+        )
+        return stock_image.sglang_command(entrypoint, [*distributed, *cli_arguments])
+
+    def _extra_container_mounts(
+        self,
+        arguments: list[str] | tuple[str, ...],
+        *,
+        host_library: str,
+        version: str,
+        extra_env: dict[str, str] | None = None,
+    ) -> tuple[Bind, ...]:
+        if not stock_image.sglang_uses_sircl_ep(arguments, extra_env):
+            return ()
+        return (
+            Bind(
+                stock_image.ep_host_library_path(host_library, version),
+                stock_image.ep_library_target(version),
+                True,
+            ),
+            Bind(
+                stock_image.ep_adapter_source(),
+                stock_image.SGLANG_EP_ADAPTER_TARGET,
+                True,
+            ),
+        )
 
     def build_env(
         self,
@@ -835,10 +888,21 @@ class SglangAdapter(EngineAdapter):
             # /proc/self/maps for the literal substring "libnccl" and crashes when only libsircl is mapped.
             "EP_SUPPRESS_NCCL_CHECK": "1",
         }
-        if arguments and stock_image.sglang_needs_p2p_channels(arguments):
+        uses_sircl_ep = stock_image.sglang_uses_sircl_ep(arguments, extra_env)
+        sircl_py_entries = (
+            stock_image.SGLANG_EP_BOOTSTRAP_PYTHONPATH,
+            stock_image.SGLANG_EP_PYTHONPATH,
+        )
+        if (arguments and stock_image.sglang_needs_p2p_channels(arguments)) or uses_sircl_ep:
             env["LIBSIRCL_P2P_CHANNELS"] = "on"
+        if uses_sircl_ep:
+            env["SIRCL_EP_ALL2ALL"] = "1"
+            env["SIRCL_EP_LIB"] = stock_image.ep_library_target(version)
+            env["PYTHONPATH"] = _prepend_pythonpath(env.get("PYTHONPATH", ""), sircl_py_entries)
         if extra_env:
             env.update(extra_env)
+            if uses_sircl_ep and "PYTHONPATH" in extra_env:
+                env["PYTHONPATH"] = _prepend_pythonpath(env["PYTHONPATH"], sircl_py_entries)
         return env
 
     def health_endpoints(

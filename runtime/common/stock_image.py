@@ -82,10 +82,21 @@ SGLANG_REFUSED_FLAGS = ("--disaggregation-mode", "--enable-memory-saver", "--ena
 SGLANG_EP_FLAGS = ("--ep-size", "--expert-parallel-size", "--ep")
 SGLANG_PP_FLAGS = ("--pp-size", "--pipeline-parallel-size", "--pp")
 SGLANG_DP_FLAGS = ("--dp-size", "--data-parallel-size", "--dp")
-# The MoE dispatch backend PyNccl alone carries: SGLang's own all-gatherv and reduce_scatterv, grouped
-# broadcasts and reductions. Every other backend dispatches through DeepEP's NVSHMEM, NIXL, Mooncake, MORI
-# or FlashInfer's symmetric memory, none of which an image without them can run.
-SGLANG_MOE_A2A_BACKENDS = ("none",)
+# The MoE dispatch backends supported on libsircl stock SGLang plans:
+# - ``none`` (default): SGLang's own PyNccl all-gatherv and reduce_scatterv, grouped broadcasts and reductions.
+# - ``sircl`` (explicit opt-in): SparkRing's ``libsircl_ep.so`` GPU-driven dynamic/static MoE all-to-all adapter
+#   (``integrations/sglang/libsircl_ep``) over libsircl P2P channels (requires 3..8 EP ranks).
+# Every other backend dispatches through DeepEP's NVSHMEM, NIXL, Mooncake, MORI or FlashInfer symmetric memory.
+SGLANG_SIRCL_EP_BACKEND = "sircl"
+SGLANG_MOE_A2A_BACKENDS = ("none", SGLANG_SIRCL_EP_BACKEND)
+SGLANG_MOE_A2A_FLAGS = ("--moe-a2a-backend", "--speculative-moe-a2a-backend")
+SGLANG_EP_MIN_WORLD = 3
+SGLANG_EP_MAX_WORLD = 8
+SGLANG_EP_ADAPTER_SOURCE = "/usr/lib/sparkring/integrations/sglang/libsircl_ep"
+SGLANG_EP_ADAPTER_SOURCE_ENV = "SPARKRING_SGLANG_EP_ADAPTER_SOURCE"
+SGLANG_EP_ADAPTER_TARGET = "/opt/sparkring/integrations/sglang/libsircl_ep"
+SGLANG_EP_PYTHONPATH = "/opt/sparkring/integrations/sglang"
+SGLANG_EP_BOOTSTRAP_PYTHONPATH = "/opt/sparkring/integrations/sglang/libsircl_ep/bootstrap"
 SGLANG_OFF_TEXT = "SGLang's custom all-reduce, so PyNccl carries the device collectives"
 # Load formats whose loader uses io_uring, which SparkRing's loader seccomp policy admits.
 IO_URING_FORMATS = ("fastsafetensors", "instanttensor")
@@ -113,16 +124,17 @@ class SglangParallelPlan:
     groups: tuple[parallel_groups.Group, ...] = ()
     ring_problems: tuple[str, ...] = ()
     ring_assignment: dict[int, int] | None = None
+    sircl_ep: bool = False
 
     @property
     def needs_p2p_channels(self) -> bool:
-        """Whether SGLang creates a >2-rank P2P group requiring ``LIBSIRCL_P2P_CHANNELS=on``.
+        """Whether SGLang requires ``LIBSIRCL_P2P_CHANNELS=on`` and P2P window reservations.
 
         Two-rank pipeline groups (``pp == 2``) carry point-to-point natively in ``libsircl``;
-        pipeline depths of three or more stages (``pp > 2``) require P2P channels and relayed
-        P2P window reservations.
+        pipeline depths of three or more stages (``pp > 2``) and opt-in ``--moe-a2a-backend sircl``
+        (``libsircl_ep.so``) require P2P channels and relayed P2P window reservations.
         """
-        return self.pp > 2
+        return self.pp > 2 or self.sircl_ep
 
 
 class StockImageError(libsircl.LibsirclError):
@@ -173,6 +185,32 @@ def architectures(tree=TREE):
 def library_target(version):
     """Where a container sees the host library: the path the image layer installs it at."""
     return libsircl.library_path(version)
+
+
+def ep_library_target(version):
+    """Where a container sees the companion ``libsircl_ep.so`` library."""
+    return str(PurePosixPath(library_target(version)).with_name(f"libsircl_ep.so.{version}"))
+
+
+def ep_host_library_path(host_library, version):
+    """Sibling host path of the companion ``libsircl_ep.so`` beside ``host_library``."""
+    return str(PurePosixPath(host_library).with_name(f"libsircl_ep.so.{version}"))
+
+
+def ep_adapter_source(source=None, *, env=None):
+    """Host path of the ``libsircl_ep`` SGLang adapter mounted into each rank container.
+
+    Defaults to the standard Linux ``.deb`` install path
+    ``/usr/lib/sparkring/integrations/sglang/libsircl_ep`` so cross-host planning (including
+    from Windows or a development checkout on Node A) never embeds a local drive or checkout
+    path into generated ``ContainerSpec`` mounts. Override via ``source`` or
+    ``SPARKRING_SGLANG_EP_ADAPTER_SOURCE`` when deploying from a custom host path.
+    """
+    if source:
+        return str(source)
+    source_env = os.environ if env is None else env
+    override = str(source_env.get(SGLANG_EP_ADAPTER_SOURCE_ENV, "")).strip()
+    return override or SGLANG_EP_ADAPTER_SOURCE
 
 
 def nccl_shadow_paths(facts, version):
@@ -300,10 +338,54 @@ def _parse_sglang_widths(arguments):
     return values, problems
 
 
+def sglang_uses_sircl_ep(arguments=None, environment=None):
+    """Whether SGLang arguments or environment explicitly opt into the SIRCL-EP MoE-A2A adapter."""
+    args = arguments or ()
+    for flag in SGLANG_MOE_A2A_FLAGS:
+        if libsircl.argument(args, flag) == SGLANG_SIRCL_EP_BACKEND:
+            return True
+    if environment:
+        raw = str(environment.get("SIRCL_EP_ALL2ALL", "")).strip().lower()
+        if raw in ("1", "true", "on", "yes"):
+            return True
+    return False
+
+
+def sglang_rewrite_sircl_ep_arguments(arguments):
+    """Rewrite opt-in ``--moe-a2a-backend sircl`` to ``none`` for unmodified stock SGLang CLI parsing.
+
+    Unmodified stock SGLang images validate ``--moe-a2a-backend`` against their built-in choices
+    (which include ``none`` but not ``sircl``). Translating ``sircl`` -> ``none`` on the CLI lets
+    stock SGLang start its standard PyNccl EP path while ``SIRCL_EP_ALL2ALL=1`` and ``PYTHONPATH``
+    activate ``integrations/sglang/libsircl_ep``. Arguments without ``sircl`` are returned verbatim.
+    """
+    rewritten = []
+    items = list(arguments)
+    index = 0
+    while index < len(items):
+        token = items[index]
+        matched_eq = False
+        for flag in SGLANG_MOE_A2A_FLAGS:
+            if token == f"{flag}={SGLANG_SIRCL_EP_BACKEND}":
+                rewritten.append(f"{flag}=none")
+                matched_eq = True
+                break
+        if matched_eq:
+            index += 1
+            continue
+        if token in SGLANG_MOE_A2A_FLAGS and index + 1 < len(items) and items[index + 1] == SGLANG_SIRCL_EP_BACKEND:
+            rewritten.extend([token, "none"])
+            index += 2
+            continue
+        rewritten.append(token)
+        index += 1
+    return rewritten
+
+
 def sglang_needs_p2p_channels(arguments):
-    """Whether SGLang arguments request ``pp > 2``, needing ``LIBSIRCL_P2P_CHANNELS=on`` and P2P windows."""
+    """Whether SGLang arguments need ``LIBSIRCL_P2P_CHANNELS=on`` and P2P windows (``pp > 2`` or ``sircl`` EP)."""
     widths, parse_problems = _parse_sglang_widths(arguments)
-    return not parse_problems and widths["pp"] > 2
+    return not parse_problems and (widths["pp"] > 2 or sglang_uses_sircl_ep(arguments))
 
 
 def sglang_parallel_plan(arguments, size, *, positions=None, ring_only=False):
@@ -361,6 +443,7 @@ def sglang_parallel_plan(arguments, size, *, positions=None, ring_only=False):
         groups=groups,
         ring_problems=ring_problems,
         ring_assignment=ring_assignment,
+        sircl_ep=sglang_uses_sircl_ep(arguments),
     )
 
 
@@ -479,17 +562,33 @@ def sglang_parallel_problems(arguments, size, *, positions=None, ring_only=False
     return problems
 
 
-def moe_a2a_problems(arguments):
-    """Why this MoE dispatch backend is not PyNccl's; empty when it is (``none`` or unset)."""
+def moe_a2a_problems(arguments, *, size=None, ring_only=False):
+    """Why this MoE dispatch backend cannot run on libsircl; empty for ``none`` or valid opt-in ``sircl``."""
     problems = []
-    for flag in ("--moe-a2a-backend", "--speculative-moe-a2a-backend"):
+    widths, parse_problems = _parse_sglang_widths(arguments)
+    for flag in SGLANG_MOE_A2A_FLAGS:
         backend = libsircl.argument(arguments, flag)
-        if backend is None or backend in SGLANG_MOE_A2A_BACKENDS:
+        if backend is None or backend == "none":
+            continue
+        if backend == SGLANG_SIRCL_EP_BACKEND:
+            if parse_problems:
+                continue
+            ep = widths["ep"]
+            if ep < SGLANG_EP_MIN_WORLD or ep > SGLANG_EP_MAX_WORLD:
+                problems.append(
+                    f"{flag} {backend} requires --ep-size between {SGLANG_EP_MIN_WORLD} and "
+                    f"{SGLANG_EP_MAX_WORLD} (got {ep}); use --moe-a2a-backend none for 1-2 rank EP"
+                )
+            elif ring_only and ep > SGLANG_EP_MIN_WORLD:
+                problems.append(
+                    f"{flag} {backend} with --ep-size {ep} requires all-to-all P2P channels and "
+                    "cannot run under --ring-only (LIBSIRCL_RING_ONLY=1 connects only ring neighbors)"
+                )
             continue
         problems.append(
             f"{flag} {backend} dispatches MoE tokens through a library the image does not carry "
             "(DeepEP's NVSHMEM, NIXL, Mooncake, MORI or FlashInfer symmetric memory); the plan runs "
-            "--moe-a2a-backend none, whose dispatch is PyNccl all-gathers and reduce-scatters")
+            "--moe-a2a-backend none (PyNccl all-gather/reduce-scatter) or opt-in --moe-a2a-backend sircl")
     return problems
 
 
@@ -502,7 +601,7 @@ def sglang_refusals(environment, arguments, *, size=None, positions=None, ring_o
     if environment.get("SGLANG_DISABLE_PYNCCL", "").lower() in ("1", "true", "yes"):
         problems.append("the image sets SGLANG_DISABLE_PYNCCL, which bypasses PyNccl")
     problems += sglang_parallel_problems(arguments, size, positions=positions, ring_only=ring_only)
-    problems += moe_a2a_problems(arguments)
+    problems += moe_a2a_problems(arguments, size=size, ring_only=ring_only)
     for flag in SGLANG_REFUSED_FLAGS:
         if any(item == flag or item.startswith(flag + "=") for item in arguments):
             problems.append(f"{flag} is not covered by libsircl stock-image SGLang plans")

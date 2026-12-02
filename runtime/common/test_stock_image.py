@@ -735,3 +735,70 @@ def test_explicit_engine_disambiguates_image_with_both_vllm_and_sglang():
     assert stock_image.preflight(image(), both, ["--served-model-name", "m"], size=2, engine="vllm") == []
 
 
+def test_sglang_opt_in_sircl_moe_a2a_backend_preflight_and_specs():
+    found = sglang_facts()
+    # Default (no --moe-a2a-backend sircl) leaves stock SGLang specs untouched.
+    stock_ranks, _ = specs("cycle", 4, [0, 1, 2, 3], found=found, arguments=["--ep-size", "4"])
+    assert "SIRCL_EP_ALL2ALL" not in stock_ranks[0].environment
+    assert "SIRCL_EP_LIB" not in stock_ranks[0].environment
+    assert "LIBSIRCL_P2P_CHANNELS" not in stock_ranks[0].environment
+    assert not any(m.target == stock_image.SGLANG_EP_ADAPTER_TARGET for m in stock_ranks[0].mounts)
+    assert not any(m.target == stock_image.ep_library_target("0.6.0") for m in stock_ranks[0].mounts)
+
+    # Valid opt-in --moe-a2a-backend sircl on 4-Spark and 8-Spark full rings passes preflight.
+    assert stock_image.preflight(
+        image(), found, ["--enable-ep-moe", "--ep-size", "4", "--moe-a2a-backend", "sircl"], size=4
+    ) == []
+    assert stock_image.preflight(
+        image(), found, ["--ep-size", "4", "--moe-a2a-backend=sircl"], size=8, ring_only=False
+    ) == []
+    assert stock_image.preflight(
+        image(), found, ["--ep-size", "8", "--moe-a2a-backend", "sircl"], size=8, ring_only=False
+    ) == []
+    assert stock_image.sglang_needs_p2p_channels(["--ep-size", "4", "--moe-a2a-backend", "sircl"]) is True
+    assert stock_image.sglang_needs_p2p_channels(["--ep-size", "4", "--moe-a2a-backend", "none"]) is False
+
+    # Refusals: ep < 3 (omitted or 2), ep > 8, and ep > 3 under --ring-only.
+    no_ep = stock_image.preflight(image(), found, ["--moe-a2a-backend", "sircl"], size=4)
+    assert any("--ep-size between 3 and 8" in p for p in no_ep), no_ep
+    ep2 = stock_image.preflight(image(), found, ["--ep-size", "2", "--moe-a2a-backend", "sircl"], size=4)
+    assert any("--ep-size between 3 and 8" in p for p in ep2), ep2
+    ring_only = stock_image.preflight(
+        image(), found, ["--ep-size", "4", "--moe-a2a-backend", "sircl"], size=4, ring_only=True
+    )
+    assert any("cannot run under --ring-only" in p for p in ring_only), ring_only
+
+    # Spec wiring: sets LIBSIRCL_P2P_CHANNELS=on, SIRCL_EP_ALL2ALL=1, SIRCL_EP_LIB, PYTHONPATH
+    # (bootstrap sitecustomize dir + adapter parent), mounts libsircl_ep.so and the Linux .deb
+    # adapter path read-only, and rewrites CLI --moe-a2a-backend sircl -> none.
+    assert stock_image.SGLANG_EP_ADAPTER_SOURCE == "/usr/lib/sparkring/integrations/sglang/libsircl_ep"
+    assert stock_image.ep_adapter_source(env={}) == "/usr/lib/sparkring/integrations/sglang/libsircl_ep"
+    assert stock_image.ep_adapter_source(
+        env={stock_image.SGLANG_EP_ADAPTER_SOURCE_ENV: "/opt/custom/libsircl_ep"}
+    ) == "/opt/custom/libsircl_ep"
+    sircl_ranks, _ = specs(
+        "cycle", 4, [0, 1, 2, 3], found=found,
+        arguments=["--enable-ep-moe", "--ep-size", "4", "--moe-a2a-backend", "sircl"],
+    )
+    for spec in sircl_ranks:
+        env = spec.environment
+        assert env["LIBSIRCL_P2P_CHANNELS"] == "on"
+        assert env["SIRCL_EP_ALL2ALL"] == "1"
+        assert env["SIRCL_EP_LIB"] == stock_image.ep_library_target("0.6.0")
+        assert env["PYTHONPATH"].split(":")[:2] == [
+            stock_image.SGLANG_EP_BOOTSTRAP_PYTHONPATH,
+            stock_image.SGLANG_EP_PYTHONPATH,
+        ]
+        mounts = {m.target: (m.source, m.read_only) for m in spec.mounts}
+        assert mounts[stock_image.ep_library_target("0.6.0")] == (
+            stock_image.ep_host_library_path(LIBRARY, "0.6.0"), True
+        )
+        assert mounts[stock_image.SGLANG_EP_ADAPTER_TARGET] == (
+            "/usr/lib/sparkring/integrations/sglang/libsircl_ep", True
+        )
+        cmd = list(spec.command)
+        assert cmd[cmd.index("--moe-a2a-backend") + 1] == "none"
+        assert "sircl" not in cmd
+
+
+
