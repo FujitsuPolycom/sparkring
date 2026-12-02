@@ -5,15 +5,10 @@ a drop-in `libnccl.so.2` library) and ConnectX-7 host fabric + launcher layer
 for accelerating **vLLM, SGLang, and custom PyTorch/NCCL workloads** across two
 to eight directly cabled NVIDIA DGX Sparks with no switch.
 
-> **Looking for a native inference engine instead of vLLM, SGLang, or custom
-> NCCL containers?** Check out
-> [Hyperflare](https://github.com/NVIDIA/hyperflare-inference). SparkRing
-> focuses on the switchless ring & chain RDMA fabric
-> ([`sparkring_fabric`](sparkring_fabric/README.md)), drop-in `libnccl.so.2`
-> ([`libsircl`](spark_transport/libsircl/README.md)), and multi-Spark cluster
-> stack for vLLM, SGLang, and PyTorch/NCCL workloads
-> ([compatibility matrix](COMPATIBILITY.md)). For a standalone stock-NCCL
-> network plugin, see [`net-sircl`](https://github.com/FujitsuPolycom/net-sircl).
+> **SparkRing & Companion Projects**
+> - **SparkRing (this repo):** Switchless ring & chain RDMA fabric ([`sparkring_fabric`](sparkring_fabric/README.md)), drop-in `libnccl.so.2` ([`libsircl`](spark_transport/libsircl/README.md)), and multi-Spark cluster stack for vLLM, SGLang, and PyTorch/NCCL ([compatibility matrix](COMPATIBILITY.md)).
+> - **[Hyperflare](https://github.com/NVIDIA/hyperflare-inference):** Standalone native inference engine if you don't want vLLM, SGLang, or custom NCCL containers.
+> - **[net-sircl](https://github.com/FujitsuPolycom/net-sircl):** Standalone NCCL network plugin if you only want stock NVIDIA NCCL over a switchless Spark fabric.
 
 One command cables, enrolls, and configures a pair, line, or ring of two to
 eight DGX Sparks over ConnectX-7, then deploys one model across all of them or
