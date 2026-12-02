@@ -69,7 +69,7 @@ default. Compose exports keep ``installer_image``'s default.
 """
 import re
 
-from runtime.common import installer_image, profiles
+from runtime.common import installer_image, profiles, recipe_source
 
 SCHEMA_V3 = "sparkring-installer-image/v3"
 LINES = ("kraken",)
@@ -225,38 +225,13 @@ def validate_v3(value, profile):
 
 
 # Checkpoints whose files only some vLLM builds read, by ``repository@revision``, with the pinned
-# vLLM builds (``sparkring_sircl.vllm.pins``) one of which the image's vLLM must match; the lock's
-# ``sircl.vllm_pins`` lists the builds an image matches. The CSF checkpoints of GLM-5.3-Flash and
-# Qwen3.8-Flash-Next and GLM-5.3 store their routed experts' block scales compressed, which the
-# nvfp4_csf quantization and loader of the kraken-beta build of 2026-10-07 read. That loader splits
-# Qwen's 640-channel expert width only into steps of 64 channels per rank, so it reads the Qwen
-# checkpoint on two Sparks and refuses it on four; it names GLM-5.3's family, glm53_744b_nvfp4, and
-# reads its NVFP4-CSF container layout. A derived checkpoint's selection names its base, so the
-# GLM-5.3 container's entry also gates its serving directory. The TP2/DCP2 prefill build
-# (sparkring-kraken-bc9ea774-tp2-dcp2-prefill) is the 2026-10-07 build with two files changed,
-# mhc_prefill_sharding.py and recurrent_prefill_checkpoint.py, which widen parallel-size allowlists
-# behind VLLM_GLM53_MHC_PREFILL_SHARD and VLLM_B12X_KDA_PREFILL_COALESCING (both off unless a profile
-# sets them; integrations/vllm/dcp2_prefill/README.md). Its CSF quantization and loader files are the
-# 2026-10-07 build's, so it reads every checkpoint that build reads.
-CHECKPOINT_BUILDS = {
-    "local-inference-lab/GLM-5.3-Flash-NVFP4-MXFP8-CSF-QAD@dec48abd33efa73c3bb7c95b74eee10cad34f9be":
-        ("sparkring-kraken-beta-20261007-bc9ea774", "sparkring-kraken-bc9ea774-tp2-dcp2-prefill"),
-    "local-inference-lab/Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD@dc5b8ab2fa14bc4fecd6886273b7ebc6095662e2":
-        ("sparkring-kraken-beta-20261007-bc9ea774", "sparkring-kraken-bc9ea774-tp2-dcp2-prefill"),
-    "local-inference-lab/GLM-5.3-NVFP4-CSF@a4d406932f2db96db8e852867c7939f448e0cd6f":
-        ("sparkring-kraken-beta-20261007-bc9ea774", "sparkring-kraken-bc9ea774-tp2-dcp2-prefill"),
-}
-
+# vLLM builds (``sparkring_sircl.vllm.pins``) one of which the image's vLLM must match; loaded from
+# the active recipe repository's ``recipes.json``.
+CHECKPOINT_BUILDS = recipe_source.LiveRecipeMap(lambda src: src.checkpoint_builds())
 
 # The status of a checkpoint in CHECKPOINT_BUILDS until an installation of it passes the installer's checks;
-# the plan states it (checkpoint_notice), because a profile installs such a checkpoint without --checkpoint on
-# an image that reads it. Remove an entry when a record shows an installation of that checkpoint that passed.
-CHECKPOINT_STATUS: dict[str, str] = {
-    "local-inference-lab/GLM-5.3-NVFP4-CSF@a4d406932f2db96db8e852867c7939f448e0cd6f":
-        "research-only: no installation of it has passed the installer's checks, and its first start settles "
-        "whether the online MXFP8 linears, the MTP draft's load-time quantization and glm53full_speedups' "
-        "column-split loading work through the nvfp4_csf loader (profiles/glm53-nvfp4-csf-tp8/README.md)",
-}
+# loaded from the active recipe repository's ``recipes.json``.
+CHECKPOINT_STATUS = recipe_source.LiveRecipeMap(lambda src: src.checkpoint_status())
 
 
 def checkpoint_notice(value, profile, card, *, preferred):
@@ -382,19 +357,28 @@ def plugin_problem(value, profile, environment=None):
             "vllm_plugins lists them")
 
 
-def prefill_source_problem(value, profile):
-    """Why the image of lock ``value`` cannot run a TP2/DCP2 variant (``installer_image.DCP_VARIANTS``), or None.
+def required_vllm_pins(profile, *, source=None):
+    """Pinned vLLM builds required by ``profile``, from ``recipes.json`` and ``config.json["requires"]["vllm_pins"]``."""
+    return recipe_source.as_source(source).required_vllm_pins(profile)
 
-    The variants run only on the vLLM build whose source admits mHC prefill row ownership and KDA prefill
-    coalescing at TP2/DCP2 (runtime/images/compositions/dcp2-prefill); only a v3 lock's ``sircl.vllm_pins``
-    records it.
+
+def prefill_source_problem(value, profile):
+    """Why the image of lock ``value`` lacks a required source-pinned vLLM build for ``profile``, or None.
+
+    Required pins come from the active recipe repository (``recipes.json["required_vllm_pins"]``
+    and per-profile ``config.json["requires"]["vllm_pins"]``); core enforces only the generic
+    constraint ``required_pins ∩ lock.sircl.vllm_pins != ∅``.
     """
-    build = "sparkring-kraken-bc9ea774-tp2-dcp2-prefill"
-    if profile in installer_image.DCP_VARIANTS and build not in ((sircl(value) or {}).get("vllm_pins") or []):
-        return (f"{profile} needs the source-pinned vLLM build {build}, which admits its prefill settings at "
-                f"TP2/DCP2; image {value.get('name')} does not record it. sparkring images --profile {profile} "
-                "lists the images that run it")
-    return None
+    required = required_vllm_pins(profile)
+    if not required:
+        return None
+    pins = set((sircl(value) or {}).get("vllm_pins") or ())
+    if set(required) & pins:
+        return None
+    needed = " or ".join(required)
+    return (f"{profile} needs the source-pinned vLLM build {needed}, which admits its prefill settings at "
+            f"TP2/DCP2; image {value.get('name')} does not record it. sparkring images --profile {profile} "
+            "lists the images that run it")
 
 
 def line(value):
@@ -423,7 +407,8 @@ def default_row(rows=None):
                   and not row["lock"]["archived"] and row["name"] in published]
     if candidates:
         return max(candidates, key=lambda row: row["name"])
-    return next(row for row in rows if row["path"] == installer_image.DEFAULT_LOCK)
+    fallback = installer_image.DEFAULT_LOCK
+    return next(row for row in rows if row["path"] == fallback)
 
 
 def default():

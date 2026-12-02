@@ -22,7 +22,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 
-from runtime.common import profiles
+from runtime.common import profiles, recipe_source
 from runtime.common.container_spec import Bind
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,68 +34,12 @@ PARENT_RECEIPT = "/opt/sparkring/receipts/external-base-installed.json"
 TOOLCHAIN_RECEIPT = "/opt/sparkring/toolchain/installed.json"
 SCHEMA_V1 = "sparkring-installer-image/v1"
 SCHEMA = "sparkring-installer-image/v2"
-# The v1/v2 adapter's fallback image. Its lock lists the profiles it admits;
-# public install, init and Compose defaults use image_lock.default() instead.
-DEFAULT_LOCK = ROOT / "runtime/releases/dev-20261004-kraken-cuda1342-nccl2323-status034/installer-image.json"
-RELEASES = ROOT / "runtime/releases"
-# GitHub release tag -> the installer image release that release published, so
-# that `--image 2026.10.0` selects the image its release notes name.
-RELEASE_TAGS = RELEASES / "installer-releases.json"
 RELEASE_TAGS_SCHEMA = "sparkring-installer-releases/v1"
 # What image layers provide that a deployment setting needs, such as the
 # shared-memory reader window that `--save-cpu` sets (``capabilities``).
 CAPABILITIES = "installer-capabilities.json"
 CAPABILITIES_SCHEMA = "sparkring-installer-capabilities/v1"
 RELEASE_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,127}")
-# The Qwen3.8-Flash-Next profiles, the only profiles a v1 lock can name.
-QWEN = ("qwen38-flash-next-tp2", "qwen38-flash-next-qad-tp4")
-# Profiles whose checkpoints use the Qwen3.8-Flash-Next (Qwen4Exp) architecture,
-# including derivatives of other publishers. They run the image's Qwen collective
-# features and HC modes, which admission requires and ``adapt`` configures.
-QWEN4_EXP_PREPARED = (*QWEN, "swift15-qwen38-flash-next-tp2", "swift15-qwen38-flash-next-tp4")
-SUPPORTED = (*QWEN4_EXP_PREPARED, "deepseek-v41-flash-tp4", "glm53-flash-nvfp4-spark-tp2",
-             "glm53-flash-nvfp4-spark-tp4", "mimo-v26-flash-mopd-tp2", "mimo-v26-flash-mopd-tp4")
-# Opt-in SparkCache installer profiles pin their checkpoint and isolated root.
-# Only an image lock that explicitly lists a variant admits it. GLM CRC32
-# uses installer-sparkcache-8abbe9da67b8; Qwen requires the recurrent-topology
-# runtime in installer-sparkcache-3daf882e358b, which also serves GLM CRC32.
-# DeepSeek V4.1 requires installer-sparkcache-4a17f1f5198e, which also admits
-# GLM CRC32 and both Qwen variants; release 2026.10.5's image is that
-# composition's build, so its published lock lists those five variants. The
-# earlier GLM IDs retain gab86b70, which no published lock lists.
-SPARKCACHE_CRC32_VARIANTS = ("glm53-flash-nvfp4-sparkcache-crc32-tp2", "glm53-flash-nvfp4-sparkcache-crc32-tp4")
-QWEN_SPARKCACHE_VARIANTS = ("qwen38-flash-next-csf-sparkcache-tp2",
-                           "qwen38-flash-next-step5500-sparkcache-tp4")
-DEEPSEEK_SPARKCACHE_VARIANTS = ("deepseek-v41-flash-sparkcache-tp4",)
-SPARKCACHE_VARIANTS = ("glm53-flash-nvfp4-sparkcache-tp2", "glm53-flash-nvfp4-sparkcache-tp4",
-                      *SPARKCACHE_CRC32_VARIANTS, *QWEN_SPARKCACHE_VARIANTS, *DEEPSEEK_SPARKCACHE_VARIANTS)
-# Research-only variants of the GLM-5.3-Flash pair profile that serve the CSF checkpoint with
-# decode-context parallelism above 1. They run only on an image whose vLLM is the TP2/DCP2 prefill build,
-# which reads CSF; only an image lock v3 records that build (sircl.vllm_pins), and the installer refuses
-# the variants on any other lock (image_lock.prefill_source_problem, image_lock.checkpoint_problem). A
-# published release's lock may list them; `sparkring images --profile` names the images that run them.
-DCP_VARIANTS = ("glm53-flash-nvfp4-spark-tp2-dcp2",)
-# SparkCache variants that a published release's lock lists, release 2026.10.5's; like the DCP
-# variants, `sparkring images --profile` names the images that run them.
-LISTED_SPARKCACHE_VARIANTS = (*SPARKCACHE_CRC32_VARIANTS, *QWEN_SPARKCACHE_VARIANTS, *DEEPSEEK_SPARKCACHE_VARIANTS)
-# Installer profiles that no image lock of this package lists; every image of the package refuses them.
-UNLISTED = tuple(profile for profile in SPARKCACHE_VARIANTS if profile not in LISTED_SPARKCACHE_VARIANTS)
-# Installer profiles outside the profile list of the shared installer images: only the lock of an image
-# built for them lists them. They have no Compose exports; `sparkring install` renders them through the
-# Compose adapter on such a lock.
-NOT_SHARED = (*UNLISTED, *LISTED_SPARKCACHE_VARIANTS, *DCP_VARIANTS)
-SUPPORTED = (*SUPPORTED, *NOT_SHARED)
-# Installer profiles that only an image carrying SIRCL ring sessions runs (an image lock v3,
-# runtime/common/image_lock.py): the research-only profiles whose ranks reach each other through
-# relays (profiles.relayed_research). A lock's profile list may name them beside SUPPORTED; only
-# image_lock admits a lock that does. They are read from profiles.RESEARCH_CATALOG, which no
-# Compose label hashes, so adding one changes no Compose export.
-_RELAYED = profiles.relayed_research()
-SIRCL_ONLY = tuple(_RELAYED)
-# A relayed research profile runs the Qwen3.8-Flash-Next architecture when its configuration selects
-# the Qwen HC prefill mode, which ``adapt`` and admission configure as for QWEN4_EXP_PREPARED.
-QWEN4_EXP = (*QWEN4_EXP_PREPARED, *QWEN_SPARKCACHE_VARIANTS, *(profile for profile, path in _RELAYED.items()
-                                    if "VLLM_QWEN3_8_HC_PREFILL_MODE" in profiles.read_json(path)["environment"]))
 # A v2 lock may also list IDs in profiles.REPLACED, so that the locks of other
 # releases in runtime/releases keep validating; ``for_profile`` refuses those IDs
 # and names the catalog profile that replaces each.
@@ -118,21 +62,69 @@ COMMON = {"schema", "name", "image_id", "image_reference", "parent_receipt_sha25
 # checks can reserve what this image needs instead of a generic allowance.
 FIELDS = {SCHEMA_V1: COMMON | {"profile"}, SCHEMA: COMMON | {"profiles", "image_bytes", "download_bytes"}}
 
+_GROUP_ATTRS = {
+    "QWEN": "qwen_v1",
+    "QWEN4_EXP_PREPARED": "qwen4_exp_prepared",
+    "SPARKCACHE_CRC32_VARIANTS": "sparkcache_crc32_variants",
+    "QWEN_SPARKCACHE_VARIANTS": "qwen_sparkcache_variants",
+    "DEEPSEEK_SPARKCACHE_VARIANTS": "deepseek_sparkcache_variants",
+    "SPARKCACHE_VARIANTS": "sparkcache_variants",
+    "DCP_VARIANTS": "dcp_variants",
+    "LISTED_SPARKCACHE_VARIANTS": "listed_sparkcache_variants",
+    "UNLISTED": "unlisted",
+    "NOT_SHARED": "not_shared",
+    "SUPPORTED": "supported",
+    "SIRCL_ONLY": "sircl_only",
+    "QWEN4_EXP": "qwen4_exp",
+}
+
+
+def _groups(source=None):
+    return recipe_source.as_source(source).installer_profile_groups()
+
+
+def releases_dir(source=None):
+    """The active recipe repository's ``runtime/releases`` directory."""
+    return recipe_source.as_source(source).releases_dir()
+
+
+def default_lock_path(source=None):
+    """The fallback installer image lock declared by the active recipe repository."""
+    return recipe_source.as_source(source).default_fallback_lock()
+
+
+def release_tags_path(source=None):
+    """The active recipe repository's ``runtime/releases/installer-releases.json`` path."""
+    return releases_dir(source) / "installer-releases.json"
+
+
+def __getattr__(name):
+    if name == "DEFAULT_LOCK":
+        return default_lock_path()
+    if name == "RELEASES":
+        return releases_dir()
+    if name == "RELEASE_TAGS":
+        return release_tags_path()
+    if name in _GROUP_ATTRS:
+        return _groups()[_GROUP_ATTRS[name]]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 def profiles_of(value):
     return (value["profile"],) if value["schema"] == SCHEMA_V1 else tuple(value["profiles"])
 
 
 def validate(value, profile):
+    groups = _groups()
     if not isinstance(value, dict) or value.get("schema") not in FIELDS or set(value) != FIELDS[value["schema"]]:
         raise ValueError("Expected a complete sparkring-installer-image/v1 or /v2 lock")
     if value["schema"] == SCHEMA_V1:
-        if profile not in QWEN or value["profile"] != profile:
+        if profile not in groups["qwen_v1"] or value["profile"] != profile:
             raise ValueError("A v1 image lock must select the exact supported Qwen profile without SparkCache")
     else:
         listed = value["profiles"]
         if (not isinstance(listed, list) or not listed or listed != sorted(set(listed))
-                or not set(listed) <= set(SUPPORTED) | set(SIRCL_ONLY) | set(profiles.REPLACED)):
+                or not set(listed) <= set(groups["supported"]) | set(groups["sircl_only"]) | set(profiles.REPLACED)):
             raise ValueError("A v2 image lock lists sorted, distinct, supported installer profiles")
         if profile not in listed:
             raise ValueError(f"{profile} is not admitted on image lock {value['name']}")
@@ -156,7 +148,10 @@ def validate(value, profile):
 
 
 def default_lock():
-    return json.loads(DEFAULT_LOCK.read_text(encoding="utf-8"))
+    path = default_lock_path()
+    if path is None or not path.is_file():
+        raise ValueError("No fallback installer image lock is configured in recipes.json")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def for_profile(profile, explicit=None):
@@ -182,9 +177,10 @@ def for_profile(profile, explicit=None):
 
 def release_tags():
     """GitHub release tag -> installer image release name, from installer-releases.json."""
-    document = json.loads(RELEASE_TAGS.read_text(encoding="utf-8"))
+    path = release_tags_path()
+    document = json.loads(path.read_text(encoding="utf-8"))
     if document.get("schema") != RELEASE_TAGS_SCHEMA or not isinstance(document.get("releases"), dict):
-        raise ValueError(f"{RELEASE_TAGS} is not a {RELEASE_TAGS_SCHEMA} document")
+        raise ValueError(f"{path} is not a {RELEASE_TAGS_SCHEMA} document")
     return dict(document["releases"])
 
 
@@ -194,17 +190,22 @@ def capability_records(root=None):
     ``added_by`` maps each image release whose own layer adds the capability
     to the repository file that describes that layer.
     """
-    root = ROOT if root is None else Path(root)
-    path = root / "runtime" / "releases" / CAPABILITIES
+    source = recipe_source.as_source(root)
+    releases = source.releases_dir()
+    path = releases / CAPABILITIES
     document = json.loads(path.read_text(encoding="utf-8"))
     if set(document) != {"schema", "capabilities"} or document["schema"] != CAPABILITIES_SCHEMA:
         raise ValueError(f"{path} is not a {CAPABILITIES_SCHEMA} document")
     for name, row in document["capabilities"].items():
-        if (not isinstance(row, dict) or set(row) != {"summary", "added_by"} or not isinstance(row["added_by"], dict)
-                or any(not (root / "runtime" / "releases" / release / "release.json").is_file()
-                       or not isinstance(layer, str) or not (root / layer).is_file()
-                       for release, layer in row["added_by"].items())):
+        if not isinstance(row, dict) or set(row) != {"summary", "added_by"} or not isinstance(row["added_by"], dict):
             raise ValueError(f"{path}: {name} needs a summary and the existing releases whose layers add it")
+        for release, layer in row["added_by"].items():
+            if not (releases / release / "release.json").is_file() or not isinstance(layer, str):
+                raise ValueError(f"{path}: {name} needs a summary and the existing releases whose layers add it")
+            try:
+                source.resolve_path(layer, prefer="recipes")
+            except ValueError:
+                raise ValueError(f"{path}: {name} needs a summary and the existing releases whose layers add it") from None
     return document["capabilities"]
 
 
@@ -217,14 +218,17 @@ def capabilities(name, root=None):
     and a derived image keeps its parent's layers. A release this package does
     not record, such as a development lock's, has none.
     """
-    root = ROOT if root is None else Path(root)
-    records = capability_records(root)
+    source = recipe_source.as_source(root)
+    releases = source.releases_dir()
+    if root is None and not (releases / CAPABILITIES).is_file():
+        return ()
+    records = capability_records(source)
     found, seen = set(), set()
     while isinstance(name, str) and RELEASE_NAME.fullmatch(name) and name not in seen:
         seen.add(name)
         found.update(capability for capability, row in records.items() if name in row["added_by"])
         try:
-            publication = json.loads((root / "runtime" / "releases" / name / "publication.json").read_text(encoding="utf-8"))
+            publication = json.loads((releases / name / "publication.json").read_text(encoding="utf-8"))
             name = publication["derivation"]["parent_release"]
         except (OSError, ValueError, KeyError, TypeError):
             break
@@ -243,14 +247,15 @@ def catalog():
     published = {}
     for tag, name in release_tags().items():
         published.setdefault(name, []).append(tag)
+    fallback = default_lock_path()
     rows = []
-    for path in RELEASES.glob("*/installer-image.json"):
+    for path in releases_dir().glob("*/installer-image.json"):
         value = json.loads(path.read_text(encoding="utf-8"))
         if "@sha256:" not in str(value.get("image_reference", "")):
             continue
         name = path.parent.name
         rows.append({"name": name, "path": path, "lock": value, "tags": sorted(published.get(name, [])),
-                     "default": path == DEFAULT_LOCK})
+                     "default": path == fallback})
     rows.sort(key=lambda row: row["name"], reverse=True)
     return sorted(rows, key=lambda row: not row["default"])
 
@@ -356,7 +361,7 @@ def adapt(spec, value, *, binding, source_root, profile=None):
         environment["VLLM_PLUGINS"] += ",sparkring_stats"
         stats_mounts = (Bind(stats_root, "/run/sparkring/stats"),)
     environment.setdefault(TOOL_CHOICE_CONTRACT, "1")
-    if profile in QWEN4_EXP:
+    if profile in _groups()["qwen4_exp"]:
         environment["VLLM_QWEN3_8_FLASH_NEXT_HC_TP"] = qwen_recipe(environment)[0]["projection_tp"]
     if len(spec.command) < 2 or spec.command[1] != "serve":
         raise ValueError("External image adapter requires a canonical vLLM serve command")
@@ -410,7 +415,7 @@ def admit(value, *, run, profile=None, nodes=None, environment=None):
             or capabilities.get("transport_manifest_sha256") != value["transport_manifest_sha256"]
             or capabilities.get("runtime_status", {}).get("version") != value["status_version"]):
         raise ValueError("External software receipt does not satisfy this runtime contract")
-    if profile in QWEN4_EXP:
+    if profile in _groups()["qwen4_exp"]:
         # The profile selects its HC mode and feature bundles; the image receipt
         # declares which modes each node count supports.
         hc_mode, required_features = qwen_recipe(environment if environment is not None else profile_environment(profile))

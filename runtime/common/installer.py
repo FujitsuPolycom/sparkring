@@ -14,27 +14,53 @@ import uuid
 import zipfile
 
 from runtime.common import (atomic_io, compose, derived_checkpoint, distribution, engine_adapter, fabric_layout,
-                            installer_image, process_lock, profiles, serving, setup, stock_image, tp2)
+                            installer_image, process_lock, profiles, recipe_source, serving, setup, stock_image, tp2)
 from scripts import deploy_engine
 
-ROOT = profiles.ROOT
-# Profiles offered by `sparkring install`, `sparkring models` and `init --model`. Those of
-# installer_image.SUPPORTED need an image lock that lists them (image_lock.for_profile);
-# those of installer_image.SIRCL_ONLY run only on an image whose lock (v3) carries SIRCL.
-DEFAULTS = {
-    ("glm53", 2): "glm53-flash-nvfp4-spark-tp2",
-    ("glm53", 4): "glm53-flash-nvfp4-spark-tp4",
-    ("mimo26", 2): "mimo-v26-flash-mopd-tp2",
-    ("mimo26", 4): "mimo-v26-flash-mopd-tp4",
-    ("qwen38", 2): "qwen38-flash-next-tp2",
-    ("qwen38", 4): "qwen38-flash-next-qad-tp4",
-}
-INSTALLABLE = frozenset((*installer_image.SUPPORTED, *installer_image.SIRCL_ONLY))
-# Profiles on their published per-release images. Saved deployments of these
-# still validate and roll back, but new installations use INSTALLABLE only.
-GLM_LEGACY = {2: "glm53-flash-spark-tp2-dcp1-sparkcache", 4: "glm53-flash-spark-tp4-dcp1-sparkcache"}
-GLM_NO_CACHE = {2: "glm53-flash-spark-tp2-dcp1-nocache", 4: "glm53-flash-spark-tp4-dcp1-nocache"}
-SUPPORTED = frozenset((*INSTALLABLE, *GLM_LEGACY.values(), *GLM_NO_CACHE.values(), *compose.SUPPORTED))
+_DEFAULT_ROOT = profiles.ROOT
+ROOT = _DEFAULT_ROOT
+LOCK_SCHEMA_V1 = "sparkring-install-lock/v1"
+LOCK_SCHEMA_V2 = "sparkring-install-lock/v2"
+RECIPE_SNAPSHOT_NAME = "recipe-snapshot.tar.gz"
+_RECIPE_SOURCE_REQUIRED = frozenset({"mode", "tree_sha256"})
+_RECIPE_SOURCE_ALLOWED = _RECIPE_SOURCE_REQUIRED | {"repo", "ref", "revision", "snapshot_sha256"}
+
+
+def _source(root=None):
+    if root is not None:
+        return recipe_source.as_source(root)
+    return recipe_source.current()
+
+
+def _defaults(source=None):
+    return _source(source).defaults()
+
+
+def _legacy_backend(group, source=None):
+    return _source(source).legacy_backends().get(group, {})
+
+
+def _installable():
+    return frozenset((*installer_image.SUPPORTED, *installer_image.SIRCL_ONLY))
+
+
+def _supported():
+    return frozenset((*_installable(), *_legacy_backend("glm_legacy").values(),
+                      *_legacy_backend("glm_no_cache").values(), *compose.SUPPORTED))
+
+
+def __getattr__(name):
+    if name == "DEFAULTS":
+        return _defaults()
+    if name == "GLM_LEGACY":
+        return _legacy_backend("glm_legacy")
+    if name == "GLM_NO_CACHE":
+        return _legacy_backend("glm_no_cache")
+    if name == "INSTALLABLE":
+        return _installable()
+    if name == "SUPPORTED":
+        return _supported()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def write(path, value):
@@ -59,7 +85,7 @@ def address(value):
     return str(parsed)
 
 
-def checkpoint_contract(card):
+def checkpoint_contract(card, *, root=None):
     """The pinned model (repository, revision, config.json and index SHA-256) of the card's checkpoint.
 
     A derived checkpoint's entry (runtime/common/derived_checkpoint.py) has two:
@@ -67,9 +93,10 @@ def checkpoint_contract(card):
     acquires first, gets the base entry's model, and the derived checkpoint's
     own card (derived_checkpoint.view) the entry's model.
     """
-    source, _ = profiles.load(card["profile"])
-    model = profiles.resolve(card["profile"])["model"]
-    configuration = profiles.read_json(profiles.local_path(source["configuration"]["path"]))
+    src = _source(root)
+    source, _ = profiles.load(card["profile"], src)
+    model = profiles.resolve(card["profile"], root=src)["model"]
+    configuration = profiles.read_json(profiles.local_path(source["configuration"]["path"], src))
     if source["configuration"]["format"] == "release-profile":
         model = configuration["target_variants"][card["target_variant"]]
     elif card.get("target_variant") and "checkpoints" in configuration:
@@ -127,8 +154,9 @@ def checkpoint_pins(card, *, root=None):
     every digest well formed, the index and weights are required files, and
     `optional` names only pinned files. `root` selects another checkout.
     """
+    src = _source(root)
     relative = f"profiles/checkpoints/{_checkpoint_slug(card)}/{card['model_revision']}.json"
-    path = Path(root if root is not None else ROOT) / relative
+    path = src.recipes_root / relative
     if not path.is_file():
         raise ValueError(f"No pin manifest {relative}; generate it with scripts/pin_checkpoint.py")
     pins = profiles.read_json(path)
@@ -167,7 +195,8 @@ def checkpoint_pins(card, *, root=None):
     check(isinstance(pins["index"], str) and pins["index"] in required, "index must be a required file")
     check(pins["weights"] and set(pins["weights"]) <= required, "weights must name at least one file, all required")
     check("config.json" in required, "config.json must be a required file")
-    contract = checkpoint_contract(card)
+    contract_source = src if (src.recipes_root / src.catalog_rel()).is_file() else recipe_source.current()
+    contract = checkpoint_contract(card, root=contract_source)
     check(files["config.json"]["sha256"] == contract.get("config_sha256"),
           "config.json differs from the profile's checkpoint contract")
     check(files[pins["index"]]["sha256"] == contract.get("index_sha256"),
@@ -322,7 +351,115 @@ def site_document(raw, card, revision, *, transport=None):
 
 
 def backend(card):
-    return "glm-managed" if card["profile"] in (GLM_LEGACY[4], GLM_NO_CACHE[4]) else "compose"
+    legacy_4 = (_legacy_backend("glm_legacy").get(4), _legacy_backend("glm_no_cache").get(4))
+    return "glm-managed" if card["profile"] in legacy_4 else "compose"
+
+
+def _validate_recipe_source_meta(meta):
+    if not isinstance(meta, dict) or not _RECIPE_SOURCE_REQUIRED <= set(meta) <= _RECIPE_SOURCE_ALLOWED:
+        raise ValueError("Lock recipe_source must record mode and tree_sha256 (and optional repo, ref, revision, snapshot_sha256)")
+    if not isinstance(meta["mode"], str) or not meta["mode"]:
+        raise ValueError("Lock recipe_source.mode must be a nonempty string")
+    if not isinstance(meta["tree_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", meta["tree_sha256"]):
+        raise ValueError("Lock recipe_source.tree_sha256 must be a 64-character lowercase hex SHA-256")
+    for field in ("repo", "ref", "revision"):
+        if field in meta and (not isinstance(meta[field], str) or not meta[field]):
+            raise ValueError(f"Lock recipe_source.{field} must be a nonempty string")
+    if "snapshot_sha256" in meta and (not isinstance(meta["snapshot_sha256"], str)
+                                      or not re.fullmatch(r"[0-9a-f]{64}", meta["snapshot_sha256"])):
+        raise ValueError("Lock recipe_source.snapshot_sha256 must be a 64-character lowercase hex SHA-256")
+    return dict(meta)
+
+
+def referenced_recipe_files(profile, variant=None, image_runtime=None, *, source=None):
+    """Relative paths under ``recipes_root`` required to replay a deployment of ``profile``."""
+    src = _source(source)
+    files = set()
+    for rel in (
+        recipe_source.MANIFEST_NAME,
+        src.catalog_rel(),
+        src.research_catalog_rel(),
+        "profiles/thinking.json",
+        "profiles/research-thinking.json",
+        "profiles/storage-planning.json",
+        "runtime/releases/installer-releases.json",
+        f"runtime/releases/{installer_image.CAPABILITIES}",
+    ):
+        if (src.recipes_root / rel).is_file():
+            files.add(rel)
+    metadata, release = profiles.load(profile, src)
+    files.add(f"profiles/{profile}/profile.json")
+    files.add(metadata["release"])
+    files.add(metadata["configuration"]["path"])
+    for item in release["inputs"]:
+        files.add(item["path"])
+    if (src.recipes_root / metadata["guide"]).is_file():
+        files.add(metadata["guide"])
+    card = setup.selection(profile, variant, root=src)
+    base_pin_rel = f"profiles/checkpoints/{_checkpoint_slug(card)}/{card['model_revision']}.json"
+    if (src.recipes_root / base_pin_rel).is_file():
+        files.add(base_pin_rel)
+    derived = derived_checkpoint.model_of(card, root=src)
+    if derived is not None:
+        manifest_file = derived_checkpoint.manifest_path(derived, src)
+        if manifest_file.is_file():
+            files.add(manifest_file.relative_to(src.recipes_root).as_posix())
+            manifest = profiles.read_json(manifest_file)
+            recipe_rel = manifest.get("recipe", {}).get("path")
+            if isinstance(recipe_rel, str) and (src.recipes_root / recipe_rel).is_file():
+                files.add(recipe_rel)
+            donor = manifest.get("donor")
+            if isinstance(donor, dict):
+                donor_rel = f"profiles/checkpoints/{derived_checkpoint.slug(donor['repository'])}/{donor['revision']}.json"
+                if (src.recipes_root / donor_rel).is_file():
+                    files.add(donor_rel)
+    if isinstance(image_runtime, dict) and image_runtime.get("name"):
+        rel_dir = f"runtime/releases/{image_runtime['name']}"
+        for name in ("installer-image.json", "publication.json", "release.json"):
+            candidate = f"{rel_dir}/{name}"
+            if (src.recipes_root / candidate).is_file():
+                files.add(candidate)
+    fallback = installer_image.default_lock_path(src)
+    if fallback is not None and fallback.is_file() and fallback.is_relative_to(src.recipes_root):
+        files.add(fallback.relative_to(src.recipes_root).as_posix())
+    overrides_path = src.experimental_overrides_path()
+    if overrides_path is not None and overrides_path.is_file() and overrides_path.is_relative_to(src.recipes_root):
+        files.add(overrides_path.relative_to(src.recipes_root).as_posix())
+    return sorted(files)
+
+
+def _snapshot_overrides(profile, *, source):
+    """Project catalog files and manifest profile groups so a single-profile snapshot replays standalone."""
+    src = _source(source)
+    overrides = {}
+    main_rel = src.catalog_rel()
+    research_rel = src.research_catalog_rel()
+    research_entries = profiles.research_catalog(src)
+    in_research = profile in research_entries
+    row = [{"id": profile, "path": f"profiles/{profile}/profile.json"}]
+    overrides[main_rel] = compose.encoded({
+        "schema": profiles.CATALOG_SCHEMA,
+        "profiles": [] if in_research else row,
+    }).encode("utf-8")
+    if in_research or (src.recipes_root / research_rel).is_file():
+        overrides[research_rel] = compose.encoded({
+            "schema": profiles.CATALOG_SCHEMA,
+            "profiles": row if in_research else [],
+        }).encode("utf-8")
+    manifest = dict(src.manifest())
+    if manifest:
+        groups = src.installer_profile_groups()
+        declared = dict(manifest.get("installer_profiles") or {})
+        declared.setdefault("shared", list(groups["shared"]))
+        declared.setdefault("sircl_only", list(groups["sircl_only"]))
+        declared.setdefault("qwen_v1", list(groups["qwen_v1"]))
+        declared.setdefault("qwen4_exp_prepared", list(groups["qwen4_exp_prepared"]))
+        declared.setdefault("dcp_variants", list(groups["dcp_variants"]))
+        declared.setdefault("compose_toolchain_tp2", list(groups["compose_toolchain"]))
+        declared.setdefault("compose_toolchain_tp4", list(groups["compose_toolchain_tp4"]))
+        manifest["installer_profiles"] = declared
+        overrides[recipe_source.MANIFEST_NAME] = compose.encoded(manifest).encode("utf-8")
+    return overrides
 
 
 def adapter_of(lock):
@@ -336,16 +473,18 @@ def engine_of(lock):
 
 
 def make_lock(profile, raw_site, revision, bundle_sha256, variant=None, *, image_runtime=None, settings=None,
-              transport=None, engine=None):
+              transport=None, engine=None, recipe_source_meta=None):
     """The deployment lock of one request.
 
     ``transport`` is the ``transport`` section of a deployment on SIRCL ring
     sessions (``runtime/common/transport.py``, ``section``); a lock without
     one runs on the prepared transport of its image, as every lock made
     before the section existed does. ``engine`` optionally pins the
-    ``EngineAdapter`` name (``vllm``, ``sglang``, ``generic``).
+    ``EngineAdapter`` name (``vllm``, ``sglang``, ``generic``). Passing
+    ``recipe_source_meta`` produces an additive ``sparkring-install-lock/v2``
+    lock carrying external recipe provenance while keeping v1 locks unchanged.
     """
-    if profile not in SUPPORTED:
+    if profile not in _supported():
         raise ValueError(f"The installer does not deploy {profile}; 'sparkring models' marks the profiles it installs, "
                          "and other profiles use their own guides")
     if not re.fullmatch(r"[0-9a-f]{40}", revision) or not re.fullmatch(r"[0-9a-f]{64}", bundle_sha256):
@@ -361,9 +500,12 @@ def make_lock(profile, raw_site, revision, bundle_sha256, variant=None, *, image
     settings = serving.effective(profile, settings, card["target_variant"])
     if settings and selected_backend != "compose":
         raise ValueError("Serving settings apply to Compose deployments; this profile's backend is " + selected_backend)
-    value = {"schema": "sparkring-install-lock/v1", "selection": card, "site": site,
+    schema_id = LOCK_SCHEMA_V2 if recipe_source_meta is not None else LOCK_SCHEMA_V1
+    value = {"schema": schema_id, "selection": card, "site": site,
              "site_input": raw_site, "source_revision": revision, "bundle_sha256": bundle_sha256,
              "backend": selected_backend}
+    if recipe_source_meta is not None:
+        value["recipe_source"] = _validate_recipe_source_meta(recipe_source_meta)
     if engine is not None:
         value["engine"] = engine_adapter.get_engine_adapter(engine).name
     if image_runtime is not None:
@@ -490,9 +632,15 @@ def validate(lock):
         if compose.digest(compose.encoded(candidate)) != lock.get("id"):
             raise ValueError("Stock deployment lock changed; regenerate the deployment plan")
         return lock
+    if lock.get("schema") not in (LOCK_SCHEMA_V1, LOCK_SCHEMA_V2):
+        raise ValueError(f"Unsupported deployment lock schema: {lock.get('schema')}")
+    recipe_meta = lock.get("recipe_source") if lock.get("schema") == LOCK_SCHEMA_V2 else None
+    if lock.get("schema") == LOCK_SCHEMA_V2 and recipe_meta is None:
+        raise ValueError("A sparkring-install-lock/v2 lock requires a recipe_source section")
     expected = make_lock(lock["selection"]["profile"], lock["site_input"], lock["source_revision"],
                          lock["bundle_sha256"], lock["selection"]["target_variant"], image_runtime=lock.get("image_runtime"),
-                         settings=lock.get("serving"), transport=lock.get("transport"), engine=lock.get("engine"))
+                         settings=lock.get("serving"), transport=lock.get("transport"), engine=lock.get("engine"),
+                         recipe_source_meta=recipe_meta)
     if expected != lock:
         raise ValueError("Deployment lock or its profile/release inputs changed; initialize a new deployment")
     return lock
@@ -504,6 +652,13 @@ def load(directory):
     if lock.get("schema") != "sparkring-stock-lock/v1":
         if hashlib.sha256((directory / "source.bundle").read_bytes()).hexdigest() != lock["bundle_sha256"]:
             raise ValueError("Source bundle differs from the deployment lock")
+        snapshot_sha = (lock.get("recipe_source") or {}).get("snapshot_sha256")
+        if snapshot_sha is not None:
+            snapshot_path = directory / RECIPE_SNAPSHOT_NAME
+            if snapshot_path.is_symlink() or not snapshot_path.is_file():
+                raise ValueError("Recipe snapshot is missing or a symlink")
+            if hashlib.sha256(snapshot_path.read_bytes()).hexdigest() != snapshot_sha:
+                raise ValueError("Recipe snapshot differs from the deployment lock")
     return lock
 
 
@@ -512,9 +667,16 @@ def init(directory, profile, raw_site, *, variant=None, image_runtime=None, sett
     if directory.exists():
         raise ValueError("Deployment directory already exists; use up/status or choose a new directory")
     # Validate user inputs before creating artifacts.
+    src = _source()
     revision = distribution.identity(ROOT)
+    external_recipes = not src.is_in_repo
+    provisional_recipe_meta = None
+    ref_files = None
+    if external_recipes:
+        ref_files = referenced_recipe_files(profile, variant, image_runtime, source=src)
+        provisional_recipe_meta = src.metadata_record(ref_files, snapshot_sha256="0" * 64)
     provisional = make_lock(profile, raw_site, revision, "0" * 64, variant, image_runtime=image_runtime, settings=settings,
-                            transport=transport)
+                            transport=transport, recipe_source_meta=provisional_recipe_meta)
     if transport is not None:
         # Renders every rank with SIRCL, which refuses a profile setting its sessions cannot carry.
         specifications(provisional)
@@ -530,8 +692,17 @@ def init(directory, profile, raw_site, *, variant=None, image_runtime=None, sett
     directory.mkdir(parents=True, mode=0o700)
     bundle = directory / "source.bundle"
     distribution.bundle(ROOT, bundle)
+    recipe_meta = None
+    if external_recipes and ref_files is not None:
+        snapshot_sha = src.snapshot(
+            ref_files,
+            directory / RECIPE_SNAPSHOT_NAME,
+            overrides=_snapshot_overrides(profile, source=src),
+        )
+        recipe_meta = src.metadata_record(ref_files, snapshot_sha256=snapshot_sha)
     lock = make_lock(profile, raw_site, revision, hashlib.sha256(bundle.read_bytes()).hexdigest(), variant,
-                     image_runtime=image_runtime, settings=settings, transport=transport)
+                     image_runtime=image_runtime, settings=settings, transport=transport,
+                     recipe_source_meta=recipe_meta)
     write(directory / "site.json", raw_site)
     write(directory / "deployment.lock.json", lock)
     if lock["backend"] == "compose":
@@ -1052,6 +1223,10 @@ def export(directory, output, *, share=False):
             if not share:
                 archive.write(Path(directory) / "source.bundle", "source.bundle")
                 files["source.bundle"] = ""
+                snapshot_path = Path(directory) / RECIPE_SNAPSHOT_NAME
+                if snapshot_path.is_file():
+                    archive.write(snapshot_path, RECIPE_SNAPSHOT_NAME)
+                    files[RECIPE_SNAPSHOT_NAME] = ""
 
     atomic_io.atomic_write_stream(output, _write_archive, mode=0o600, exclusive=True)
     return {"path": str(output), "shareable_template": share, "files": sorted(files)}

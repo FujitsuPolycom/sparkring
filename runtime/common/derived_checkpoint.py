@@ -68,11 +68,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 import posixpath
 import re
 
-from runtime.common import profiles
+from runtime.common import profiles, recipe_source
 
 SCHEMA = "sparkring-derived-checkpoint/v1"
 RECORD_SCHEMA = "sparkring-derivation/v1"
@@ -124,7 +124,8 @@ def slug(repository):
 
 def manifest_path(model, root=None):
     """The manifest of derived ``model`` (``repository``, ``revision``)."""
-    return Path(root if root is not None else profiles.ROOT) / "profiles/checkpoints" / slug(
+    recipes_root = recipe_source.as_source(root).recipes_root
+    return recipes_root / "profiles/checkpoints" / slug(
         model["repository"]) / (model["revision"] + ".json")
 
 
@@ -184,15 +185,16 @@ def listed(profiles_ids=None, *, root=None):
     ``profiles_ids`` defaults to the profiles ``sparkring install`` offers, those
     that only SIRCL ring sessions run included.
     """
+    source = recipe_source.as_source(root)
     if profiles_ids is None:
         from runtime.common import installer_image
-        profiles_ids = (*installer_image.SUPPORTED, *installer_image.SIRCL_ONLY)
+        with recipe_source.use(source):
+            profiles_ids = (*installer_image.SUPPORTED, *installer_image.SIRCL_ONLY)
     found = {}
     for profile_id in sorted(profiles_ids):
         try:
-            metadata, _ = profiles.load(profile_id, Path(root if root is not None else profiles.ROOT))
-            configuration = profiles.read_json(profiles.local_path(metadata["configuration"]["path"],
-                                                                   Path(root if root is not None else profiles.ROOT)))
+            metadata, _ = profiles.load(profile_id, source)
+            configuration = profiles.read_json(profiles.local_path(metadata["configuration"]["path"], source))
         except (OSError, ValueError, KeyError, TypeError):
             continue
         table = configuration.get("checkpoints") or {}
@@ -241,8 +243,8 @@ def base_card(card, *, root=None):
 
 
 def _configuration(card, root):
-    return profiles.read_json(profiles.local_path(card["configuration"], Path(root if root is not None
-                                                                               else profiles.ROOT)))
+    source = recipe_source.as_source(root)
+    return profiles.read_json(profiles.local_path(card["configuration"], source))
 
 
 def model_of(card, *, root=None):
@@ -265,16 +267,17 @@ def load(card, *, root=None):
     repository and revision may be the base's (``runtime.common.setup.selection``)
     or the derived checkpoint's (``view``).
     """
-    root = Path(root if root is not None else profiles.ROOT)
-    configuration = _configuration(card, root)
+    source = recipe_source.as_source(root)
+    recipes_root = source.recipes_root
+    configuration = _configuration(card, source)
     derived = entry(configuration, card.get("target_variant"))
     if derived is None:
         return None
     table = configuration["checkpoints"]
     model = table[card["target_variant"]]["model"]
-    path = manifest_path(model, root)
+    path = manifest_path(model, source)
     if not path.is_file():
-        raise ValueError(f"No manifest {path.relative_to(root).as_posix()} for derived checkpoint "
+        raise ValueError(f"No manifest {path.relative_to(recipes_root).as_posix()} for derived checkpoint "
                          f"{card['target_variant']}")
     manifest = profiles.read_json(path)
     from runtime.common import installer
@@ -282,9 +285,9 @@ def load(card, *, root=None):
     if "donor" in derived:
         donor = installer.checkpoint_pins({**card, "model_repository": table[derived["donor"]]["model"]["repository"],
                                            "model_revision": table[derived["donor"]]["model"]["revision"],
-                                           "target_variant": derived["donor"]}, root=root)
-    check(manifest, model, installer.checkpoint_pins(base_card(card, root=root), root=root), donor, root=root,
-          name=path.relative_to(root).as_posix())
+                                           "target_variant": derived["donor"]}, root=source)
+    check(manifest, model, installer.checkpoint_pins(base_card(card, root=source), root=source), donor, root=source,
+          name=path.relative_to(recipes_root).as_posix())
     return manifest
 
 
@@ -296,7 +299,7 @@ def check(manifest, model, base_pins, donor_pins, *, root=None, name="the derive
     entries, ``donor_pins`` None for an entry without a donor. Each refusal
     names the manifest and the field or file.
     """
-    root = Path(root if root is not None else profiles.ROOT)
+    source = recipe_source.as_source(root)
 
     def require(condition, reason):
         if not condition:
@@ -324,8 +327,9 @@ def check(manifest, model, base_pins, donor_pins, *, root=None, name="the derive
                 and set(donor["files"]) <= donor_required, "donor files must be sorted, distinct required donor files")
     recipe = manifest["recipe"]
     require(isinstance(recipe, dict) and set(recipe) == {"path", "sha256"} and isinstance(recipe["path"], str)
-            and recipe["path"].startswith("runtime/"), "recipe holds the path of a module below runtime/ and its sha256")
-    recipe_file = profiles.local_path(recipe["path"], root)
+            and recipe["path"].startswith(("runtime/", "derivations/")),
+            "recipe holds the path of a module below runtime/ or derivations/ and its sha256")
+    recipe_file = source.resolve_path(recipe["path"], prefer="recipes")
     require(hashlib.sha256(recipe_file.read_bytes()).hexdigest() == recipe["sha256"],
             f"{recipe['path']} differs from the pinned recipe")
     expected = identity(manifest["base"], donor, recipe)

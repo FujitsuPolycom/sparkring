@@ -1,5 +1,6 @@
 """Check concrete repository contracts without running hosts, builds or model code."""
 from __future__ import annotations
+import argparse
 import ast
 import hashlib
 from pathlib import Path
@@ -7,9 +8,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runtime.common.profiles import ROOT, catalog, load, local_path, read_json, resolve  # noqa: E402
-from scripts.generate_profiles import generate  # noqa: E402
-from scripts import generate_enhancements  # noqa: E402
+from runtime.common.profiles import ROOT, local_path, read_json  # noqa: E402
+from scripts import validate_recipes  # noqa: E402
 
 
 def validate_locked_profile_assets(root=ROOT):
@@ -100,18 +100,26 @@ def validate_artifacts(root=ROOT):
             raise ValueError(f'{relative}: model/checkpoint or credential bundle is not a repository source')
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", nargs="?", type=Path, default=ROOT, help="repository root to validate")
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
     try:
-        for id in catalog():
-            load(id)
-            resolve(id)
-        generated = generate(check=True)
-        enhancements = generate_enhancements.generate(check=True)
-        locked_assets = validate_locked_profile_assets()
-        imports = validate_imports()
-        builders = validate_build_contracts()
-        validate_artifacts()
-        print(f'Validated {len(catalog())} profiles, {generated} exports, {enhancements} catalogued enhancements, {locked_assets} locked profile assets, {imports} Python sources and {builders} builders')
+        summary = validate_recipes.validate_all(root, core_root=root, check_generated=True)
+        fixture_dir = root / "runtime/common/fixtures/recipe_repo"
+        fixture_profiles = 0
+        if fixture_dir.is_dir():
+            fixture_summary = validate_recipes.validate_all(fixture_dir, core_root=root, check_generated=False)
+            fixture_profiles = fixture_summary["profiles"]
+        imports = validate_imports(root)
+        builders = validate_build_contracts(root) if (root / "runtime/images/builders.json").is_file() else 0
+        validate_artifacts(root)
+        print(
+            f"Validated {summary['profiles']} profiles (+{fixture_profiles} fixture), "
+            f"{summary['generated']} exports, {summary['enhancements']} catalogued enhancements, "
+            f"{summary['locked_assets']} locked profile assets, {imports} Python sources and {builders} builders"
+        )
     except (ValueError, OSError, KeyError, SyntaxError) as error:
         print(error, file=sys.stderr)
         return 1

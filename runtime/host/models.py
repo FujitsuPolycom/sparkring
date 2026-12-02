@@ -3,7 +3,7 @@ import argparse
 import json
 import sys
 
-from runtime.common import installer, profiles, serving, toolchain_profiles, thinking
+from runtime.common import installer, profiles, recipe_source, serving, toolchain_profiles, thinking
 from runtime.common.profile_aliases import ALIASES, canonical  # noqa: F401 (ALIASES is part of this module's interface)
 from runtime.host import colour
 
@@ -91,9 +91,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="sparkring models", parents=[colour.parser()])
     parser.add_argument("action", nargs="?", choices=("list",), default="list")
     parser.add_argument("--json", action="store_true")
+    recipe_source.add_recipes_dir_argument(parser)
     args = parser.parse_args(argv)
     colour.set_mode(args.color)
-    rows = catalog()
+    with recipe_source.use(args.recipes_dir):
+        rows = catalog()
     if args.json:
         print(json.dumps(rows, indent=2))
     else:

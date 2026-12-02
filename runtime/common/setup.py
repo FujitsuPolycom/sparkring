@@ -13,24 +13,25 @@ import shlex
 import shutil
 import sys
 
-from runtime.common import derived_checkpoint, profiles
+from runtime.common import derived_checkpoint, profiles, recipe_source
 
 GIB = 1024 ** 3
 
 
-def selection(profile_id, variant=None, root=profiles.ROOT):
-    resolved = profiles.resolve(profile_id, root=root)
-    definition, release = profiles.load(profile_id, root)
+def selection(profile_id, variant=None, root=None):
+    source_obj = recipe_source.as_source(root)
+    resolved = profiles.resolve(profile_id, root=source_obj)
+    definition, release = profiles.load(profile_id, source_obj)
     publication_path = Path(definition["release"]).parent / "publication.json"
     if publication_path.as_posix() not in {item["path"] for item in release["inputs"]}:
         raise ValueError("This profile has no pinned publication; follow its own guide")
-    publication = profiles.read_json(profiles.local_path(publication_path.as_posix(), root))
+    publication = profiles.read_json(profiles.local_path(publication_path.as_posix(), source_obj))
     if (publication.get("image_reference") != release["image"]
             or publication.get("platform") != "linux/arm64"
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", publication.get("image_id", ""))):
         raise ValueError("Publication does not match the selected ARM64 release")
     model = resolved["model"]
-    source = profiles.read_json(profiles.local_path(definition["configuration"]["path"], root))
+    source = profiles.read_json(profiles.local_path(definition["configuration"]["path"], source_obj))
     variants = source.get("target_variants", {})
     checkpoints = source.get("checkpoints", {})
     if checkpoints:
@@ -100,7 +101,7 @@ def existing_directory(value):
     return path, ancestor
 
 
-def pinned_checkpoint_bytes(card, root=profiles.ROOT):
+def pinned_checkpoint_bytes(card, root=None):
     """Bytes that writing the card's checkpoint on an empty filesystem needs, from its pin manifest, or None.
 
     The figure is the checkpoint plan's (``checkpoint_plan.required_space``):
@@ -112,16 +113,17 @@ def pinned_checkpoint_bytes(card, root=profiles.ROOT):
     ``profiles/checkpoints/<owner>--<name>/<revision>.json`` is absent or does
     not pin the card's repository and revision with positive sizes.
     """
-    sizes = _pinned_sizes(card["model_repository"], card["model_revision"], root)
+    recipes_root = recipe_source.as_source(root).recipes_root
+    sizes = _pinned_sizes(card["model_repository"], card["model_revision"], recipes_root)
     if sizes is None:
         return None
     try:
-        derived = derived_checkpoint.model_of(card, root=root)
+        derived = derived_checkpoint.model_of(card, root=recipes_root)
         if derived is not None:
-            manifest = profiles.read_json(derived_checkpoint.manifest_path(derived, root))
+            manifest = profiles.read_json(derived_checkpoint.manifest_path(derived, recipes_root))
             sizes += list(derived_checkpoint.files_of(manifest, "recipe").values())
             if manifest["donor"] is not None:
-                donor = _pinned_sizes(manifest["donor"]["repository"], manifest["donor"]["revision"], root,
+                donor = _pinned_sizes(manifest["donor"]["repository"], manifest["donor"]["revision"], recipes_root,
                                       by_name=True)
                 sizes += [donor[name] for name in manifest["donor"]["files"]]
     except (OSError, ValueError, KeyError, TypeError):
@@ -152,7 +154,7 @@ def _pinned_sizes(repository, revision, root, *, by_name=False):
 
 
 def storage_plan(card, *, model_path, cache_path, docker_path, reuse_model=False,
-                 reuse_image=False, root=profiles.ROOT, disk_usage=shutil.disk_usage,
+                 reuse_image=False, root=None, disk_usage=shutil.disk_usage,
                  device_id=lambda path: path.stat().st_dev):
     """Sum additional allocations on shared filesystems, without writing files.
 
@@ -168,7 +170,8 @@ def storage_plan(card, *, model_path, cache_path, docker_path, reuse_model=False
     are planning assumptions, not proof of existing asset identity.
     """
     from runtime.host import checkpoint_plan, install_space
-    policy = profiles.read_json(root / "profiles/storage-planning.json")
+    recipes_root = recipe_source.as_source(root).recipes_root
+    policy = profiles.read_json(recipes_root / "profiles/storage-planning.json")
     if policy.get("schema") != "sparkring-storage-planning/v2":
         raise ValueError("Unsupported storage planning policy")
     model_gib = policy["checkpoint_allowance_gib"].get(card["model_repository"])
@@ -176,7 +179,7 @@ def storage_plan(card, *, model_path, cache_path, docker_path, reuse_model=False
     if (any(type(value) is not int or value <= 0 for value in (image_gib, cache_gib))
             or not (model_gib is None or (type(model_gib) is int and model_gib > 0))):
         raise ValueError("Storage allowances must be positive integer GiB")
-    pinned = pinned_checkpoint_bytes(card, root)
+    pinned = pinned_checkpoint_bytes(card, recipes_root)
     if pinned is None and model_gib is None:
         raise ValueError("No storage allowance for this checkpoint; follow its guide")
     if reuse_model:
@@ -235,6 +238,7 @@ def main(argv=None):
     for command in (show, storage):
         command.add_argument("profile")
         command.add_argument("--variant", choices=("nvfp4-spark", "nvfp4-qad"))
+        recipe_source.add_recipes_dir_argument(command)
     show.add_argument("--format", choices=("text", "json", "shell"), default="text")
     for name in ("model", "cache", "docker"):
         storage.add_argument(f"--{name}-path", required=True)
@@ -243,32 +247,33 @@ def main(argv=None):
     storage.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
-        card = selection(args.profile, args.variant)
-        if args.action == "show":
-            if args.format == "json":
-                print(json.dumps(card, indent=2))
-            elif args.format == "shell":
-                print(shell_selection(card))
+        with recipe_source.use(args.recipes_dir):
+            card = selection(args.profile, args.variant)
+            if args.action == "show":
+                if args.format == "json":
+                    print(json.dumps(card, indent=2))
+                elif args.format == "shell":
+                    print(shell_selection(card))
+                else:
+                    for key, value in card.items():
+                        if key != "schema":
+                            print(f"{key}: {value}")
+                return 0
+            report = storage_plan(card, model_path=args.model_path, cache_path=args.cache_path,
+                                  docker_path=args.docker_path, reuse_model=args.reuse_model,
+                                  reuse_image=args.reuse_image)
+            if args.json:
+                print(json.dumps(report, indent=2))
             else:
-                for key, value in card.items():
-                    if key != "schema":
-                        print(f"{key}: {value}")
-            return 0
-        report = storage_plan(card, model_path=args.model_path, cache_path=args.cache_path,
-                              docker_path=args.docker_path, reuse_model=args.reuse_model,
-                              reuse_image=args.reuse_image)
-        if args.json:
-            print(json.dumps(report, indent=2))
-        else:
-            for group in report["filesystems"]:
-                print(f"{'PASS' if group['passed'] else 'FAIL'} {group['probe_path']}: "
-                      f"{group['free_bytes'] / GIB:.1f} GiB free; "
-                      f"{group['required_bytes'] / GIB:.1f} GiB additional allowance")
-                for destination in group["destinations"]:
-                    print(f"  {destination['role']}: {destination['path']} "
-                          f"({destination['additional_gib']} GiB: {destination['basis']})")
-            print(report["scope"])
-        return 0 if report["passed"] else 1
+                for group in report["filesystems"]:
+                    print(f"{'PASS' if group['passed'] else 'FAIL'} {group['probe_path']}: "
+                          f"{group['free_bytes'] / GIB:.1f} GiB free; "
+                          f"{group['required_bytes'] / GIB:.1f} GiB additional allowance")
+                    for destination in group["destinations"]:
+                        print(f"  {destination['role']}: {destination['path']} "
+                              f"({destination['additional_gib']} GiB: {destination['basis']})")
+                print(report["scope"])
+            return 0 if report["passed"] else 1
     except (ValueError, KeyError, TypeError, OSError) as error:
         print(f"SETUP ERROR: {error}", file=sys.stderr)
         return 2

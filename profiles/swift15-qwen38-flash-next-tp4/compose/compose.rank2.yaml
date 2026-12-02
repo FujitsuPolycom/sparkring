@@ -177,7 +177,7 @@ services:
       VLLM_WORKER_MULTIPROC_METHOD: spawn
       XDG_CACHE_HOME: /cache/swift15-qwen38-flash-next-f625053225d4-3ff0520224f2
     labels:
-      io.sparkring.deployment: 9b2ffc4ca0636cdc7c81792fe07dfd1b9c918f5c5ebcb0c82f27cb552f6aefdb
+      io.sparkring.deployment: ffd1a066f99e1f0698c1fe05bceff9f61855ba4ef5a75c74b319c35c5cce22f9
       io.sparkring.rank: '2'
     network_mode: host
     ipc: host

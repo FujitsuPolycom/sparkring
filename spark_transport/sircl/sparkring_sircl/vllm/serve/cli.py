@@ -834,7 +834,12 @@ def groups_from_args(args: argparse.Namespace, size: int, tensor_parallel: int) 
 
 def contexts_from_args(args: argparse.Namespace, *, run: Runner = default_runner) -> list[Context]:
     site = ServeSite.load(args.site)
-    profile = profile_mod.load(args.repository, args.profile)
+    profile = profile_mod.load(
+        args.repository,
+        args.profile,
+        recipes_dir=getattr(args, "recipes_dir", None),
+        core_root=getattr(args, "core_root", None),
+    )
     groups = groups_from_args(args, site.site.size, profile.tensor_parallel)
     used = [position for group in groups for position in group]
     model_path, model_paths = plan_mod.split_paths(args.model_path or [], used, "--model-path")
@@ -875,7 +880,12 @@ def parser() -> argparse.ArgumentParser:
     for name in COMMANDS:
         command = sub.add_parser(name)
         command.add_argument("--site", required=True, type=Path, help="site description (sircl-ring-site/v1)")
-        command.add_argument("--repository", required=True, type=Path, help="SparkRing repository checkout")
+        command.add_argument("--repository", type=Path, default=None,
+                             help="SparkRing repository checkout (used for both recipes and core assets when --recipes-dir/--core-root are unset)")
+        command.add_argument("--recipes-dir", type=Path, default=None,
+                             help="SparkRing recipes directory holding profiles/ and runtime/releases/ (overrides --repository for recipe assets)")
+        command.add_argument("--core-root", type=Path, default=None,
+                             help="SparkRing core checkout holding runtime/common/loader-seccomp.json (defaults to --repository or installed package)")
         command.add_argument("--profile", default=profile_mod.DEFAULT_PROFILE)
         command.add_argument("--positions", help="ring positions of ranks 0..N-1, consecutive along the ring: "
                              "0-3, 7,0,1,2 or 7-2 (default: the first N Sparks)")

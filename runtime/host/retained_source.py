@@ -2,12 +2,13 @@
 import hashlib
 import inspect
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-from runtime.common import distribution, installer, process_lock
+from runtime.common import distribution, installer, process_lock, recipe_source
 
 
 def _mirror_operation_log(progress, path):
@@ -125,14 +126,35 @@ def review(directory, operation, *, cache, run=subprocess.run):
     return apply(directory, "review-" + operation, cache=cache, run=run)
 
 
+def checkout_recipes(directory, cache):
+    """Extract and verify ``recipe-snapshot.tar.gz`` when ``deployment.lock.json`` records one, else None."""
+    directory = Path(directory).resolve()
+    lock = installer.read(directory / "deployment.lock.json")
+    snapshot_sha = (lock.get("recipe_source") or {}).get("snapshot_sha256")
+    if not snapshot_sha:
+        return None
+    if not re.fullmatch(r"[0-9a-f]{64}", snapshot_sha):
+        raise ValueError("Retained deployment lacks a valid recipe snapshot digest")
+    recipes_cache = Path(cache) / "recipes"
+    target = recipes_cache / snapshot_sha
+    with process_lock.hold(recipes_cache / (snapshot_sha + ".lock"), wait=True):
+        if target.exists():
+            if any(p.is_symlink() for p in (target, *target.parents)):
+                raise ValueError("Retained recipe snapshot path contains a symlink")
+            return target
+        return recipe_source.extract_snapshot(directory / installer.RECIPE_SNAPSHOT_NAME, snapshot_sha, target)
+
+
 def apply(directory, operation, *, cache, run=subprocess.run):
     if operation not in ("prepare", "up", "down", "verify", "status", "saved-status", "review-up", "review-down",
                          "transport"):
         raise ValueError("Unsupported retained deployment operation")
     directory = Path(directory).resolve()
     lock = installer.read(directory / "deployment.lock.json")
+    snapshot_dir = checkout_recipes(directory, cache)
     if lock["source_revision"] == distribution.identity(installer.ROOT):
-        return _operation(directory, operation)
+        with recipe_source.use(snapshot_dir):
+            return _operation(directory, operation)
     source = checkout(directory, cache, run=run)
     from runtime.host import progress
     own_log = str(progress.operation_log()) if progress._operation_id else ""
@@ -157,6 +179,9 @@ with contextlib.redirect_stdout(sys.stderr):
     result=_operation(sys.argv[2],sys.argv[3])
 print(json.dumps(result))
 """
+    env = None
+    if snapshot_dir is not None:
+        env = {**os.environ, recipe_source.ENV_VAR: str(snapshot_dir)}
     result = run([sys.executable, "-I", "-B", "-c", code, str(source), str(directory), operation, own_log],
-                 stdout=subprocess.PIPE, text=True, check=True)
+                 stdout=subprocess.PIPE, text=True, check=True, **({"env": env} if env is not None else {}))
     return json.loads(result.stdout)

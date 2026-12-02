@@ -33,12 +33,14 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 
-from runtime.common import sparkcache
+from runtime.common import recipe_source, sparkcache
 from runtime.common.container_spec import Bind
 
-EXPERIMENTAL_OVERRIDES_PATH = Path(__file__).resolve().with_name("experimental-overrides.json")
+_DEFAULT_EXPERIMENTAL_OVERRIDES_PATH = Path(__file__).resolve().with_name("experimental-overrides.json")
+EXPERIMENTAL_OVERRIDES_PATH = _DEFAULT_EXPERIMENTAL_OVERRIDES_PATH
 EXPERIMENTAL_OVERRIDES_SCHEMA = "sparkring-experimental-overrides/v1"
-RELEASES_ROOT = Path(__file__).resolve().parents[2] / "runtime" / "releases"
+_DEFAULT_RELEASES_ROOT = Path(__file__).resolve().parents[2] / "runtime" / "releases"
+RELEASES_ROOT = _DEFAULT_RELEASES_ROOT
 
 # name: (vLLM flag, key in the flag's JSON value or None, value multiplier, minimum, help)
 SETTINGS = {
@@ -103,35 +105,11 @@ EP_FAST_LOADER_ENV = "SPARKRING_EP_FAST_LOADER"
 EXPERT_LOADER_PLUGINS = ("b12x_loader",)
 ALLOW_UNVALIDATED_KV_CACHE = "allow_unvalidated_kv_cache"
 ALLOW_UNVALIDATED_KV_CACHE_ENV = "SPARKRING_ALLOW_UNVALIDATED_KV_CACHE"
-# The libsircl link geometry and Leg-2 decode tuning of the row-owned
-# expert-parallel deployment on ring 4-7: a 1 MiB link slot and 1 MiB pieces
-# for grouped all-gather, reduce-scatter and all-reduce; a 256 KiB one-shot
-# ceiling (eliminating ~290K decode twoshot phases caused by 64 KiB); a 64 KiB
-# forwarding chunk; P-core progress thread pinning (CPU 9 on GB10); W4A8 shared
-# input quantization across experts; text-only MoE padding skip; and 4 OpenMP
-# threads. The 1 MiB link geometry raised cold-prefill medians of seven samples
-# by 5.6%, 9.7% and 11.5% at 16K, 64K and 128K tokens, and the Leg-2 decode
-# tuning (paired with the plugin's Triton expert-ID remap, router padding skip,
-# and EP grouped routing) raised 15-cell coding-matrix throughput by +9.0% on
-# Coding Peak (76.0 -> 82.8 tok/s median, 84.2 -> 91.6 max), +7.9% to +11.6% at
-# C=2, and +9.3% to +11.9% at C=4 (+13.8% to +15.2% steps/s) while keeping
-# prefill at 6.4-6.8 ktok/s and 18.5 GiB KV headroom at 256K
-# (performance/records/deepseek-v41-flash/row-owned-tp4-ep4-libsircl-20261121.md).
-# A 16,384-token prefill batch on top of it measured 0.8 to 5.1 points higher
-# but cost 10 to 17% of decode at one, four and sixteen requests, so the batch
-# stays the profile's 8,192.
-EXPERT_PARALLEL_LINK = {
-    "SIRCL_ONESHOT_MAX_BYTES": "262144",
-    "SIRCL_LINK_SLOT_BYTES": "1048576",
-    "SIRCL_GATHER_LINK_CHUNK_BYTES": "1048576",
-    "SIRCL_REDUCE_LINK_CHUNK_BYTES": "1048576",
-    "SIRCL_SCATTER_LINK_CHUNK_BYTES": "1048576",
-    "SIRCL_FORWARD_CHUNK_BYTES": "65536",
-    "SIRCL_PROGRESS_CPU": "9",
-    "B12X_DYNAMIC_W4A8_SHARE_INPUT": "1",
-    "VLLM_MOE_SKIP_PADDING": "1",
-    "OMP_NUM_THREADS": "4",
-}
+# Link geometry and decode tuning for paired row-owned expert-parallel deployments,
+# loaded dynamically from the active recipe repository's ``recipes.json`` (``expert_parallel.link_env``).
+EXPERT_PARALLEL_LINK = recipe_source.LiveRecipeMap(
+    lambda src: dict(src.expert_parallel_config().get("link_env") or {})
+)
 
 
 @functools.lru_cache(maxsize=8)
@@ -142,12 +120,25 @@ def _load_experimental_overrides(path_str: str, mtime_ns: int, size: int):
     return document["overrides"]
 
 
+def _experimental_overrides_path():
+    if EXPERIMENTAL_OVERRIDES_PATH != _DEFAULT_EXPERIMENTAL_OVERRIDES_PATH:
+        return EXPERIMENTAL_OVERRIDES_PATH
+    return recipe_source.current().experimental_overrides_path()
+
+
+def _releases_root():
+    if RELEASES_ROOT != _DEFAULT_RELEASES_ROOT:
+        return RELEASES_ROOT
+    return recipe_source.current().releases_dir()
+
+
 def experimental_overrides():
     """Return the declarative map of experimental profile overrides (cached by mtime/size)."""
-    if not EXPERIMENTAL_OVERRIDES_PATH.is_file():
+    path = _experimental_overrides_path()
+    if path is None or not path.is_file():
         return {}
-    stat = EXPERIMENTAL_OVERRIDES_PATH.stat()
-    return _load_experimental_overrides(str(EXPERIMENTAL_OVERRIDES_PATH), stat.st_mtime_ns, stat.st_size)
+    stat = path.stat()
+    return _load_experimental_overrides(str(path), stat.st_mtime_ns, stat.st_size)
 
 
 def experimental_override(name):
@@ -245,7 +236,7 @@ SWITCHES = {
     "save_cpu": ("SPARKRING_SHM_BUSY_LOOP_S", "0.002",
                  "let vLLM's waiting processes sleep between decode steps: less CPU use, about 1 to 2 percent slower decode"),
 }
-INSTALL_SWITCHES = _install_switches()
+INSTALL_SWITCHES = recipe_source.LiveRecipeMap(lambda _src: _install_switches())
 # The installer image capability (installer_image.capabilities) that each
 # switch needs: on an image without it, the switch's variable would change nothing.
 NEEDS = {"save_cpu": "shm_reader_window"}
@@ -304,7 +295,7 @@ def profile_defaults(configuration, *, root=None):
     values = normalized(values)
     if values:
         from runtime.common import thinking
-        record = (thinking.for_model(configuration["model"], root=root or thinking.ROOT)
+        record = (thinking.for_model(configuration["model"], root=root)
                   if configuration.get("image_extension") == "toolchain" else None)
         thinking.arguments(record, values, configuration.get("served_model_name", "profile"))
     return values
@@ -313,15 +304,15 @@ def profile_defaults(configuration, *, root=None):
 def defaults(profile, checkpoint=None, *, root=None):
     """The validated CHOICES defaults of a catalog profile's selected checkpoint."""
     from runtime.common import profiles, toolchain_profiles
-    root = root or profiles.ROOT
-    source = profiles.read_json(profiles.catalog(root)[profile])["configuration"]
-    if source["format"] != "serving-profile":
+    source = recipe_source.as_source(root)
+    cfg_meta = profiles.read_json(profiles.catalog(source)[profile])["configuration"]
+    if cfg_meta["format"] != "serving-profile":
         return {}
-    configuration = profiles.read_json(profiles.local_path(source["path"], root))
+    configuration = profiles.read_json(profiles.local_path(cfg_meta["path"], source))
     if "serving_defaults" not in configuration:
         return {}
     configuration = toolchain_profiles.checkpoint_settings(configuration, checkpoint)
-    return profile_defaults(configuration, root=root)
+    return profile_defaults(configuration, root=source)
 
 
 def effective(profile, settings=None, checkpoint=None, *, root=None):
@@ -410,12 +401,13 @@ def _release_lock_for(image):
     image_id = image.get("image_id")
     if not isinstance(image_id, str):
         return None
+    releases_root = _releases_root()
     candidates = []
     name = image.get("name")
     if isinstance(name, str) and _RELEASE_NAME.fullmatch(name):
-        candidates.append(RELEASES_ROOT / name / "installer-image.json")
-    if RELEASES_ROOT.is_dir():
-        candidates.extend(sorted(RELEASES_ROOT.glob("*/installer-image.json")))
+        candidates.append(releases_root / name / "installer-image.json")
+    if releases_root.is_dir():
+        candidates.extend(sorted(releases_root.glob("*/installer-image.json")))
     seen = set()
     for path in candidates:
         if path in seen or not path.is_file():
@@ -434,10 +426,11 @@ def _ancestor_image_ids(image):
     """Set of ``image_id`` values of ``image`` and its checked-in derivation ancestors."""
     if not isinstance(image, dict) or not isinstance(image.get("image_id"), str):
         return set()
+    releases_root = _releases_root()
     ids = {image["image_id"]}
     full = _release_lock_for(image)
     name = (full or image).get("name")
-    directory = RELEASES_ROOT / name if isinstance(name, str) and _RELEASE_NAME.fullmatch(name) else None
+    directory = releases_root / name if isinstance(name, str) and _RELEASE_NAME.fullmatch(name) else None
     if directory is not None and not (directory / "publication.json").is_file():
         directory = None
     depth = 0
@@ -451,7 +444,7 @@ def _ancestor_image_ids(image):
         if (not isinstance(parent, str) or not _RELEASE_NAME.fullmatch(parent)
                 or not isinstance(parent_id, str) or parent_id in ids):
             break
-        parent_dir = RELEASES_ROOT / parent
+        parent_dir = releases_root / parent
         try:
             parent_lock = json.loads((parent_dir / "installer-image.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -728,7 +721,7 @@ def template_defaults(command, record, chosen, profile):
     return tuple(command)
 
 
-def container(spec, settings, *, rank, model=None, source_root=None):
+def container(spec, settings, *, rank, model=None, source_root=None, recipe_root=None):
     """Rank ``rank``'s container specification ``spec`` with the settings applied.
 
     Each setting replaces its vLLM flag's value in the command (``apply``; only
@@ -791,8 +784,13 @@ def container(spec, settings, *, rank, model=None, source_root=None):
             python_path = env.get("PYTHONPATH", "/opt/sparkring/toolchain/python:/opt/sparkring/addons/python")
             env["PYTHONPATH"] = f"{pythonpath_prefix}:{python_path}"
         source = PurePosixPath(source_root)
+        recipes = PurePosixPath(recipe_root) if recipe_root is not None else source
         extra_mounts = tuple(
-            Bind(str(source / mount["source"]), mount["target"], bool(mount.get("read_only", True)))
+            Bind(
+                str((recipes if mount.get("origin") == "recipes" else source) / mount["source"]),
+                mount["target"],
+                bool(mount.get("read_only", True)),
+            )
             for mount in (entry.get("mounts") or ())
         )
         mounts = (*mounts, *extra_mounts)

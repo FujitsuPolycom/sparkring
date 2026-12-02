@@ -1,0 +1,1 @@
+{"schema":"sparkring-storage-planning/v2","image_allowance_gib":30,"compile_cache_allowance_gib":8,"checkpoint_allowance_gib":{"fixture-org/fixture-model":10}}

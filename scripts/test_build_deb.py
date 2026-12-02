@@ -292,10 +292,17 @@ def test_default_build_stages_slim_runtime_manifest_and_excludes_performance_and
     with tarfile.open(source, "w") as tar:
         tar.add(ROOT / "packaging/debian", arcname="packaging/debian")
         for name, data in (
+            ("recipes.json", b'{"schema": "sparkring-recipe-repo/v1"}\n'),
             ("runtime/common/example.py", b"# runtime code\n"),
+            ("runtime/common/test_example.py", b"# unit test\n"),
+            ("scripts/example_test.py", b"# suffix test\n"),
+            ("spark_transport/conftest.py", b"# pytest conftest\n"),
+            ("spark_transport/tests/test_probe.py", b"# tests dir\n"),
+            ("spark_transport/sircl/tests/helpers.py", b"# nested tests dir\n"),
             ("spark_transport/libsircl/README.md", b"# libsircl\n"),
             ("profiles/catalog.json", b"{}\n"),
             ("runtime/releases/installer-releases.json", b"{}\n"),
+            ("runtime/releases/installer-capabilities.json", b"{}\n"),
             ("runtime/releases/dev-20261016/installer-image.json", b"{}\n"),
             ("runtime/releases/shared-2026.09.3/sources/vllm.patch", b"historical patch\n"),
             ("runtime/releases/glm53-dflash-sircl-overlay/overlay.tar.gz", b"gzblob"),
@@ -336,24 +343,36 @@ def test_default_build_stages_slim_runtime_manifest_and_excludes_performance_and
     assert "bundle_sha256" not in slim["record"]
     assert slim["verified"]["revision"] == "a" * 40
     slim_files = set(slim["record"]["files"])
+    assert "recipes.json" in slim_files
     assert "runtime/common/example.py" in slim_files
     assert "spark_transport/libsircl/README.md" in slim_files
     assert "profiles/catalog.json" in slim_files
     assert "runtime/releases/installer-releases.json" in slim_files
+    assert "runtime/releases/installer-capabilities.json" in slim_files
     assert "runtime/releases/dev-20261016/installer-image.json" in slim_files
+    assert "runtime/common/test_example.py" not in slim_files
+    assert "scripts/example_test.py" not in slim_files
+    assert "spark_transport/conftest.py" not in slim_files
+    assert "spark_transport/tests/test_probe.py" not in slim_files
+    assert "spark_transport/sircl/tests/helpers.py" not in slim_files
     assert "performance/records/big-dump.json" not in slim_files
     assert "runtime/releases/shared-2026.09.3/sources/vllm.patch" not in slim_files
     assert "runtime/releases/glm53-dflash-sircl-overlay/overlay.tar.gz" not in slim_files
     assert "runtime/sparkring/sbom.spdx.json.gz" not in slim_files
     assert "docs/architecture/overview.md" not in slim_files
 
-    # Opt-in --include-source-bundle: retains full archive (including performance/) and source.bundle.
+    # Opt-in --include-source-bundle: retains full archive (including tests and performance/) and source.bundle.
     full = run_build(True, tmp_path / "dist-full")
     assert full["bundle_called"] is True
     assert full["has_bundle"] is True
     assert full["record"]["bundle_sha256"] == sha(b"git-bundle-bytes")
     assert full["verified"]["revision"] == "a" * 40
     full_files = set(full["record"]["files"])
+    assert "runtime/common/test_example.py" in full_files
+    assert "scripts/example_test.py" in full_files
+    assert "spark_transport/conftest.py" in full_files
+    assert "spark_transport/tests/test_probe.py" in full_files
+    assert "spark_transport/sircl/tests/helpers.py" in full_files
     assert "performance/records/big-dump.json" in full_files
     assert "runtime/releases/shared-2026.09.3/sources/vllm.patch" in full_files
 

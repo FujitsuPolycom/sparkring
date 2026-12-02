@@ -2106,6 +2106,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="sparkring install", parents=[colour.parser()],
                                      description="Set up this Spark ring and deploy one exact model profile.")
     parser.add_argument("--profile", help="exact profile from sparkring models; prompted in a terminal")
+    from runtime.common import recipe_source
+    recipe_source.add_recipes_dir_argument(parser)
     parser.add_argument("--on", metavar="ARC",
                         help="the Sparks a profile of fewer Sparks than the fabric runs on: consecutive positions in "
                              "cable order, such as 0,1, 0-3, 4-7 or 6-1 (across the cable to Node A); without it, the "
@@ -2214,6 +2216,16 @@ def main(argv=None):
         if args.json:
             print(json.dumps(document, indent=2), file=sys.stdout)
         return 0 if document["state"] in ("idle", "cancelled", "requested") else 2
+    with contextlib.ExitStack() as recipe_stack:
+        if args.recipes_dir is not None:
+            try:
+                recipe_stack.enter_context(recipe_source.use(args.recipes_dir))
+            except ValueError as error:
+                parser.error(f"--recipes-dir: {error}")
+        return _run_main(parser, args, vllm_arguments)
+
+
+def _run_main(parser, args, vllm_arguments):
     if args.profile:
         # Every later step, and every record, uses the profile's ID (models.ALIASES).
         args.profile = models.canonical(args.profile)

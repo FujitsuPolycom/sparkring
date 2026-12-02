@@ -1,0 +1,1 @@
+{"schema":"sparkring-shared-image-publication/v1","release":"fixture-v3","image_id":"sha256:2222222222222222222222222222222222222222222222222222222222222222","image_reference":"ghcr.io/example/sparkring-fixture@sha256:3333333333333333333333333333333333333333333333333333333333333333","platform":"linux/arm64","runtime_status_version":"0.3.8"}
