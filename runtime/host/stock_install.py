@@ -75,7 +75,14 @@ def _ssh(invoke, host, command, data=None):
 
 
 def survey(invoke, rows, reference, library, version, arguments, *, positions=None, ring_only=False):
-    """Each Spark's image record, library digest, facts and binding, and the problems ``preflight`` finds."""
+    """Each Spark's image record, library digest, facts and binding, and the problems ``preflight`` finds.
+
+    When ``arguments`` opt into SGLang's SIRCL-EP backend (``--moe-a2a-backend sircl``),
+    every Spark's sibling ``libsircl_ep.so.<version>`` is also hashed and checked for
+    presence and byte-equality across the group.
+    """
+    uses_sircl_ep = stock_image.sglang_uses_sircl_ep(arguments)
+    ep_library = stock_image.ep_host_library_path(library, version) if uses_sircl_ep else None
     reports, problems = [], {}
     for rank, row in enumerate(rows):
         host = row["host"]
@@ -83,21 +90,42 @@ def survey(invoke, rows, reference, library, version, arguments, *, positions=No
         digest = _ssh(invoke, host, ["sha256sum", library]).split()[0]
         facts = stock_image.parse(_ssh(invoke, host, stock_image.probe_command(reference, library, version),
                                        data=stock_image.PROBE_SOURCE))
-        found = stock_image.preflight(image, facts, arguments, size=len(rows), positions=positions, ring_only=ring_only)
+        found = list(stock_image.preflight(image, facts, arguments, size=len(rows), positions=positions,
+                                           ring_only=ring_only))
         bound = None
         if not found:
             bound = stock_image.parse(_ssh(invoke, host, stock_image.probe_command(
                 reference, library, version, environment=stock_image.binding_environment(image, version, facts),
                 binding=True, shadow_paths=stock_image.nccl_shadow_paths(facts, version)),
                 data=stock_image.PROBE_SOURCE))
-            found = stock_image.binding_problems(bound, version, facts)
+            found = list(stock_image.binding_problems(bound, version, facts))
+        ep_digest = None
+        if ep_library is not None:
+            try:
+                ep_output = invoke(host, ["sha256sum", ep_library])
+                parts = (ep_output or "").split()
+                if not parts or not re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+                    raise RuntimeError(f"unexpected sha256sum output for {ep_library}")
+                ep_digest = parts[0]
+            except (RuntimeError, OSError) as error:
+                found.append(
+                    f"companion EP library {ep_library} is missing or unreadable ({error}); "
+                    "stage both libsircl and libsircl_ep from runtime/images/libsircl_layer.py host-library"
+                )
         if found:
             problems[f"rank {rank} ({host})"] = found
-        reports.append({"host": host, "image": image, "library_sha256": digest, "facts": facts, "binding": bound})
+        report = {"host": host, "image": image, "library_sha256": digest, "facts": facts, "binding": bound}
+        if ep_library is not None:
+            report["ep_library_sha256"] = ep_digest
+        reports.append(report)
     if len({report["image"]["Id"] for report in reports}) > 1:
         problems["image"] = ["the Sparks hold different images under " + reference]
     if len({report["library_sha256"] for report in reports}) > 1:
         problems["library"] = [f"the Sparks hold different bytes at {library}"]
+    if ep_library is not None:
+        ep_digests = {report["ep_library_sha256"] for report in reports if report.get("ep_library_sha256") is not None}
+        if len(ep_digests) > 1:
+            problems["ep_library"] = [f"the Sparks hold different bytes at {ep_library}"]
     return reports, problems
 
 
@@ -142,11 +170,14 @@ def plan(args, arguments, *, state, invoke):
                details={"problems": problems})
     image = reports[0]["image"]
     digest = reports[0]["library_sha256"]
+    ep_digest = reports[0].get("ep_library_sha256")
     runtime = stock_image.framework(reports[0]["facts"])
     identity = {"image": image["Id"], "library": digest, "positions": positions, "model": model,
                 "arguments": list(arguments), "fabric": document["id"]}
     if ring_only:
         identity["ring_only"] = True
+    if ep_digest is not None:
+        identity["ep_library"] = ep_digest
     name = "sr-stock-" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:12]
     spark_directory = f"{SPARK_DIRECTORY}/{name}"
     output = Path(state) / "stock" / name
@@ -187,6 +218,8 @@ def plan(args, arguments, *, state, invoke):
                              "torch_nccl": (report["binding"] or {}).get("torch_nccl_version"),
                              "torch_runtime_nccl": (report["binding"] or {}).get("torch_runtime_nccl_version")}
                             for report in reports]}
+    if ep_digest is not None:
+        result["ep_library"] = {"path": stock_image.ep_host_library_path(library, version), "sha256": ep_digest}
     (output / "plan.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8",
                                       newline="\n")
     return result

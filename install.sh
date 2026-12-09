@@ -19,8 +19,34 @@ PLAN=0
 JSON=0
 PACKAGE_ONLY=0
 KEEP_PACKAGE=0
-# Package-build options: --relay-marker-binary PATH, when given.
+VERSION=""
+RELAY_MARKER_BINARY=""
+# Package-build options: --relay-marker-binary PATH and/or --version VERSION.
 BUILD_ARGS=()
+
+# Derive a Debian upstream package version when --ref is a SemVer/CalVer release
+# tag (e.g. v0.1.0 -> 0.1.0, v0.1.0-rc.1 -> 0.1.0~rc.1, v2026.10.5 -> 2026.10.5).
+release_tag_version() {
+  local ref=$1
+  local re='^v([0-9]+\.[0-9]+\.[0-9]+)(-[A-Za-z][A-Za-z0-9]*(\.[A-Za-z0-9]+)*)?(\+[A-Za-z0-9]+(\.[A-Za-z0-9]+)*)?$'
+  if [[ $ref =~ $re ]]; then
+    local base=${BASH_REMATCH[1]} pre=${BASH_REMATCH[2]:-} meta=${BASH_REMATCH[4]:-}
+    if [[ -n $pre ]]; then
+      printf '%s~%s%s\n' "$base" "${pre#-}" "$meta"
+    else
+      printf '%s%s\n' "$base" "$meta"
+    fi
+  fi
+}
+
+# Detect the CalVer (2026.x.y) to SemVer (0.x.y) numbering transition so dpkg's
+# version comparison does not misreport a forward upgrade as an earlier version.
+is_calver_to_semver() {
+  local from=$1 to=$2
+  local calver_re='^20[0-9]{2}\.[0-9]+\.[0-9]+([~.+].*)?$'
+  local semver_re='^[0-9]{1,3}\.[0-9]+\.[0-9]+([~.+].*)?$'
+  [[ $from =~ $calver_re ]] && [[ $to =~ $semver_re ]]
+}
 
 say() {
   printf '%s\n' "$*" >&2
@@ -87,12 +113,14 @@ INSTALL_ARGS=()
 
 usage() {
   cat <<'EOF'
-usage: install.sh [--ref BRANCH_TAG_OR_COMMIT] [--repository URL] [--package-only]
-                  [--keep-package] [--display-name TEXT]
+usage: install.sh [--ref BRANCH_TAG_OR_COMMIT] [--repository URL] [--version VERSION]
+                  [--package-only] [--keep-package] [--display-name TEXT]
                   [--relay-marker-binary PATH] [SPARKRING_INSTALL_OPTION ...]
 
 Run on Node A, the Spark connected to your network, as a user with sudo.
-Clones the SparkRing repository at --ref and builds its Debian package, asks
+Clones the SparkRing repository at --ref and builds its Debian package (deriving
+the Debian package version automatically when --ref is a release tag such as
+v0.1.0 or v0.1.0-rc.1, or using --version when given), asks
 before installing the package on this Spark, then runs `sudo sparkring install`
 with every other option, including --display-name "Draupnir" to name the ring,
 for example --profile qwen38-flash-next-tp2. That
@@ -142,8 +170,12 @@ while (($#)); do
       PACKAGE_ONLY=1
       shift
       ;;
+    --version)
+      VERSION=${2:?--version requires a value}
+      shift 2
+      ;;
     --relay-marker-binary)
-      BUILD_ARGS=(--relay-marker-binary "${2:?--relay-marker-binary requires a value}")
+      RELAY_MARKER_BINARY=${2:?--relay-marker-binary requires a value}
       shift 2
       ;;
     *)
@@ -223,6 +255,17 @@ fi
 revision=$(git -C "$WORK/source" rev-parse HEAD)
 say "Source revision: $revision"
 
+BUILD_ARGS=()
+if [[ -n $RELAY_MARKER_BINARY ]]; then
+  BUILD_ARGS+=(--relay-marker-binary "$RELAY_MARKER_BINARY")
+fi
+if [[ -z $VERSION ]]; then
+  VERSION=$(release_tag_version "$REF" || true)
+fi
+if [[ -n $VERSION ]]; then
+  BUILD_ARGS+=(--version "$VERSION")
+fi
+
 say "Building the SparkRing package"
 python3 "$WORK/source/scripts/build_deb.py" --output "$WORK/dist" "${BUILD_ARGS[@]}" >/dev/null \
   || stop failed build "Could not build the SparkRing package from $revision."
@@ -248,14 +291,6 @@ if ((PLAN)); then
 elif [[ $installed == "$version" ]]; then
   say "SparkRing $version is already installed."
 else
-  if [[ -z $installed ]]; then
-    say "Install SparkRing $version on this Spark."
-  elif dpkg --compare-versions "$version" lt "$installed"; then
-    say "Replace SparkRing $installed on this Spark with the earlier version $version."
-  else
-    say "Replace SparkRing $installed on this Spark with $version."
-  fi
-  say "The package installs /usr/bin/sparkring, initializes this Spark's SparkRing node, enables and starts avahi-daemon and lldpd for discovery, and restarts sparkring-agent. It changes no other Spark."
   source_compatible=1
   installed_revision=""
   if [[ -n $installed ]]; then
@@ -265,8 +300,26 @@ else
     [[ $installed_revision =~ ^[0-9a-f]{40}$ ]] || installed_revision=""
     if [[ -z $installed_revision ]] || ! git -C "$WORK/source" merge-base --is-ancestor "$installed_revision" "$revision" 2>/dev/null; then
       source_compatible=0
-      say "Installed source revision: ${installed_revision:-unknown}; requested source revision: $revision."
     fi
+  fi
+  if [[ -z $installed ]]; then
+    say "Install SparkRing $version on this Spark."
+  elif dpkg --compare-versions "$version" lt "$installed"; then
+    if is_calver_to_semver "$installed" "$version"; then
+      if ((source_compatible)); then
+        say "Upgrade SparkRing $installed (CalVer) to $version (SemVer) on this Spark (apt uses --allow-downgrades for the version-scheme transition)."
+      else
+        say "Replace SparkRing $installed on this Spark with $version (CalVer to SemVer; installed source is divergent or unidentified)."
+      fi
+    else
+      say "Replace SparkRing $installed on this Spark with the earlier version $version."
+    fi
+  else
+    say "Replace SparkRing $installed on this Spark with $version."
+  fi
+  say "The package installs /usr/bin/sparkring, initializes this Spark's SparkRing node, enables and starts avahi-daemon and lldpd for discovery, and restarts sparkring-agent. It changes no other Spark."
+  if ((!source_compatible)); then
+    say "Installed source revision: ${installed_revision:-unknown}; requested source revision: $revision."
   fi
   if ((!YES || !source_compatible)); then
     if ! { : </dev/tty; } 2>/dev/null; then
