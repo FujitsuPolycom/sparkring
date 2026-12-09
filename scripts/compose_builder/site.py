@@ -8,12 +8,13 @@ from urllib.parse import urlsplit
 
 import markdown
 
-from runtime.common import image_lock, installer_image, profiles, setup, toolchain_profiles
+from runtime.common import (image_lock, installer_image, profiles, recipe_source, serving, setup, thinking,
+                            toolchain_profiles)
 from runtime.host import models
-from scripts import generate_profiles
 from scripts.compose_builder import export
 
 HERE, ROOT = export.HERE, export.ROOT
+CAPACITY = "performance/profile-capacity.json"
 # The command reference, and the website's short command guide that links to it and takes its table from it.
 COMMANDS = "docs/operations/commands.md"
 GUIDE = "scripts/compose_builder/command-guide.md"
@@ -86,7 +87,8 @@ def release_record(meta):
     returned as ``{"release": TAG, "record": None}``; a checkout without a
     release tag gets the highest-numbered recorded release.
     """
-    records = [json.loads(p.read_text(encoding="utf-8")) for p in (ROOT / "runtime/releases").glob("*/status.json")]
+    releases_root = recipe_source.current().recipes_root / "runtime/releases"
+    records = [json.loads(p.read_text(encoding="utf-8")) for p in releases_root.glob("*/status.json")]
     records = [r for r in records if RELEASE.fullmatch(str(r.get("release")))]
     name = meta.get("tag") or meta.get("since_tag")
     if name and RELEASE.fullmatch(name):
@@ -109,27 +111,86 @@ def variant_label(repository, names):
     return names.get("short_labels", {}).get(repository) or names["quant_labels"].get(repository, repository.split("/")[-1])
 
 
+def compact_tokens(tokens):
+    """Round display counts in decimal millions or thousands; retain exact source values."""
+    if tokens >= 1_000_000:
+        return f"{tokens / 1_000_000:.1f}".rstrip("0").rstrip(".") + "M"
+    if tokens >= 1_000:
+        return f"{tokens / 1_000:.0f}K"
+    return str(tokens)
+
+
+def _serving_configuration(profile_id, root=None):
+    """The serving configuration of an installer profile, or None for a profile of another format."""
+    source_repo = recipe_source.as_source(root)
+    cfg = profiles.read_json(profiles.catalog(source_repo)[profile_id]).get("configuration") or {}
+    return profiles.read_json(profiles.local_path(cfg["path"], source_repo)) if cfg.get("format") == "serving-profile" else None
+
+
+def configured_context(profile_id, checkpoint=None, root=None):
+    """The context limit, in tokens, that ``checkpoint`` of ``profile_id`` serves with: its --max-model-len, or None."""
+    configuration = _serving_configuration(profile_id, root)
+    if configuration is None:
+        return None
+    value = export._argument(toolchain_profiles.checkpoint_settings(configuration, checkpoint)["vllm_args"], "--max-model-len")
+    return int(value) if value is not None else None
+
+
+def recorded_kv(profile_id, checkpoint=None, root=None):
+    """The recorded KV pool of ``checkpoint`` of ``profile_id`` as the profile configures it, or None."""
+    source_repo = recipe_source.as_source(root)
+    capacity_path = source_repo.recipes_root / CAPACITY
+    if not capacity_path.is_file():
+        return None
+    record = profiles.read_json(capacity_path)["profiles"].get(profile_id)
+    configuration = _serving_configuration(profile_id, source_repo)
+    if record is None or configuration is None:
+        return None
+    default, _ = toolchain_profiles.checkpoint_names(configuration)
+    name = checkpoint or default
+    measured = (record.get("checkpoints") or {}).get(name) if name else None
+    if measured is None and (record.get("checkpoint") or default) == name:
+        measured = record
+    if measured is None:
+        return None
+    size = export._argument(toolchain_profiles.checkpoint_settings(configuration, checkpoint)["vllm_args"], "--kv-cache-memory-bytes")
+    if size is not None and measured.get("kv_bytes_per_rank") != int(size):
+        return None
+    return measured
+
+
+def thinking_default(profile_id, checkpoint=None, root=None):
+    """The thinking default ``checkpoint`` of ``profile_id`` installs with, such as ``always · high``."""
+    source_repo = recipe_source.as_source(root)
+    state = thinking.deployment_default(thinking.of(profile_id, checkpoint, root=source_repo),
+                                        serving.defaults(profile_id, checkpoint, root=source_repo))
+    if state is None:
+        return thinking.summary(None)
+    return thinking.summary({"default": state["thinking"], "level": None if state["thinking"] == "off" else state["level"]})
+
+
 def checkpoint_defaults(profile_id, checkpoint):
     """What ``checkpoint`` of ``profile_id`` serves without install options, as the README's installer table states it.
 
-    ``thinking`` (generate_profiles.thinking_default), ``context``, the
-    configured context limit in tokens, and ``kv``, the recorded KV pool as
-    ``{"tokens", "source"}`` or None (generate_profiles.recorded_kv).
+    ``thinking`` (thinking_default), ``context``, the configured context limit
+    in tokens, and ``kv``, the recorded KV pool as ``{"tokens", "source"}`` or
+    None (recorded_kv).
     """
-    kv = generate_profiles.recorded_kv(profile_id, checkpoint)
-    return {"thinking": generate_profiles.thinking_default(profile_id, checkpoint),
-            "context": generate_profiles.configured_context(profile_id, checkpoint),
+    kv = recorded_kv(profile_id, checkpoint)
+    return {"thinking": thinking_default(profile_id, checkpoint),
+            "context": configured_context(profile_id, checkpoint),
             "kv": {"tokens": kv["tokens"], "source": kv["source"]} if kv else None}
 
 
 def installer_catalog():
-    names = json.loads(read("profiles/model-names.json"))
+    recipes_root = recipe_source.current().recipes_root
+    names = json.loads((recipes_root / "profiles" / "model-names.json").read_text(encoding="utf-8"))
     result = []
     for row in models.catalog():
         if not row["automated"]:
             continue
         definition, _ = profiles.load(row["profile"])
-        config = toolchain_profiles.read(ROOT / definition["configuration"]["path"])
+        config = toolchain_profiles.read(profiles.local_path(definition["configuration"]["path"]))
         default, choices = toolchain_profiles.checkpoint_names(config)
         checkpoints = []
         for name in ([default, *sorted(n for n in choices if n != default)] if default else [None]):
@@ -277,8 +338,8 @@ def table(headers, rows, ident):
 
 def installed_cells(profile):
     """The landing table's Context and KV tokens cells, written as the README's installer table writes them."""
-    context = generate_profiles.compact_tokens(profile["context"]) if profile["context"] else "—"
-    kv = generate_profiles.compact_tokens(profile["kv"]["tokens"]) if profile["kv"] else "—"
+    context = compact_tokens(profile["context"]) if profile["context"] else "—"
+    kv = compact_tokens(profile["kv"]["tokens"]) if profile["kv"] else "—"
     return [escape(context), escape(kv)]
 
 

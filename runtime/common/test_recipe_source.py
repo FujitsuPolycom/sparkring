@@ -389,11 +389,11 @@ def test_phase2_precedence_remote_pin_and_resolve_from_args(tmp_path):
         None,
         core_root=CORE_ROOT,
         env={},
-        recipe_ref="v0.1.0-recipes.1",
+        recipe_ref="v0.0.1-test.1",
         cache_dir=cache_dir,
         opener=ok_opener,
     )
-    assert remote.mode == "remote" and remote.ref == "v0.1.0-recipes.1"
+    assert remote.mode == "remote" and remote.ref == "v0.0.1-test.1"
 
     # Tier 6 (Phase 3 unbundled core): unpopulated pin fails closed; populated pin auto-fetches into cache.
     unbundled_core = tmp_path / "unbundled_core"

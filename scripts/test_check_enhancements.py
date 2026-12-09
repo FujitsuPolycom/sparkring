@@ -301,3 +301,64 @@ def test_glm53_tp8_profile_on_the_plugin_layer_image_enables_the_plugin_set(cata
     # The plugins' parent image does not carry them.
     parent = ce.evaluate(catalog, ce.deployment("glm53-nvfp4-tp8", catalog=catalog, image=LIBSIRCL_IMAGE))
     assert row(parent, "glm53-latent-shard")["status"] == "needs-port"
+
+
+def test_setting_warnings_and_catalog_resolution_follow_active_recipe_source(tmp_path):
+    from runtime.common import recipe_source
+
+    fixture = ROOT / "runtime/common/fixtures/recipe_repo"
+    assert not (fixture / ce.CATALOG).is_file()
+    with recipe_source.use(fixture):
+        assert ce.setting_warnings({}, ["--quantization-config", '{"linear": "mxfp8"}']) == []
+
+    custom = tmp_path / "custom_recipes"
+    (custom / "profiles").mkdir(parents=True)
+    (custom / "performance").mkdir(parents=True)
+    (custom / "recipes.json").write_text(
+        json.dumps(
+            {
+                "schema": recipe_source.MANIFEST_SCHEMA,
+                "core_api_version": recipe_source.CORE_API_VERSION,
+                "catalogs": {"main": "profiles/catalog.json"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (custom / "profiles/catalog.json").write_text(
+        json.dumps({"schema": "sparkring-catalog/v1", "profiles": []}) + "\n",
+        encoding="utf-8",
+    )
+    (custom / ce.MODEL_NAMES).write_text(
+        json.dumps({"models": {"custom-org/custom-model": "Custom-Model"}}) + "\n",
+        encoding="utf-8",
+    )
+    custom_catalog = {
+        "schema": ce.SCHEMA,
+        "purpose": "test",
+        "related": {},
+        "categories": {"kernel-backend": "Kernel"},
+        "sides": ["decode"],
+        "statuses": {"implemented": "Implemented"},
+        "images": {},
+        "checks": [
+            {
+                "id": "custom-warning",
+                "when_any": [{"env": "CUSTOM_SLOW", "equals": "1"}],
+                "unless_any": [],
+                "message": "custom slow mode active",
+            }
+        ],
+        "enhancements": [],
+        "not_adopted": [],
+    }
+    (custom / ce.CATALOG).write_text(json.dumps(custom_catalog) + "\n", encoding="utf-8")
+
+    src = recipe_source.resolve(custom, core_root=ROOT)
+    assert ce.model_names(src) == {"custom-org/custom-model": "Custom-Model"}
+    assert ce.load_catalog(src)["purpose"] == "test"
+    with recipe_source.use(src):
+        assert ce.model_names() == {"custom-org/custom-model": "Custom-Model"}
+        assert ce.load_catalog()["purpose"] == "test"
+        assert ce.setting_warnings({"CUSTOM_SLOW": "1"}, []) == ["custom-warning: custom slow mode active"]
+    assert ce.main(["--recipes-dir", str(custom), "--validate"]) == 0

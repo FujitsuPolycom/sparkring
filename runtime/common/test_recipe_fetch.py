@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import tarfile
 import threading
@@ -90,17 +91,43 @@ def _mock_tarball_server(routes: dict[str, bytes]):
         thread.join(timeout=5)
 
 
-def test_repo_pin_loads_and_refuses_unpopulated_remote_fetch(tmp_path):
+def test_repo_pin_loads_populated_release():
     pin = recipe_fetch.load_pin(CORE_ROOT)
     assert pin["schema"] == recipe_fetch.PIN_SCHEMA
     assert pin["repository"] == "https://github.com/FujitsuPolycom/sparkring-recipes"
     assert pin["tag"] == "v0.1.0-recipes.1"
+    assert recipe_fetch.is_pin_populated(pin) is True
+    assert re.fullmatch(r"[0-9a-f]{40}", pin["commit"])
+    assert re.fullmatch(r"[0-9a-f]{64}", pin["tarball_sha256"])
+    assert pin["tarball_url"].startswith("https://github.com/FujitsuPolycom/sparkring-recipes/")
+
+
+def test_fetch_pinned_refuses_unpopulated_pin(tmp_path):
+    fake_core = tmp_path / "unpinned_core"
+    pin_file = fake_core / "runtime/common/recipe-pin.json"
+    pin_file.parent.mkdir(parents=True)
+    pin_file.write_text(
+        json.dumps(
+            {
+                "schema": recipe_fetch.PIN_SCHEMA,
+                "repository": "https://github.com/FujitsuPolycom/sparkring-recipes",
+                "tag": "v0.1.0-recipes.1",
+                "commit": None,
+                "tarball_url": None,
+                "tarball_sha256": None,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    pin = recipe_fetch.load_pin(fake_core)
     assert pin["commit"] is None
     assert pin["tarball_sha256"] is None
     assert not recipe_fetch.is_pin_populated(pin)
 
     with pytest.raises(ValueError, match="Refusing unpinned remote fetch"):
-        recipe_fetch.fetch_pinned(core_root=CORE_ROOT, cache_dir=tmp_path / "cache")
+        recipe_fetch.fetch_pinned(core_root=fake_core, cache_dir=tmp_path / "cache")
 
 
 def test_validate_pin_rejects_invalid_documents():
@@ -205,15 +232,16 @@ def test_safe_redirect_handler_revalidates_targets():
 
 
 def test_fetch_from_mock_http_server_strips_prefix_and_caches(tmp_path):
-    tar_bytes = _make_recipe_tarball(FIXTURE_ROOT, prefix="sparkring-recipes-v0.1.0-recipes.1")
+    tag = "v0.0.1-test.1"
+    tar_bytes = _make_recipe_tarball(FIXTURE_ROOT, prefix=f"sparkring-recipes-{tag}")
     tar_sha = hashlib.sha256(tar_bytes).hexdigest()
-    route = "/FujitsuPolycom/sparkring-recipes/archive/refs/tags/v0.1.0-recipes.1.tar.gz"
+    route = f"/FujitsuPolycom/sparkring-recipes/archive/refs/tags/{tag}.tar.gz"
     cache_dir = tmp_path / "cache"
 
     with _mock_tarball_server({route: tar_bytes}) as (opener, hits):
         first = recipe_fetch.fetch(
             repo="FujitsuPolycom/sparkring-recipes",
-            ref="v0.1.0-recipes.1",
+            ref=tag,
             expected_sha256=tar_sha,
             core_root=CORE_ROOT,
             cache_dir=cache_dir,
@@ -229,7 +257,7 @@ def test_fetch_from_mock_http_server_strips_prefix_and_caches(tmp_path):
         # Second call reuses the local verified cache with zero HTTP calls.
         second = recipe_fetch.fetch(
             repo="FujitsuPolycom/sparkring-recipes",
-            ref="v0.1.0-recipes.1",
+            ref=tag,
             expected_sha256=tar_sha,
             core_root=CORE_ROOT,
             cache_dir=cache_dir,

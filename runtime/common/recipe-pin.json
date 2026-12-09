@@ -2,7 +2,7 @@
   "schema": "sparkring-recipe-pin/v1",
   "repository": "https://github.com/FujitsuPolycom/sparkring-recipes",
   "tag": "v0.1.0-recipes.1",
-  "commit": null,
-  "tarball_url": null,
-  "tarball_sha256": null
+  "commit": "9f3f3b170f6e3d72651d68af261dbeea39f4c80c",
+  "tarball_url": "https://github.com/FujitsuPolycom/sparkring-recipes/releases/download/v0.1.0-recipes.1/sparkring-recipes-v0.1.0-recipes.1.tar.gz",
+  "tarball_sha256": "213dec23e42fbe8d9252bca198750c6d95135f4ae47169ab4b039e39c08b86ab"
 }
