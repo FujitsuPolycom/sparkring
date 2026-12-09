@@ -346,9 +346,12 @@ except ModuleNotFoundError:
 else:
     raise AssertionError("BlockThirdParty failed to block yaml")
 
-from runtime.common import compose, installer  # noqa: F401
+from runtime.common import compose, installer, recipe_fetch  # noqa: F401
 from scripts import check_repository_layout, validate_recipes
 
+pin = recipe_fetch.load_pin(root)
+assert pin["schema"] == recipe_fetch.PIN_SCHEMA
+assert recipe_fetch.normalize_repo("FujitsuPolycom/sparkring-recipes") == pin["repository"]
 assert validate_recipes.main(["--recipes-dir", str(fixture)]) == 0
 assert check_repository_layout.validate_locked_profile_assets(root) > 0
 """
@@ -359,4 +362,98 @@ assert check_repository_layout.validate_locked_profile_assets(root) > 0
         timeout=60,
     )
     assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_phase2_precedence_remote_pin_and_resolve_from_args(tmp_path):
+    import argparse
+    from runtime.common import recipe_fetch
+
+    bundle_path = tmp_path / "fixture.tar.gz"
+    bundled = recipe_fetch.bundle(FIXTURE_ROOT, bundle_path, core_root=CORE_ROOT)
+    tar_bytes = bundle_path.read_bytes()
+    tar_sha = bundled["sha256"]
+
+    def fail_opener(url, *, timeout=10.0):
+        raise AssertionError(f"Unexpected network call to {url}")
+
+    def ok_opener(url, *, timeout=10.0):
+        return tar_bytes
+
+    # Phase 2 default resolves bundled in-repo recipes with ZERO network calls.
+    in_repo = recipe_source.resolve(None, core_root=CORE_ROOT, env={}, opener=fail_opener)
+    assert in_repo.mode == "in-repo" and in_repo.recipes_root == CORE_ROOT.resolve()
+
+    # Tier 3: explicit --recipe-ref beats bundled in-repo.
+    cache_dir = tmp_path / "cache"
+    remote = recipe_source.resolve(
+        None,
+        core_root=CORE_ROOT,
+        env={},
+        recipe_ref="v0.1.0-recipes.1",
+        cache_dir=cache_dir,
+        opener=ok_opener,
+    )
+    assert remote.mode == "remote" and remote.ref == "v0.1.0-recipes.1"
+
+    # Tier 6 (Phase 3 unbundled core): unpopulated pin fails closed; populated pin auto-fetches into cache.
+    unbundled_core = tmp_path / "unbundled_core"
+    pin_file = unbundled_core / "runtime/common/recipe-pin.json"
+    pin_file.parent.mkdir(parents=True)
+    pin_file.write_text(
+        json.dumps(
+            {
+                "schema": recipe_fetch.PIN_SCHEMA,
+                "repository": "https://github.com/FujitsuPolycom/sparkring-recipes",
+                "tag": "v0.1.0-recipes.1",
+                "commit": None,
+                "tarball_url": None,
+                "tarball_sha256": None,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="No recipe repository found"):
+        recipe_source.resolve(
+            None,
+            core_root=unbundled_core,
+            env={},
+            system_dir=tmp_path / "absent_system",
+            cache_dir=cache_dir,
+            opener=fail_opener,
+        )
+
+    pin_file.write_text(
+        json.dumps(
+            {
+                "schema": recipe_fetch.PIN_SCHEMA,
+                "repository": "https://github.com/FujitsuPolycom/sparkring-recipes",
+                "tag": "v0.1.0-recipes.1",
+                "commit": "d" * 40,
+                "tarball_url": "https://github.com/FujitsuPolycom/sparkring-recipes/releases/download/v0.1.0-recipes.1/recipes.tar.gz",
+                "tarball_sha256": tar_sha,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    pinned = recipe_source.resolve(
+        None,
+        core_root=unbundled_core,
+        env={},
+        system_dir=tmp_path / "absent_system",
+        cache_dir=cache_dir,
+        opener=ok_opener,
+    )
+    assert pinned.mode == "pinned" and pinned.revision == "d" * 40
+
+    # CLI helper add_recipe_arguments + resolve_from_args refuses conflicting flags.
+    parser = argparse.ArgumentParser()
+    recipe_source.add_recipe_arguments(parser)
+    args = parser.parse_args(["--recipes-dir", str(FIXTURE_ROOT), "--recipe-ref", "v0.1.0-recipes.1"])
+    assert recipe_source.has_recipe_overrides(args)
+    with pytest.raises(ValueError, match="Cannot combine"):
+        recipe_source.resolve_from_args(args, core_root=CORE_ROOT, env={})
 

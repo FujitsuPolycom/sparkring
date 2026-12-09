@@ -542,3 +542,81 @@ def test_research_profiles_are_discovered_from_their_own_catalog_and_are_researc
     copy_.write_text(json.dumps({"schema": profiles.CATALOG_SCHEMA, "profiles": rows}), encoding="utf-8")
     with pytest.raises(ValueError, match="qwen38-flash-next-tp2 appear in both"):
         profiles.catalog()
+
+
+def test_profile_caches_hit_invalidate_clear_and_bypass_monkeypatch(repository, monkeypatch):
+    import hashlib
+    from runtime.common import recipe_source
+
+    # Add a research profile and a hashed release input to exercise all three caches.
+    research_profile = profiles.read_json(repository / "profiles/example/profile.json")
+    research_profile["id"] = "example-research"
+    research_profile["status"] = "research-only"
+    write(repository / "profiles/example-research/profile.json", research_profile)
+    write(repository / "profiles/research-catalog.json", {
+        "schema": profiles.CATALOG_SCHEMA,
+        "profiles": [{"id": "example-research", "path": "profiles/example-research/profile.json"}],
+    })
+    launcher_bytes = (repository / "launcher.py").read_bytes()
+    launcher_sha = hashlib.sha256(launcher_bytes).hexdigest()
+    release_path = repository / "runtime/releases/example/release.json"
+    release_doc = profiles.read_json(release_path)
+    release_doc["inputs"] = [{"path": "launcher.py", "sha256": launcher_sha}]
+    write(release_path, release_doc)
+
+    recipe_source.clear_caches()
+    assert profiles._cached_catalog_file.cache_info().currsize == 0
+    assert profiles._cached_profile_status.cache_info().currsize == 0
+    assert profiles._cached_file_sha256.cache_info().currsize == 0
+
+    # Two calls populate and hit all three mtime+size caches.
+    entries1 = profiles.catalog(repository)
+    entries2 = profiles.catalog(repository)
+    assert entries1 == entries2 and entries1 is not entries2
+    profiles.load("example", repository)
+    profiles.load("example", repository)
+    assert profiles._cached_catalog_file.cache_info().hits >= 2
+    assert profiles._cached_profile_status.cache_info().hits >= 1
+    assert profiles._cached_file_sha256.cache_info().hits >= 1
+
+    # Editing a research profile's status invalidates _cached_profile_status immediately.
+    research_path = repository / "profiles/example-research/profile.json"
+    bad_research = {**research_profile, "status": "implemented"}
+    write(research_path, bad_research)
+    with pytest.raises(ValueError, match="example-research is not research-only"):
+        profiles.research_catalog(repository)
+    write(research_path, research_profile)
+    assert "example-research" in profiles.research_catalog(repository)
+
+    # Editing a hashed release input invalidates _cached_file_sha256 immediately.
+    (repository / "launcher.py").write_bytes(launcher_bytes + b"# changed\n")
+    with pytest.raises(ValueError, match="release input changed"):
+        profiles.load("example", repository)
+    (repository / "launcher.py").write_bytes(launcher_bytes)
+    assert profiles.load("example", repository)[0]["id"] == "example"
+
+    # Deleting a cataloged profile file without modifying catalog.json still fails closed.
+    research_path.unlink()
+    with pytest.raises(ValueError, match="Missing or escaping repository file"):
+        profiles.catalog(repository)
+    write(research_path, research_profile)
+
+    # recipe_source.clear_caches() clears every registered profiles cache.
+    recipe_source.clear_caches()
+    assert profiles._cached_catalog_file.cache_info().currsize == 0
+    assert profiles._cached_profile_status.cache_info().currsize == 0
+    assert profiles._cached_file_sha256.cache_info().currsize == 0
+
+    # Monkeypatching profiles.read_json bypasses catalog and status caches transparently.
+    profiles.catalog(repository)
+    seen = []
+    real_read_json = profiles._DEFAULT_READ_JSON
+
+    def spy_read_json(path):
+        seen.append(path)
+        return real_read_json(path)
+
+    monkeypatch.setattr(profiles, "read_json", spy_read_json)
+    profiles.catalog(repository)
+    assert seen and any(str(p).endswith("catalog.json") for p in seen)
+    assert any(str(p).endswith("example-research/profile.json") or str(p).endswith("example-research\\profile.json") for p in seen)

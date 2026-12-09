@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import functools
 import hashlib
 import json
 import os
@@ -106,6 +107,9 @@ def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
 
 
+_DEFAULT_READ_JSON = read_json
+
+
 def identity_view(document):
     """The part of ``document`` that the Compose deployment identity covers.
 
@@ -121,12 +125,54 @@ def identity_view(document):
 
 def local_path(value, root=None):
     target_root = recipe_source.as_source(root).recipes_root
-    return recipe_source.safe_relative_path(value, target_root, must_exist=True)
+    return recipe_source.safe_relative_path(value, target_root, must_exist=True, root_resolved=True)
+
+
+_DEFAULT_LOCAL_PATH = local_path
+
+
+@functools.lru_cache(maxsize=64)
+def _cached_catalog_file(
+    recipes_root_str: str, name: str, mtime_ns: int, size: int
+) -> tuple[tuple[str, Path], ...]:
+    recipes_root = Path(recipes_root_str)
+    data = _DEFAULT_READ_JSON(recipes_root / name)
+    if set(data) != {"schema", "profiles"} or data["schema"] != CATALOG_SCHEMA:
+        raise ValueError(f"{name}: expected {CATALOG_SCHEMA}")
+    result = {}
+    for row in data["profiles"]:
+        if set(row) != {"id", "path"} or row["id"] in result:
+            raise ValueError("Catalog entries require unique id and path")
+        result[row["id"]] = recipe_source.safe_relative_path(
+            row["path"], recipes_root, must_exist=True, root_resolved=True
+        )
+    return tuple(result.items())
+
+
+@functools.lru_cache(maxsize=256)
+def _cached_profile_status(path_str: str, mtime_ns: int, size: int):
+    return _DEFAULT_READ_JSON(Path(path_str)).get("status")
+
+
+@functools.lru_cache(maxsize=512)
+def _cached_file_sha256(path_str: str, mtime_ns: int, size: int) -> str:
+    return hashlib.sha256(Path(path_str).read_bytes()).hexdigest()
+
+
+recipe_source.register_cache_clearer(_cached_catalog_file.cache_clear)
+recipe_source.register_cache_clearer(_cached_profile_status.cache_clear)
+recipe_source.register_cache_clearer(_cached_file_sha256.cache_clear)
 
 
 def _catalog_file(root, name):
     """``{id: profile path}`` of one catalog file (CATALOG or RESEARCH_CATALOG)."""
     recipes_root = recipe_source.as_source(root).recipes_root
+    if read_json is _DEFAULT_READ_JSON and local_path is _DEFAULT_LOCAL_PATH:
+        sig = recipe_source._file_sig(recipes_root / name)
+        if sig is not None:
+            entries = _cached_catalog_file(str(recipes_root), str(name), sig[0], sig[1])
+            if all(path.is_file() for _, path in entries):
+                return dict(entries)
     data = read_json(recipes_root / name)
     if set(data) != {"schema", "profiles"} or data["schema"] != CATALOG_SCHEMA:
         raise ValueError(f"{name}: expected {CATALOG_SCHEMA}")
@@ -146,8 +192,15 @@ def research_catalog(root=None):
     if not (recipes_root / name).is_file():
         return {}
     result = _catalog_file(recipes_root, name)
+    use_cache = read_json is _DEFAULT_READ_JSON
     for profile_id, path in result.items():
-        if read_json(path).get("status") != "research-only":
+        sig = recipe_source._file_sig(path) if use_cache else None
+        status = (
+            _cached_profile_status(str(path), sig[0], sig[1])
+            if sig is not None
+            else read_json(path).get("status")
+        )
+        if status != "research-only":
             raise ValueError(f"{name}: {profile_id} is not research-only; a profile that graduates "
                              f"moves to {CATALOG}")
     return result
@@ -226,7 +279,14 @@ def load(profile_id, root=None):
     for item in release["inputs"]:
         if set(item) != {"path", "sha256"} or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"]):
             raise ValueError(f"{profile_id}: invalid release input digest")
-        if hashlib.sha256(local_path(item["path"], source).read_bytes()).hexdigest() != item["sha256"]:
+        input_path = local_path(item["path"], source)
+        sig = recipe_source._file_sig(input_path)
+        actual_sha = (
+            _cached_file_sha256(str(input_path), sig[0], sig[1])
+            if sig is not None
+            else hashlib.sha256(input_path.read_bytes()).hexdigest()
+        )
+        if actual_sha != item["sha256"]:
             remedy = "select a distinct release instead of relabeling evidence"
             if Path(item["path"]).name == "installer-image.json":
                 # Admitting a profile to an installer image lock rewrites the lock and

@@ -173,6 +173,7 @@ def _parser() -> argparse.ArgumentParser:
     subcommands.add_parser("node", help="Linux node services and observations")
     subcommands.add_parser("models", help="list exact model/version/topology profiles")
     subcommands.add_parser("images", help="list the installer images this package can run, for install --image")
+    subcommands.add_parser("recipes", help="inspect, pull, verify or export airgap bundles of model recipes")
     subcommands.add_parser("logs", help="follow concise installation progress")
     subcommands.add_parser("install", help="install across the ring and deploy a model in one workflow")
     subcommands.add_parser("checkpoints", help="list SparkRing's checkpoint directories on every Spark, or release one")
@@ -218,6 +219,9 @@ def _main(argv: Sequence[str] | None = None) -> int:
     if raw and raw[0] == "images":
         from runtime.host.images import main as images_main
         return images_main(raw[1:])
+    if raw and raw[0] == "recipes":
+        from runtime.host.recipes_cli import main as recipes_main
+        return recipes_main(raw[1:])
     if raw and raw[0] == "logs":
         from runtime.host.progress import main as logs_main
         return logs_main(raw[1:])

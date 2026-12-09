@@ -434,13 +434,13 @@ def main(argv=None):
     render.add_argument("--image", metavar="NAME",
                         help="another installer image, by a name or release tag that sparkring images lists, as sparkring install --image selects it")
     from runtime.common import recipe_source
-    recipe_source.add_recipes_dir_argument(render)
+    recipe_source.add_recipe_arguments(render)
     serving_settings.add_arguments(render)
     check = sub.add_parser(
         "check", help="check canonical inputs and resolved Compose equivalence"
     )
     check.add_argument("--deployment", type=Path, required=True)
-    recipe_source.add_recipes_dir_argument(check)
+    recipe_source.add_recipe_arguments(check)
     check.add_argument(
         "--hosts", action="store_true", help="also run read-only checks over SSH"
     )
@@ -461,7 +461,8 @@ def main(argv=None):
     import contextlib
     with contextlib.ExitStack() as stack:
         try:
-            stack.enter_context(recipe_source.use(getattr(args, "recipes_dir", None)))
+            if recipe_source.has_recipe_overrides(args):
+                stack.enter_context(recipe_source.use(recipe_source.resolve_from_args(args)))
             return _dispatch(args)
         except (
             ValueError,
