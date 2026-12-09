@@ -284,3 +284,49 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Validate profiles, exports, frozen inputs and build references
         run: python scripts/check_repository_layout.py
+
+  recipes-contract:
+    name: recipes contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout sparkring
+        uses: actions/checkout@v7
+        with:
+          path: sparkring
+      - name: Read pinned sparkring-recipes commit
+        id: recipe-pin
+        working-directory: sparkring
+        run: |
+          python3 -c '
+          import json
+          pin = json.load(open("runtime/common/recipe-pin.json", encoding="utf-8"))
+          repo = pin["repository"].removeprefix("https://github.com/").removesuffix(".git")
+          commit = pin["commit"]
+          print(f"repo={repo}")
+          print(f"commit={commit}")
+          ' >> "$GITHUB_OUTPUT"
+      - name: Checkout pinned sparkring-recipes
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ steps.recipe-pin.outputs.repo }}
+          ref: ${{ steps.recipe-pin.outputs.commit }}
+          path: sparkring-recipes
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Install contract validation dependencies
+        run: python -m pip install --disable-pip-version-check PyYAML==6.0.3 Markdown==3.10.2
+      - name: Validate pinned recipes repository against core HEAD
+        working-directory: sparkring
+        run: |
+          python scripts/validate_recipes.py --recipes-dir ../sparkring-recipes --core-root .
+      - name: Verify Install Builder generation against pinned recipes
+        working-directory: sparkring
+        env:
+          SPARKRING_RECIPES_DIR: ${{ github.workspace }}/sparkring-recipes
+        run: |
+          python scripts/generate_compose_builder.py --output /tmp/compose-builder-contract --verify --cases 2 --image-cases 1

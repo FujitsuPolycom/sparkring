@@ -48,7 +48,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from runtime.common import profiles as profile_catalog  # noqa: E402
+from runtime.common import profiles as profile_catalog, recipe_source  # noqa: E402
 
 CATALOG = "performance/enhancements.json"
 SCHEMA = "sparkring-enhancements/v1"
@@ -93,13 +93,29 @@ def read_json(path: Path) -> Any:
     return profile_catalog.read_json(path)
 
 
-def load_catalog(root: Path = ROOT) -> dict:
-    return read_json(Path(root) / CATALOG)
+def _as_source(root: Path | str | recipe_source.RecipeSource | None = None) -> recipe_source.RecipeSource:
+    if root is None:
+        return recipe_source.current()
+    if isinstance(root, recipe_source.RecipeSource):
+        return root
+    resolved = Path(root).resolve()
+    active = recipe_source.current()
+    if resolved == active.recipes_root:
+        return active
+    return recipe_source.as_source(resolved)
 
 
-def model_names(root: Path = ROOT) -> dict[str, str]:
+def _recipes_root(root: Path | str | recipe_source.RecipeSource | None = None) -> Path:
+    return _as_source(root).recipes_root
+
+
+def load_catalog(root: Path | str | recipe_source.RecipeSource | None = None) -> dict:
+    return read_json(_recipes_root(root) / CATALOG)
+
+
+def model_names(root: Path | str | recipe_source.RecipeSource | None = None) -> dict[str, str]:
     """``{repository: model name}`` of ``profiles/model-names.json``."""
-    return read_json(Path(root) / MODEL_NAMES)["models"]
+    return read_json(_recipes_root(root) / MODEL_NAMES)["models"]
 
 
 # -- the deployment ---------------------------------------------------------------------------------
@@ -158,17 +174,22 @@ def integer_argument(arguments: dict[str, Any], flag: str, default: int) -> int:
         raise CatalogError(f"{flag} {value!r} is not an integer") from None
 
 
-def profile_configuration(profile_id: str, root: Path = ROOT) -> tuple[dict, dict]:
+def profile_configuration(
+    profile_id: str, root: Path | str | recipe_source.RecipeSource | None = None
+) -> tuple[dict, dict]:
     """``(profile document, serving configuration)`` of a catalog profile."""
-    paths = profile_catalog.catalog(root)
+    source_repo = _as_source(root)
+    paths = profile_catalog.catalog(source_repo)
     if profile_id not in paths:
-        raise CatalogError(profile_catalog.replacement_message(profile_id) or f"Unknown profile: {profile_id}")
+        raise CatalogError(
+            profile_catalog.replacement_message(profile_id, source=source_repo) or f"Unknown profile: {profile_id}"
+        )
     document = read_json(paths[profile_id])
     source = document["configuration"]
     if source.get("format") != "serving-profile":
         raise CatalogError(f"{profile_id} has a {source.get('format')} configuration; the checker reads "
                            "serving-profile configurations (environment and vllm_args)")
-    config = read_json(profile_catalog.local_path(source["path"], root))
+    config = read_json(profile_catalog.local_path(source["path"], source_repo))
     if not isinstance(config.get("environment"), dict) or not isinstance(config.get("vllm_args"), list):
         raise CatalogError(f"{source['path']} has no environment and vllm_args")
     return document, config
@@ -264,7 +285,8 @@ def deployment(profile_id: str, *, catalog: dict, checkpoint: str | None = None,
                launch_record: Path | None = None, plan: Path | None = None, arm: str | None = None,
                rank: int = 0, environment_dump: Path | None = None, arguments_dump: Path | None = None,
                tp: int | None = None, dcp: int | None = None, transport: str | None = None,
-               enabled: tuple[str, ...] = (), root: Path = ROOT) -> Deployment:
+               enabled: tuple[str, ...] = (),
+               root: Path | str | recipe_source.RecipeSource | None = None) -> Deployment:
     """The deployment that one check reads; the profile supplies whatever the other inputs leave out."""
     document, config = profile_configuration(profile_id, root)
     default_name = model_names(root).get(config["model"]["repository"])
@@ -511,13 +533,17 @@ def check_warnings(catalog: dict, view: Deployment) -> list[str]:
 
 
 def setting_warnings(environment: dict[str, str], tokens: list[str], *, catalog: dict | None = None,
-                     root: Path = ROOT) -> list[str]:
+                     root: Path | str | recipe_source.RecipeSource | None = None) -> list[str]:
     """The catalog checks' warnings for one container's environment and vLLM arguments.
 
     The installer's plan and the serving A/B runner's plan call it with the rank-0 container they render, so a
     configuration that a check describes as slow (quantized dense linears without --linear-backend) is reported
     before anything starts. The container's settings are read as they are, without the installer's defaults."""
-    catalog = catalog if catalog is not None else load_catalog(root)
+    if catalog is None:
+        catalog_path = _recipes_root(root) / CATALOG
+        if not catalog_path.is_file():
+            return []
+        catalog = read_json(catalog_path)
     view = Deployment(profile="", checkpoint=None, model_repository="", model_revision="", model_name="", tp=1,
                       dcp=1, topology=None, image=None, transport="", environment=dict(environment),
                       arguments=parse_arguments([str(token) for token in tokens]), source="record")
@@ -644,13 +670,24 @@ def _strings(value: Any):
             yield from _strings(item)
 
 
-def _evidence_problem(reference: Any, root: Path) -> str | None:
+def _has_repo_file(path: str, source: recipe_source.RecipeSource) -> bool:
+    if "\\" in path or path.startswith("/"):
+        return False
+    try:
+        source.resolve_path(path, prefer="recipes")
+        return True
+    except ValueError:
+        return False
+
+
+def _evidence_problem(reference: Any, root: Path | str | recipe_source.RecipeSource | None) -> str | None:
     if not isinstance(reference, str) or not reference:
         return "an evidence reference is a nonempty string"
     if PRIVATE_RECORD.fullmatch(reference) or SOURCE_REFERENCE.fullmatch(reference):
         return None
     path = reference.split("#", 1)[0]
-    if "\\" in path or path.startswith("/") or not (root / path).is_file():
+    source = _as_source(root)
+    if not _has_repo_file(path, source):
         return (f"evidence {reference!r} is neither a repository file, 'private record DATE: label' nor "
                 "'source: PACKAGE@COMMIT PATH'")
     return None
@@ -696,9 +733,12 @@ def _size_problem(rule: Any, refused: bool) -> str | None:
     return None
 
 
-def validate(catalog: dict, root: Path = ROOT, *, profiles: bool = True) -> list[str]:
+def validate(
+    catalog: dict, root: Path | str | recipe_source.RecipeSource | None = None, *, profiles: bool = True
+) -> list[str]:
     """Problems of the catalog document; with ``profiles``, also every entry whose ``profiles`` list differs
     from the profiles whose configurations turn it on."""
+    source_repo = _as_source(root)
     problems: list[str] = []
     if catalog.get("schema") != SCHEMA or set(catalog) != TOP_KEYS:
         return [f"{CATALOG} has schema {SCHEMA} and exactly the keys {', '.join(sorted(TOP_KEYS))}"]
@@ -706,15 +746,15 @@ def validate(catalog: dict, root: Path = ROOT, *, profiles: bool = True) -> list
         if PRIVATE_SHAPES.search(text):
             problems.append(f"a catalog string holds a private path or address: {text[:60]!r}")
     for key, path in catalog["related"].items():
-        if not (root / path).is_file():
+        if not _has_repo_file(path, source_repo):
             problems.append(f"related {key}: {path} is not a repository file")
-    names = set(model_names(root).values())
+    names = set(model_names(source_repo).values())
     images = catalog["images"]
     for key, image in images.items():
         if set(image) != IMAGE_KEYS:
             problems.append(f"image {key} has exactly the keys {', '.join(sorted(IMAGE_KEYS))}")
             continue
-        if image["release"] is not None and not (root / image["release"]).is_file():
+        if image["release"] is not None and not _has_repo_file(image["release"], source_repo):
             problems.append(f"image {key}: release {image['release']} is not a repository file")
         if image["image_id"] is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", image["image_id"]):
             problems.append(f"image {key}: image_id is sha256:<64 hex> or null")
@@ -727,7 +767,7 @@ def validate(catalog: dict, root: Path = ROOT, *, profiles: bool = True) -> list
         if not set(image["transports"]) <= set(TRANSPORTS):
             problems.append(f"image {key}: transports are of {', '.join(TRANSPORTS)}")
         problems += [f"image {key}: {problem}" for reference in image["evidence"]
-                     if (problem := _evidence_problem(reference, root))]
+                     if (problem := _evidence_problem(reference, source_repo))]
     seen: set[str] = set()
     ids = {entry.get("id") for entry in catalog["enhancements"]}
     for entry in catalog["enhancements"]:
@@ -799,13 +839,13 @@ def validate(catalog: dict, root: Path = ROOT, *, profiles: bool = True) -> list
                 continue
             if measurement["image"] is not None and not isinstance(measurement["image"], str):
                 problems.append(f"{where}: a measurement's image is a string or null")
-            problem = _evidence_problem(measurement["evidence"], root)
+            problem = _evidence_problem(measurement["evidence"], source_repo)
             if problem:
                 problems.append(f"{where}: {problem}")
         if not entry["evidence"]:
             problems.append(f"{where}: cites at least one evidence reference")
         problems += [f"{where}: {problem}" for reference in entry["evidence"]
-                     if (problem := _evidence_problem(reference, root))]
+                     if (problem := _evidence_problem(reference, source_repo))]
     for item in catalog["not_adopted"]:
         key = item.get("id")
         if set(item) != NOT_ADOPTED_KEYS or not ID.fullmatch(str(key)) or key in seen:
@@ -815,7 +855,7 @@ def validate(catalog: dict, root: Path = ROOT, *, profiles: bool = True) -> list
         if not item["models"] or not set(item["models"]) <= names:
             problems.append(f"not_adopted {key}: models are names of {MODEL_NAMES}")
         problems += [f"not_adopted {key}: {problem}" for reference in item["evidence"]
-                     if (problem := _evidence_problem(reference, root))]
+                     if (problem := _evidence_problem(reference, source_repo))]
     for check in catalog["checks"]:
         if set(check) != CHECK_KEYS:
             problems.append(f"check {check.get('id')}: exactly {', '.join(sorted(CHECK_KEYS))}")
@@ -823,7 +863,7 @@ def validate(catalog: dict, root: Path = ROOT, *, profiles: bool = True) -> list
         problems += [f"check {check['id']}: {problem}" for condition in check["when_any"] + check["unless_any"]
                      if (problem := _condition_problem(condition, images))]
     if profiles and not problems:
-        computed = profiles_setting(catalog, root)
+        computed = profiles_setting(catalog, source_repo)
         for entry in catalog["enhancements"]:
             expected = computed.get(entry["id"], [])
             if sorted(entry["profiles"]) != expected:
@@ -832,31 +872,35 @@ def validate(catalog: dict, root: Path = ROOT, *, profiles: bool = True) -> list
     return problems
 
 
-def serving_profiles(root: Path = ROOT) -> list[str]:
+def serving_profiles(root: Path | str | recipe_source.RecipeSource | None = None) -> list[str]:
     """Catalog profiles whose configuration is a serving profile with environment and vllm_args."""
+    source_repo = _as_source(root)
     found = []
-    for profile_id in sorted(profile_catalog.catalog(root)):
+    for profile_id in sorted(profile_catalog.catalog(source_repo)):
         try:
-            profile_configuration(profile_id, root)
+            profile_configuration(profile_id, source_repo)
         except CatalogError:
             continue
         found.append(profile_id)
     return found
 
 
-def profiles_setting(catalog: dict, root: Path = ROOT) -> dict[str, list[str]]:
+def profiles_setting(
+    catalog: dict, root: Path | str | recipe_source.RecipeSource | None = None
+) -> dict[str, list[str]]:
     """``{entry id: sorted profile labels}``: ``PROFILE`` when the profile's own configuration turns the
     entry on, ``PROFILE:CHECKPOINT`` when only that checkpoint's settings do. An entry without a switch
     (``detect`` empty or null) has none. A default that applies when the configuration leaves the switch
     unset counts."""
+    source_repo = _as_source(root)
     found: dict[str, set[str]] = {}
-    for profile_id in serving_profiles(root):
-        _, config = profile_configuration(profile_id, root)
+    for profile_id in serving_profiles(source_repo):
+        _, config = profile_configuration(profile_id, source_repo)
         variants = [None] + [name for name in sorted(config.get("checkpoints") or {})
                              if name != config.get("checkpoint")]
         default_on: set[str] = set()
         for checkpoint in variants:
-            view = deployment(profile_id, catalog=catalog, checkpoint=checkpoint, root=root)
+            view = deployment(profile_id, catalog=catalog, checkpoint=checkpoint, root=source_repo)
             for entry in catalog["enhancements"]:
                 if not entry["detect"] or model_spec(entry, view) is None or not applies_to_transport(entry, view):
                     continue
@@ -894,23 +938,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     parser.add_argument("--validate", action="store_true",
                         help="validate the catalog and its profiles lists, then exit")
+    recipe_source.add_recipe_arguments(parser)
     args = parser.parse_args(argv)
     try:
-        catalog = load_catalog()
-        if args.validate:
-            problems = validate(catalog)
-            for problem in problems:
-                print(problem, file=sys.stderr)
-            print(f"{CATALOG}: {len(catalog['enhancements'])} enhancements, "
-                  f"{len(catalog['not_adopted'])} not adopted, {len(problems)} problems")
-            return 1 if problems else 0
-        if not args.profile:
-            parser.error("name a profile, or give --validate")
-        view = deployment(args.profile, catalog=catalog, checkpoint=args.checkpoint, image=args.image,
-                          launch_record=args.launch_record, plan=args.plan, arm=args.arm, rank=args.rank,
-                          environment_dump=args.env_dump, arguments_dump=args.args_dump, tp=args.tp,
-                          dcp=args.dcp, transport=args.transport, enabled=tuple(args.enabled))
-        report = evaluate(catalog, view)
+        resolved = recipe_source.resolve_from_args(args) if recipe_source.has_recipe_overrides(args) else None
+        with recipe_source.use(resolved):
+            catalog = load_catalog()
+            if args.validate:
+                problems = validate(catalog)
+                for problem in problems:
+                    print(problem, file=sys.stderr)
+                print(f"{CATALOG}: {len(catalog['enhancements'])} enhancements, "
+                      f"{len(catalog['not_adopted'])} not adopted, {len(problems)} problems")
+                return 1 if problems else 0
+            if not args.profile:
+                parser.error("name a profile, or give --validate")
+            view = deployment(args.profile, catalog=catalog, checkpoint=args.checkpoint, image=args.image,
+                              launch_record=args.launch_record, plan=args.plan, arm=args.arm, rank=args.rank,
+                              environment_dump=args.env_dump, arguments_dump=args.args_dump, tp=args.tp,
+                              dcp=args.dcp, transport=args.transport, enabled=tuple(args.enabled))
+            report = evaluate(catalog, view)
     except (CatalogError, ValueError, OSError, KeyError) as error:
         print(f"check_enhancements: {error}", file=sys.stderr)
         return 2

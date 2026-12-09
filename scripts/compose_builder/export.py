@@ -61,8 +61,8 @@ from pathlib import Path
 import re
 import subprocess
 
-from runtime.common import (compose, image_lock, installer_image, profile_aliases, profiles, sparkcache, toolchain_profiles,
-                            setup)
+from runtime.common import (compose, image_lock, installer_image, profile_aliases, profiles, recipe_source,
+                            setup, sparkcache, toolchain_profiles)
 from runtime.common import serving as serving_settings
 
 HERE = Path(__file__).resolve().parent
@@ -85,8 +85,11 @@ INSTALL_ONLY = {
     "glm53-flash-nvfp4-sparkcache-crc32-tp2": "glm53-flash-nvfp4-spark-tp2",
     "glm53-flash-nvfp4-sparkcache-crc32-tp4": "glm53-flash-nvfp4-spark-tp4",
 }
-if set(INSTALL_ONLY) != {*installer_image.DCP_VARIANTS, *installer_image.LISTED_SPARKCACHE_VARIANTS}:
-    raise ValueError("INSTALL_ONLY must list exactly the DCP variants and the SparkCache variants a published lock lists")
+
+
+def _check_install_only():
+    if set(INSTALL_ONLY) != {*installer_image.DCP_VARIANTS, *installer_image.LISTED_SPARKCACHE_VARIANTS}:
+        raise ValueError("INSTALL_ONLY must list exactly the DCP variants and the SparkCache variants a published lock lists")
 
 # Lines on which a substituted site value may appear: these YAML keys, or a list item ("-").
 SITE_KEYS = {"name", "container_name", "VLLM_HOST_IP", "GLOO_SOCKET_IFNAME", "NCCL_SOCKET_IFNAME",
@@ -118,12 +121,13 @@ SETTING_FEATURES = {
 
 def profile_ids():
     """The profiles the builder lists, in compose.SUPPORTED order."""
+    _check_install_only()
     return [profile_id for profile_id in compose.SUPPORTED if profile_id not in EXCLUDED]
 
 
 def example_site(profile_id):
     owner = INSTALL_ONLY.get(profile_id, profile_id)
-    return compose.read_site(ROOT / "profiles" / owner / "compose" / "site.example.yaml")
+    return compose.read_site(recipe_source.current().recipes_root / "profiles" / owner / "compose" / "site.example.yaml")
 
 
 def _argument(command, flag):
@@ -241,7 +245,15 @@ def _checkpoints(profile_id, configuration, site, options):
     return rows
 
 
-def labels(root=ROOT):
+def _has_evidence(path, source):
+    try:
+        source.resolve_path(path, prefer="recipes")
+        return True
+    except ValueError:
+        return False
+
+
+def labels(root=None):
     """profiles/labels.json (sparkring-profile-labels/v1), validated: a purpose by profile, and by checkpoint name.
 
     ``profiles`` maps a profile ID to ``purpose``, one line, and
@@ -251,7 +263,8 @@ def labels(root=ROOT):
     an optional ``#`` anchor) that establishes it; the default checkpoint has
     the profile's own status.
     """
-    document = json.loads((Path(root) / "profiles" / "labels.json").read_text(encoding="utf-8"))
+    source = recipe_source.as_source(root)
+    document = json.loads((source.recipes_root / "profiles" / "labels.json").read_text(encoding="utf-8"))
     if set(document) != {"schema", "profiles"} or document["schema"] != "sparkring-profile-labels/v1":
         raise ValueError("profiles/labels.json: expected sparkring-profile-labels/v1 with profiles")
     for profile_id, row in document["profiles"].items():
@@ -263,7 +276,7 @@ def labels(root=ROOT):
             if keys not in ({"purpose"}, {"purpose", "status", "evidence"}) or not entry["purpose"]:
                 raise ValueError(f"profiles/labels.json: {profile_id} {name} needs a purpose, and a status and evidence or neither")
             if "status" in entry and (entry["status"] not in STATUSES
-                                      or not (Path(root) / entry["evidence"].split("#", 1)[0]).is_file()):
+                                      or not _has_evidence(entry["evidence"].split("#", 1)[0], source)):
                 raise ValueError(f"profiles/labels.json: {profile_id} {name} needs a status of {', '.join(STATUSES)} "
                                  "and an evidence file of this repository")
     return document
@@ -287,7 +300,8 @@ def _labelled(profile_id, metadata, checkpoints, document):
 
 def capacity_records():
     """performance/profile-capacity.json's records by profile ID: the engine-reported KV pools."""
-    return json.loads((ROOT / "performance" / "profile-capacity.json").read_text(encoding="utf-8"))["profiles"]
+    path = recipe_source.current().recipes_root / "performance" / "profile-capacity.json"
+    return json.loads(path.read_text(encoding="utf-8"))["profiles"]
 
 
 def kv_measurement(record, checkpoint, default):
@@ -386,7 +400,7 @@ def profile_data(profile_id, image_runtime=None, image_option=None, image_lock_v
     no rendered ``variants``.
     """
     metadata, _ = profiles.load(profile_id)
-    configuration = toolchain_profiles.read(ROOT / metadata["configuration"]["path"])
+    configuration = toolchain_profiles.read(profiles.local_path(metadata["configuration"]["path"]))
     example = example_site(profile_id)
     selected = image_runtime or compose.installer_image_runtime(profile_id)
     image_lock_value = image_lock_value or selected
@@ -438,7 +452,7 @@ def profile_data(profile_id, image_runtime=None, image_option=None, image_lock_v
         checkpoint["variants"] = variants
     inputs = compose.source_inventory(profile_id)
     # The model's display name, from the default checkpoint's repository; the profile title names that checkpoint too.
-    names = json.loads((ROOT / "profiles" / "model-names.json").read_text(encoding="utf-8"))["models"]
+    names = json.loads((recipe_source.current().recipes_root / "profiles" / "model-names.json").read_text(encoding="utf-8"))["models"]
     return {
         "id": profile_id,
         "title": metadata.get("title", profile_id),
@@ -544,6 +558,7 @@ def export(*, tag=None, commit=None, repository=REPOSITORY):
     site (site_url()) and ``aliases`` the listed profiles' short names
     (aliases()).
     """
+    _check_install_only()
     since_tag = commits_since = None
     if commit is None:
         found_tag, commit = source_identity()

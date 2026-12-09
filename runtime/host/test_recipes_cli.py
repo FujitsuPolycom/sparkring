@@ -87,24 +87,45 @@ def test_recipes_status_json_and_text_default_in_repo(tmp_path, capsys):
     assert doc["active"]["mode"] == "in-repo"
     assert Path(doc["active"]["recipes_root"]) == CORE_ROOT.resolve()
     assert doc["pin"]["schema"] == recipe_fetch.PIN_SCHEMA
-    assert doc["pin_populated"] is False
+    assert doc["pin"]["tag"] == "v0.1.0-recipes.1"
+    assert doc["pin_populated"] is True
+    assert doc["pin_cached"] is False
     assert doc["cached_entries"] == []
 
     assert recipes_cli.main(["status", "--color=never"], core_root=CORE_ROOT, cache_dir=tmp_path / "cache") == 0
     out = capsys.readouterr().out
     assert "Active recipes:" in out and "[in-repo]" in out
-    assert "pending commit/sha256" in out
+    assert "pinned, not cached" in out
 
 
 def test_recipes_pull_verify_status_and_unpinned_refusal(tmp_path, capsys):
-    tar_bytes = _tarball_from_dir(FIXTURE_ROOT)
+    tag = "v0.0.1-test.1"
+    tar_bytes = _tarball_from_dir(FIXTURE_ROOT, prefix=f"sparkring-recipes-{tag}")
     tar_sha = hashlib.sha256(tar_bytes).hexdigest()
-    tag_route = "/FujitsuPolycom/sparkring-recipes/archive/refs/tags/v0.1.0-recipes.1.tar.gz"
+    tag_route = f"/FujitsuPolycom/sparkring-recipes/archive/refs/tags/{tag}.tar.gz"
     branch_route = "/FujitsuPolycom/sparkring-recipes/archive/refs/heads/main.tar.gz"
     cache_dir = tmp_path / "cache"
 
-    # Unpopulated pin refuses default pull cleanly.
-    assert recipes_cli.main(["pull"], core_root=CORE_ROOT, cache_dir=cache_dir) == 2
+    # Unpopulated pin refuses default pull cleanly without touching the network.
+    unpinned_core = tmp_path / "unpinned_core"
+    unpinned_pin = unpinned_core / "runtime/common/recipe-pin.json"
+    unpinned_pin.parent.mkdir(parents=True)
+    unpinned_pin.write_text(
+        json.dumps(
+            {
+                "schema": recipe_fetch.PIN_SCHEMA,
+                "repository": "https://github.com/FujitsuPolycom/sparkring-recipes",
+                "tag": "v0.1.0-recipes.1",
+                "commit": None,
+                "tarball_url": None,
+                "tarball_sha256": None,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert recipes_cli.main(["pull"], core_root=unpinned_core, cache_dir=cache_dir) == 2
     assert "Refusing unpinned remote fetch" in capsys.readouterr().err
 
     with _http_fixture_server({tag_route: tar_bytes, branch_route: tar_bytes}) as (opener, hits):
@@ -120,7 +141,7 @@ def test_recipes_pull_verify_status_and_unpinned_refusal(tmp_path, capsys):
 
         # Tag pull downloads, extracts, and caches.
         assert recipes_cli.main(
-            ["pull", "--recipe-ref", "v0.1.0-recipes.1", "--json"],
+            ["pull", "--recipe-ref", tag, "--json"],
             core_root=CORE_ROOT,
             cache_dir=cache_dir,
             opener=opener,
@@ -133,7 +154,7 @@ def test_recipes_pull_verify_status_and_unpinned_refusal(tmp_path, capsys):
 
         # Second pull reuses cache without touching HTTP.
         assert recipes_cli.main(
-            ["pull", "--recipe-ref", "v0.1.0-recipes.1", "--json"],
+            ["pull", "--recipe-ref", tag, "--json"],
             core_root=CORE_ROOT,
             cache_dir=cache_dir,
             opener=opener,
@@ -151,7 +172,7 @@ def test_recipes_pull_verify_status_and_unpinned_refusal(tmp_path, capsys):
 
         # Verify against the remote ref succeeds offline via cache.
         assert recipes_cli.main(
-            ["verify", "--recipe-ref", "v0.1.0-recipes.1", "--json"],
+            ["verify", "--recipe-ref", tag, "--json"],
             core_root=CORE_ROOT,
             cache_dir=cache_dir,
             opener=opener,
@@ -216,11 +237,12 @@ def test_top_level_sparkring_recipes_and_cli_wiring(tmp_path, monkeypatch, capsy
     assert doc["active"]["mode"] == "in-repo"
 
     # Remote ref works seamlessly through `sparkring models` and `sparkring images`.
-    tar_bytes = _tarball_from_dir(FIXTURE_ROOT)
-    tag_route = "/FujitsuPolycom/sparkring-recipes/archive/refs/tags/v0.1.0-recipes.1.tar.gz"
+    tag = "v0.0.1-test.1"
+    tar_bytes = _tarball_from_dir(FIXTURE_ROOT, prefix=f"sparkring-recipes-{tag}")
+    tag_route = f"/FujitsuPolycom/sparkring-recipes/archive/refs/tags/{tag}.tar.gz"
     with _http_fixture_server({tag_route: tar_bytes}) as (opener, _):
         monkeypatch.setattr(recipe_fetch, "_DEFAULT_OPENER", opener)
-        assert models.main(["--recipe-ref", "v0.1.0-recipes.1", "--json"]) == 0
+        assert models.main(["--recipe-ref", tag, "--json"]) == 0
         model_rows = json.loads(capsys.readouterr().out)
         assert sorted(r["profile"] for r in model_rows) == [
             "fixture-pair-tp2",
@@ -228,7 +250,7 @@ def test_top_level_sparkring_recipes_and_cli_wiring(tmp_path, monkeypatch, capsy
             "fixture-ring-tp8",
         ]
 
-        assert images.main(["--recipe-ref", "v0.1.0-recipes.1", "--json"]) == 0
+        assert images.main(["--recipe-ref", tag, "--json"]) == 0
         image_rows = json.loads(capsys.readouterr().out)
         assert [r["name"] for r in image_rows] == ["fixture-v3"]
 

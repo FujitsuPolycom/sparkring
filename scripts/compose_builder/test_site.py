@@ -5,7 +5,7 @@ from urllib.parse import unquote, urlsplit
 
 import pytest
 
-from runtime.common import installer, installer_image, profiles, serving, thinking
+from runtime.common import installer, installer_image, profiles, recipe_source, serving, thinking
 from runtime.host import placement
 from scripts.compose_builder import export, site
 from scripts.compose_builder.test_compose_builder import run_engine, NODE
@@ -67,7 +67,7 @@ def test_thinking_shows_the_installed_default_with_the_profile_s_serving_default
 
 
 def test_variant_labels_are_short(public):
-    names = site.json.loads(site.read("profiles/model-names.json"))
+    names = site.json.loads((recipe_source.current().recipes_root / "profiles/model-names.json").read_text(encoding="utf-8"))
     for p in public["profiles"]:
         for label in [p["variant"], *(c["variant"] for c in p["checkpoints"])]:
             assert len(label) <= 12, f"{p['id']}: add a short_labels entry for {label!r}"
@@ -77,7 +77,8 @@ def test_variant_labels_are_short(public):
 
 
 def test_release_label_names_the_release_the_page_is_built_for(public):
-    records = [site.json.loads(p.read_text(encoding="utf-8")) for p in (site.ROOT / "runtime/releases").glob("*/status.json")]
+    releases_root = recipe_source.current().recipes_root / "runtime/releases"
+    records = [site.json.loads(p.read_text(encoding="utf-8")) for p in releases_root.glob("*/status.json")]
     for record in records:
         if site.RELEASE.fullmatch(str(record.get("release"))):
             # A record may live in its installer image's directory; the release field identifies it.
@@ -401,7 +402,7 @@ def test_command_guide_is_short_and_takes_its_table_from_the_reference():
 
 def test_landing_context_and_kv_match_the_readme_installer_table(public):
     from runtime.common.profile_aliases import canonical
-    from scripts.generate_profiles import INSTALLER_TABLE
+    installer_table = "| Model | Checkpoint | Sparks | `--profile` value |"
     html = site.landing(public)
     head = html.split('id="profile-table"', 1)[1].split('</thead>', 1)[0]
     assert re.findall(r'<th scope="col">(.*?)</th>', head) == [
@@ -410,7 +411,7 @@ def test_landing_context_and_kv_match_the_readme_installer_table(public):
     cells = {re.search(r"<code>(.*?)</code>", row)[1]: re.findall(r'<td data-label="([^"]+)">(.*?)</td>', row)
              for row in table.split("<tr>")[2:] if "<code>" in row}
     lines = site.read("README.md").splitlines()
-    header = next(n for n, line in enumerate(lines) if line.startswith(INSTALLER_TABLE))
+    header = next(n for n, line in enumerate(lines) if line.startswith(installer_table))
     readme = [[c.strip() for c in line.strip().strip("|").split("|")] for line in lines[header + 2:]
               if line.startswith("| ")]
     readme = readme[:next((i for i, row in enumerate(readme) if len(row) != 7), len(readme))]
