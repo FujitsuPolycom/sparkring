@@ -3,7 +3,8 @@
 
 By default the package stages an explicit runtime manifest (runtime code,
 transport, integrations, packaging, profiles, scripts, active release
-selection JSONs, and root license/manifest/entry-point files) and omits test
+selection JSONs, profile guides/pinned release inputs referenced by shipped
+profiles, and root license/manifest/entry-point files) and omits test
 suites (``test_*.py``, ``*_test.py``, ``conftest.py``, ``tests/``), benchmark
 dumps (``performance/``), historical ``runtime/releases/*`` payloads, raw
 ``.tar.gz``/``.gz`` archives, and the full Git history bundle
@@ -80,6 +81,17 @@ ACTIVE_RELEASE_TOP_FILES = frozenset({
     "runtime/releases/installer-releases.json",
     "runtime/releases/installer-capabilities.json",
 })
+# Profile guides and pinned release inputs outside the general slim-manifest
+# directories so every shipped profile loads cleanly from a slim .deb (including
+# ``sparkring models`` / ``profiles.load()``) while keeping unrelated docs, bulk
+# benchmark dumps, source patches, and overlay archives excluded.
+RUNTIME_PROFILE_FILES = frozenset({
+    "docs/operations/install.md",
+    "docs/operations/deepseek-0731.md",
+    "runtime/releases/shared-2026.09.3/sources/manifest.json",
+    "performance/records/glm53-flash/r33-image020-tp4-dcp4-sparkcache-20260911.md",
+    "runtime/releases/glm53-spark-mtp3-managed-mesh-tp4/compatibility-sources.tar.gz",
+})
 EXCLUDED_ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".gz")
 EXCLUDED_SUBTREES = (
     "performance/",
@@ -100,6 +112,8 @@ def is_runtime_manifest_path(relative):
     normalized = str(relative).lstrip("./").rstrip("/")
     if not normalized:
         return False
+    if normalized in RUNTIME_PROFILE_FILES:
+        return True
     if any(normalized == prefix.rstrip("/") or normalized.startswith(prefix) for prefix in EXCLUDED_SUBTREES):
         return False
     if normalized.lower().endswith(EXCLUDED_ARCHIVE_SUFFIXES):
