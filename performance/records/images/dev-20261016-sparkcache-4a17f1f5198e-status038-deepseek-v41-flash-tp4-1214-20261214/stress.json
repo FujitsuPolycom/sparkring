@@ -1,0 +1,29 @@
+{
+  "rounds": 8,
+  "n": 256,
+  "degenerate": 0,
+  "wrong": 0,
+  "errors": 0,
+  "seconds": 83.8,
+  "degenerate_items": [],
+  "wrong_ids": [],
+  "wrong_samples": [],
+  "error_samples": [],
+  "ok": true,
+  "dashboard_quiet": {
+    "state": "not held",
+    "where": "Node A",
+    "holder": null,
+    "was_on_before": null,
+    "service": null,
+    "detail": "Host key verification failed."
+  },
+  "cluster_hold": {
+    "state": "not held",
+    "where": "Node A",
+    "holder": null,
+    "reason": null,
+    "since": null,
+    "detail": "Host key verification failed."
+  }
+}

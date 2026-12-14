@@ -80,10 +80,15 @@ sudo sparkring install --profile deepseek-v41-flash-tp4 --checkpoint 1214
   same prompt as the 1017 release's reference encoder; without them and with
   thinking on, the reference keeps the reasoning of earlier tool steps and
   the image's encoder drops it.
-- The DeepSeek `1214` entry is **research-only** until a ring has installed
-  it with `--checkpoint 1214` and passed the functional checks and the
-  correctness screen. Its weights, files and settings differ from `1017` only
-  as the table above says.
+- The DeepSeek `1214` entry is **implemented** on installer image
+  `dev-20261016-sparkcache-4a17f1f5198e-status038` on four Sparks: `sudo
+  sparkring install --checkpoint 1214` installed it on one ring, where it
+  passed all 7 functional checks and a 256-request correctness screen with no
+  degenerate, failed or wrong response, and returned three parallel tool
+  calls in one turn
+  ([record](../../performance/records/images/dev-20261016-sparkcache-4a17f1f5198e-status038-deepseek-v41-flash-tp4-1214-20261214.md)).
+  Its weights, files and settings differ from `1017` only as the table above
+  says.
 - The Qwen `qad-step5500-mxfp8-attention` entry is **implemented** on the
   installer image on two and four Sparks. On one pair and one four-Spark
   ring, `sudo sparkring install` derived it on the Sparks (on the pair,
