@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
+import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -190,6 +192,24 @@ def validate_locked_profile_assets(source: recipe_source.RecipeSource) -> int:
     return len(lock["profile_assets"])
 
 
+def _load_generator(source: recipe_source.RecipeSource, relative: str):
+    """Load an optional generator script from ``recipes_root`` or ``core_root``, or return None."""
+    for root in (source.recipes_root, source.core_root):
+        script_path = root / relative
+        if not script_path.is_file():
+            continue
+        if root == source.core_root and root == ROOT:
+            return importlib.import_module(relative.removesuffix(".py").replace("/", "."))
+        mod_name = f"_sparkring_recipe_gen_{Path(relative).stem}"
+        spec = importlib.util.spec_from_file_location(mod_name, script_path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    return None
+
+
 def validate_all(
     recipes_dir: str | Path | None = None,
     *,
@@ -216,11 +236,13 @@ def validate_all(
             if (source.recipes_root / "profiles/compatibility.json").is_file() and (
                 source.recipes_root / "README.md"
             ).is_file():
-                from scripts.generate_profiles import generate
-                generated = generate(check=True, root=source.recipes_root)
+                gen_profiles = _load_generator(source, "scripts/generate_profiles.py")
+                if gen_profiles is not None:
+                    generated = gen_profiles.generate(check=True, root=source.recipes_root)
             if (source.recipes_root / "performance/enhancements.json").is_file():
-                from scripts import generate_enhancements
-                enhancements = generate_enhancements.generate(check=True, root=source.recipes_root)
+                gen_enhancements = _load_generator(source, "scripts/generate_enhancements.py")
+                if gen_enhancements is not None:
+                    enhancements = gen_enhancements.generate(check=True, root=source.recipes_root)
     return {
         "recipes_root": str(source.recipes_root),
         "mode": source.mode,

@@ -79,7 +79,6 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from integrations.vllm.rocenante_prepared.sparkring_transport_selector import HOST_SOURCE_FILES  # noqa: E402
 from runtime.common import image_lock, installer_image  # noqa: E402
-from runtime.images.feature_extension import pinned_bytes  # noqa: E402
 
 SCHEMA = "sparkring-derived-layer-descriptor/v1"
 SITE = "/usr/local/lib/python3.12/dist-packages/"
@@ -125,6 +124,14 @@ def digest(data):
 
 
 sha = digest
+
+
+def pinned_bytes(data, expected):
+    canonical = data.replace(b"\r\n", b"\n")
+    for value in (data, canonical, canonical.replace(b"\n", b"\r\n")):
+        if digest(value) == expected:
+            return value
+    raise ValueError("Feature source content differs from its pinned bytes")
 
 
 def require(condition, message):

@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from runtime.common import recipe_source  # noqa: E402
 from scripts.compose_builder import export, site, verify  # noqa: E402
 
 
@@ -41,35 +42,38 @@ def main(argv=None):
                         help="random valid sites per profile checkpoint for --verify on each non-default image")
     parser.add_argument("--default-image-only", action="store_true",
                         help="write no data files for the other installer images")
+    recipe_source.add_recipe_arguments(parser)
     args = parser.parse_args(argv)
-    data = export.export(tag=args.tag, commit=args.commit, repository=args.repository)
-    if args.default_image_only:
-        data["images"] = [row for row in data["images"] if row["default"]]
-    meta = {key: data[key] for key in ("repository", "tag", "commit", "ref", "since_tag", "commits_since", "site_url")}
-    images = {row["file"]: export.image_data(row["name"]) for row in data["images"] if row["file"]}
-    summary = None
-    if args.verify:
-        node = shutil.which("node")
-        if node is None:
-            parser.error("--verify needs Node.js on PATH")
-        runs = [(data, args.cases), *(({**meta, **image}, args.image_cases) for image in images.values())]
-        failures, summary = [], {}
-        for subject, count in runs:
-            result = verify.run(subject, per_checkpoint=count, seed=args.seed, node=node)
-            failures += [f"{subject['image'] or 'default image'}: {line}" for line in result.pop("failures")]
-            for key, value in result.items():
-                summary[key] = value if key == "seed" else summary.get(key, 0) + value
-        if failures:
-            print("The engine differs from compose.build; no page was written:", file=sys.stderr)
-            for line in failures[:20]:
-                print("  " + line, file=sys.stderr)
-            return 1
-    args.output.mkdir(parents=True, exist_ok=True)
-    path = args.output / "index.html"
-    site.write(args.output, export.page(data, summary), meta)
-    for file, image in images.items():
-        (args.output / file).parent.mkdir(parents=True, exist_ok=True)
-        (args.output / file).write_text(json.dumps(image, separators=(",", ":")), encoding="utf-8", newline="\n")
+    resolved = recipe_source.resolve_from_args(args) if recipe_source.has_recipe_overrides(args) else None
+    with recipe_source.use(resolved):
+        data = export.export(tag=args.tag, commit=args.commit, repository=args.repository)
+        if args.default_image_only:
+            data["images"] = [row for row in data["images"] if row["default"]]
+        meta = {key: data[key] for key in ("repository", "tag", "commit", "ref", "since_tag", "commits_since", "site_url")}
+        images = {row["file"]: export.image_data(row["name"]) for row in data["images"] if row["file"]}
+        summary = None
+        if args.verify:
+            node = shutil.which("node")
+            if node is None:
+                parser.error("--verify needs Node.js on PATH")
+            runs = [(data, args.cases), *(({**meta, **image}, args.image_cases) for image in images.values())]
+            failures, summary = [], {}
+            for subject, count in runs:
+                result = verify.run(subject, per_checkpoint=count, seed=args.seed, node=node)
+                failures += [f"{subject['image'] or 'default image'}: {line}" for line in result.pop("failures")]
+                for key, value in result.items():
+                    summary[key] = value if key == "seed" else summary.get(key, 0) + value
+            if failures:
+                print("The engine differs from compose.build; no page was written:", file=sys.stderr)
+                for line in failures[:20]:
+                    print("  " + line, file=sys.stderr)
+                return 1
+        args.output.mkdir(parents=True, exist_ok=True)
+        path = args.output / "index.html"
+        site.write(args.output, export.page(data, summary), meta)
+        for file, image in images.items():
+            (args.output / file).parent.mkdir(parents=True, exist_ok=True)
+            (args.output / file).write_text(json.dumps(image, separators=(",", ":")), encoding="utf-8", newline="\n")
     print(json.dumps({"page": str(path), "ref": data["ref"], "profiles": len(data["profiles"]), "images": len(data["images"]),
                       "verification": summary}))
     return 0
