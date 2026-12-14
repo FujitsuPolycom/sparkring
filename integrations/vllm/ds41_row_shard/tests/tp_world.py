@@ -67,11 +67,12 @@ class Group:
         return total
 
     def all_gather(self, tensor, dim=-1):
-        assert dim == 0
+        resolved_dim = dim if dim >= 0 else tensor.ndim + dim
+        assert 0 <= resolved_dim < tensor.ndim
         items = self._exchange(tensor)
         if rank() == 0:
             self.calls.append(("all_gather", tuple(tensor.shape)))
-        return torch.cat(items, dim=0)
+        return torch.cat(items, dim=resolved_dim)
 
 
 def run(world: int, body):
