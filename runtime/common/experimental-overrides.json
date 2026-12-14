@@ -59,7 +59,10 @@
         "DS41_ROW_SHARD_COMPACT_ROUTES": "1",
         "DS41_ROW_SHARD_LOCAL_QUERIES": "1",
         "DS41_ROW_SHARD_KV_LATENTS": "1",
-        "DS41_ROW_SHARD_COMPRESSOR_LATENTS": "1"
+        "DS41_ROW_SHARD_COMPRESSOR_LATENTS": "1",
+        "DS41_ROW_SHARD_LOCAL_INDEXER": "1",
+        "DS41_ROW_SHARD_BOUNDARY_LATENTS": "1",
+        "DS41_ROW_SHARD_ENCODER_ONLY": "1"
       },
       "companion_switches": {
         "chain_all_gather": {

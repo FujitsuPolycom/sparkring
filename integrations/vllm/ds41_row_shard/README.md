@@ -44,7 +44,9 @@ context limit. Use `--context-length`
 for a smaller limit.
 
 The installer enables compact routing, full-head local-query attention,
-narrow KV gathers, and packed compressor projections. Full-head prefill
+narrow KV gathers, packed compressor projections, rank-local indexers,
+shard-local boundary global-KV latents, fused dtype-grouped boundary
+compaction, and encoder-only non-terminal prefill. Full-head prefill
 holds additional weights per rank. The SIRCL hardware trial used manual
 containers. The installer plan has offline coverage. [SIRCL trial](../../../performance/records/deepseek-v41-flash/row-owned-sircl-path4-20261119.md)
 
@@ -71,6 +73,19 @@ uses complete local KV caches. Set `DS41_ROW_SHARD_KV_LATENTS=1` to gather
 only KV latents on eligible layers. With both flags set,
 `DS41_ROW_SHARD_COMPRESSOR_LATENTS=1` also packs and gathers the
 index-source layers' projections without changing their dtype bits.
+Set `DS41_ROW_SHARD_LOCAL_INDEXER=1` (requires `DS41_ROW_SHARD_LOCAL_QUERIES=1`
+and `DS41_ROW_SHARD_COMPRESSOR_LATENTS=1`) to omit `qr` and index weights from
+the index-source gather, score and select index rows locally per rank, and skip
+top-k index all-gathers before local full-head attention.
+Set `DS41_ROW_SHARD_BOUNDARY_LATENTS=1` to project the ratio-1 CED boundary
+compressor locally and all-gather only its 512-column latents instead of the
+full hidden state; boundary suffix compaction packs tensors by dtype into one
+BF16 all-reduce and one FP32 all-reduce.
+Set `DS41_ROW_SHARD_ENCODER_ONLY=1` (works with `DS41_ROW_SHARD_PREFILL=1` or
+standalone) to skip CED decoder layers 20..39 and DFlash drafting on pure
+non-terminal prefill chunks where every request has more than `CED_WINDOW`
+(128) prompt tokens remaining, advancing each request's CED prefix boundary so
+later chunks never read unpopulated decoder SWA slots.
 Set `DS41_ROW_SHARD_ENGRAM_BANDS=1` to test feature-banded Engram lookups.
 The unbanded build had the highest medians on the measured NCCL cycle.
 
