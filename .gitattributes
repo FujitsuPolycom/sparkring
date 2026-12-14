@@ -52,3 +52,6 @@ integrations/vllm/dcp2_prefill/*.patch whitespace=-trailing-space
 
 # Pinned SparkCache source bytes must survive Windows checkouts unchanged.
 integrations/sparkcache/4a17f1f5198e/** -text whitespace=cr-at-eol
+# Committed with CRLF line endings; r35.py hashes its stored bytes. Without -text
+# every fresh checkout reports it modified and the installer refuses the source.
+runtime/images/sparkring-r35/contracts/vllm-connector-jobs.json -text
