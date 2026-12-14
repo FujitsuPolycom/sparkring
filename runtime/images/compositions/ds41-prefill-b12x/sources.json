@@ -1,0 +1,138 @@
+{
+  "schema": "sparkring-source-payload/v1",
+  "purpose": "Phase 2A+2B DeepSeek-V4.1 prefill B12X Python kernel backports over dev-20261016-sparkcache-4a17f1f5198e-status038 (CUTLASS DSL 4.7.0, FlashInfer 0.7.1, PyTorch 2.13.0+cu130): SM12x BF16 prefill MLA (mg_n_hg=2, L2 evict_first removal, compile-time SWA/Indexed split, streaming Q/O hints, barrier fusion, 3-buf XV reuse), vectorized aligned ratio-2 mla_compress, lagged tf32_tma fused mHC normalization, and SM12x TMA async.shared/sync_warp/mbarrier_init fencing.",
+  "parent_release": "dev-20261016-sparkcache-4a17f1f5198e-status038",
+  "parent_image_id": "sha256:f625053225d4b57bfd7d0bb2e8348fea38e69472b10cef87c4701928abc7c4a8",
+  "site_packages": "/usr/local/lib/python3.12/dist-packages/",
+  "sources": {
+    "b12x": {
+      "parent_version": "1.5.0",
+      "cutlass_dsl_version": "4.7.0",
+      "flashinfer_version": "0.7.1",
+      "torch_version": "2.13.0+cu130",
+      "upstream_repo": "local-inference-lab/flashinfer",
+      "backport_commits": [
+        "5f6d0741a2c2a8c453e685395812a4c828975ad5",
+        "99fb75dc526299cdf972ac75df540967bf89d033",
+        "ba974a44764f57114c0e0a59b066cbc62af4374c",
+        "7537a73dfd84a434092bbd8e193419e30f670326",
+        "41047010c8e8209e604373478cfd1ae98f880411",
+        "ac91d92a8a6d4847cbea724bc20deb42953b9791",
+        "4f13c029be468f50c4d79cced4b1e55befd7d477",
+        "1a4ac8ba664f46850a423932ea0b1153d274856e"
+      ]
+    }
+  },
+  "transport_sources": [
+    {
+      "path": "b12x/preparation/__init__.py",
+      "sha256": "e6d534fb66d94a38055798e30bea81ab95b25b8113210bb40d991790c2afbf78"
+    },
+    {
+      "path": "b12x/preparation/types.py",
+      "sha256": "d5ef6544b4844f2cbaaa627dba0cf2b871393f4a2b2d6136454d388c3a0f1fc7"
+    },
+    {
+      "path": "b12x/preparation/tuning.py",
+      "sha256": "5eb916d0758733d2ea6e012cede295513cbd8add348e7880ca2ec54013713cff"
+    },
+    {
+      "path": "b12x/preparation/session.py",
+      "sha256": "d3c55771100a2b53e1e03322cbfbb20235cb19c7285024c30be8674136daaaf6"
+    },
+    {
+      "path": "b12x/_lib/compile_plan.py",
+      "sha256": "434e065e94cb773863c072e07ef4b1ff2d9f5d72076b84fece4102b682bacf0e"
+    },
+    {
+      "path": "b12x/_lib/program_cache.py",
+      "sha256": "836a7d2d1c1f33c066d5522878dfc98d4bc639f35b8fe16f52f5e312b9372619"
+    }
+  ],
+  "files": [
+    {
+      "path": "b12x/_lib/ds41_prefill_intrinsics.py",
+      "package": "b12x",
+      "inherited_sha256": null,
+      "sha256": "602048cbcb77357ed941d2b8442f14a30ab8c2a9ffc5c97900d266c2b0dec6ce",
+      "bytes": 6251
+    },
+    {
+      "path": "b12x/attention/_shared/mla/decode_math.py",
+      "package": "b12x",
+      "inherited_sha256": "5978dc7d54ecb4aa00776a26707c0b871c0d95008eab2639f3e5f3dac2ac0b58",
+      "sha256": "5765a42ef7994885b1e91c61a3f1cb24c55d722ee13652b1eee7600d6b7a1e64",
+      "bytes": 142193
+    },
+    {
+      "path": "b12x/attention/_shared/mla/io_mg.py",
+      "package": "b12x",
+      "inherited_sha256": "b582b693ca62fa71de581dfca6ddb61088e4c889ddac5a62f76dce78ccaaa871",
+      "sha256": "d8dbc7f3e74accd15e9e23ed6ce1c7509e0324f1ac66d8e40a92ed6feac7167b",
+      "bytes": 12897
+    },
+    {
+      "path": "b12x/attention/_shared/mla/kernel.py",
+      "package": "b12x",
+      "inherited_sha256": "d4916b11ac485aa327cfa32662427ddc7a09929c09f39f07ae6974d5ad28d63c",
+      "sha256": "9652436f3ae06b7a70acad3060808b9441120d5aa5fa010b566b57716f03c761",
+      "bytes": 139865
+    },
+    {
+      "path": "b12x/attention/_shared/mla/prefill.py",
+      "package": "b12x",
+      "inherited_sha256": "6f4102e1ef94ed1138102370b569319557eaaa5e1e5b2c7f0de0be7759fefee9",
+      "sha256": "1248ceee87a0acbaba540b882c183a14df389f873675cb52efac5173d4ec5b15",
+      "bytes": 23140
+    },
+    {
+      "path": "b12x/attention/_shared/mla/prefill_mg.py",
+      "package": "b12x",
+      "inherited_sha256": "35afe9e494ca4d7766bd84207171fdf22e0b5197139b74b77dde3c3d48eaae2c",
+      "sha256": "a9127efaddc8dd857b94a7ce5a4766e0f74223372e66bfc8cbf7fe48f2f2f034",
+      "bytes": 235863
+    },
+    {
+      "path": "b12x/attention/_shared/mla/smem_mg.py",
+      "package": "b12x",
+      "inherited_sha256": "3abc5dfc8bceadb98a057c936e2a62a9c6cb9649a637f45f79f99ded68cbce5f",
+      "sha256": "a003a06159c31028549d531cc4289c31e0eec89d1836ba1a398fc4c98c005a37",
+      "bytes": 24460
+    },
+    {
+      "path": "b12x/attention/mla_compress/_cute.py",
+      "package": "b12x",
+      "inherited_sha256": "12cc115259165297ac219f4f05ea9388c7e13661271b69359fdb5a10c6edd4e3",
+      "sha256": "afd17c8bc6892669f83e9782b01f174f77bc88ffc531a485864a7b9a271dd98f",
+      "bytes": 16368
+    },
+    {
+      "path": "b12x/norm/mhc/_impl.py",
+      "package": "b12x",
+      "inherited_sha256": "40a344267d7ee548d7148a3f089b93a000e8dbb3fd707c579d9eeda1fb2ce5a2",
+      "sha256": "7d1bd292fe7c51c3e625b86eab079197be40eaed086080cb61a05afa80af78b2",
+      "bytes": 57310
+    },
+    {
+      "path": "b12x/norm/mhc/_kernels.py",
+      "package": "b12x",
+      "inherited_sha256": "7c8c7c6e777ff63762ce8183d098a1e56d7a13821ff5b7c797d381430c8676e5",
+      "sha256": "3faa103187a3e72ff92e1f778d8ac67b7be31fc1a1c7cd2efbad0d7cddb431c6",
+      "bytes": 259457
+    },
+    {
+      "path": "b12x/norm/mhc/_pre_prefill.py",
+      "package": "b12x",
+      "inherited_sha256": "1e7136f5a63033cd9e9fad7abcdc3840c08d7e618b8f150d9ab4775e9a121c50",
+      "sha256": "78281a0528c036aedb5e054d1ff53f9fac8a6a6d2da4f88667526abeaa8c18fc",
+      "bytes": 18854
+    },
+    {
+      "path": "b12x/norm/mhc/_preparation.py",
+      "package": "b12x",
+      "inherited_sha256": "0fe091a58e484e305896a055fea6f60966fb04c55f8af87c1db9b3787ad06c03",
+      "sha256": "9b078326386379597857a51d6e637f884f30f4b23ce85342c4bd260bdf33040c",
+      "bytes": 22942
+    }
+  ]
+}
