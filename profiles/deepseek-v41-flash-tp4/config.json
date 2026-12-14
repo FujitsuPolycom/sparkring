@@ -25,6 +25,15 @@
         "index_sha256": "74b0686a3d2891980d5e303251b075a3bccae2c2ff650747db2620a649b98fa8"
       },
       "served_model_name": "DeepSeek-V4.1-Flash-1017-TP4"
+    },
+    "1214": {
+      "model": {
+        "repository": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+        "revision": "8108c1f477ea07125394e8be834696f6f9b13cfe",
+        "config_sha256": "8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879",
+        "index_sha256": "defec104573adef334cdd62afa003f4b939dbfdd5b027c1b429b040a6972e05e"
+      },
+      "served_model_name": "DeepSeek-V4.1-Flash-1214-TP4"
     }
   },
   "topology": "direct-cycle-4",

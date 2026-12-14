@@ -47,6 +47,7 @@ sudo sparkring install --profile qwen38-flash-next-tp2 --checkpoint qad-step5500
 sudo sparkring install --profile glm53-flash-nvfp4-spark-tp4 --checkpoint nvidia-nvfp4
 sudo sparkring install --profile glm53-flash-nvfp4-spark-tp2 --checkpoint nvfp4-qad
 sudo sparkring install --profile deepseek-v41-flash-tp4 --checkpoint 1017
+sudo sparkring install --profile deepseek-v41-flash-tp4 --checkpoint 1214
 ```
 
 | Profiles | `--checkpoint` | Checkpoint | Settings that differ from the default |
@@ -67,6 +68,7 @@ sudo sparkring install --profile deepseek-v41-flash-tp4 --checkpoint 1017
 | `deepseek-v41-flash-sparkcache-tp4` | `original` (default) | DeepSeek-V4.1-Flash, as above | — |
 | `deepseek-v41-flash-sparkcache-tp4` | `1017` | DeepSeek-V4.1-Flash-1017, as below | Served as `DeepSeek-V4.1-Flash-1017-TP4`; the connector's checkpoint identity `642667f8…` and the cache root `/cache/deepseek-v41-flash-sparkcache-ab53c097d7ca-1bae0e108899`, so each revision's cache is its own. Research-only: the 1017 weights served under this profile on 2026-10-17 as a research configuration ([record](../../performance/records/images/dev-20261016-sparkcache-4a17f1f5198e-status038-installer-fixes-ring8-20261017.md)); no run with the entry itself yet. |
 | `deepseek-v41-flash-tp4` | `1017` | [DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/1bae0e1088993b9b82de08f59de5be5a34e42170) by DeepSeek, revision `1bae0e108899`: new weights with the original's architecture, `config.json`, weight index and tokenizer files | Served as `DeepSeek-V4.1-Flash-1017-TP4`. The release's reference prompt encoder (`encoding/encoding.py`) changed how tool results are rendered; the image's vLLM encoder predates that change |
+| `deepseek-v41-flash-tp4` | `1214` | [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/8108c1f477ea07125394e8be834696f6f9b13cfe) by DeepSeek, revision `8108c1f477ea`: new weights with the original's architecture, `config.json` and tokenizer files. Its weight index lists the same tensors in the same 48 shards, with 256 vision tensors in other shards, so the entry pins its own index | Served as `DeepSeek-V4.1-Flash-1214-TP4`. The release adds a reference `chat_template.jinja`, which vLLM does not read for this model, and changes the reference prompt encoder again; the image's vLLM encoder predates both releases' encoder changes |
 
 - The DeepSeek `1017` entry is **implemented** on installer image
   `dev-20261013-dcp2prefill-status038-sircl-tp6` on four Sparks: `sudo sparkring
@@ -78,6 +80,10 @@ sudo sparkring install --profile deepseek-v41-flash-tp4 --checkpoint 1017
   same prompt as the 1017 release's reference encoder; without them and with
   thinking on, the reference keeps the reasoning of earlier tool steps and
   the image's encoder drops it.
+- The DeepSeek `1214` entry is **research-only** until a ring has installed
+  it with `--checkpoint 1214` and passed the functional checks and the
+  correctness screen. Its weights, files and settings differ from `1017` only
+  as the table above says.
 - The Qwen `qad-step5500-mxfp8-attention` entry is **implemented** on the
   installer image on two and four Sparks. On one pair and one four-Spark
   ring, `sudo sparkring install` derived it on the Sparks (on the pair,
