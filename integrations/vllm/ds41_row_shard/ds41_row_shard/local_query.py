@@ -113,7 +113,12 @@ def _index_rows(attention, q):
 
 def _index_positions(attention, positions, iq):
     own = STATE.ownership
-    if own is not None and iq.shape[0] != positions.shape[0] and iq.shape[0] == own.geometry.owned:
+    if (
+        own is not None
+        and is_local_indexer(attention, own)
+        and iq.shape[0] != positions.shape[0]
+        and iq.shape[0] == own.geometry.owned
+    ):
         return own.local(positions)
     return positions
 

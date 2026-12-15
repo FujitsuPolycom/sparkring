@@ -164,9 +164,9 @@ _INDEXER_SCORE_EDITS = (
         "                    q_mxfp4=iq_data[offset:end],\n"
         "                    q_scales=iq_scale[offset:end],\n"
         "                    query_weights=iw[offset:end],\n",
-        "                    q_mxfp4=_ds41_index_slice(iq_data, offset, end),\n"
-        "                    q_scales=_ds41_index_slice(iq_scale, offset, end),\n"
-        "                    query_weights=_ds41_index_slice(iw, offset, end),\n",
+        "                    q_mxfp4=_ds41_index_slice(iq_data, offset, end, self),\n"
+        "                    q_scales=_ds41_index_slice(iq_scale, offset, end, self),\n"
+        "                    query_weights=_ds41_index_slice(iw, offset, end, self),\n",
     ),
     (
         "                dsa_indexer.select(binding)\n\n",

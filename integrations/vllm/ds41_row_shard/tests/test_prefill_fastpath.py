@@ -196,6 +196,78 @@ def test_local_indexer_positions_slice_and_scoring_skip_all_gather(world, owned_
     assert group.calls == []
 
 
+def test_index_slice_ignores_compacted_boundary_and_decoder_rows_matching_owned_count():
+    world, rows = 4, 8192
+    owned = rows // world
+
+    def run_rank(rank):
+        geometry = core.row_geometry(rows, world, rank, min_owned=1)
+        own = core.Ownership(
+            geometry,
+            tp_world.group(),
+            fakes.gather_rows,
+            {},
+            boundary=20,
+            shard_indexer=False,
+            local_queries=True,
+            gather_kv_latents=True,
+            gather_compressor_latents=True,
+            local_indexer=True,
+        )
+        compacted = torch.arange(owned * 4, dtype=torch.int32).reshape(owned, 4)
+        owned_iq = torch.arange(owned * 4, dtype=torch.int32).reshape(owned, 4) + 100
+        boundary_attn = SimpleNamespace(
+            layer_id=20,
+            candidate_source_layer=20,
+            is_draft=False,
+            _ds41_query_replica=None,
+            compressor=object(),
+            indexer=object(),
+        )
+        decoder_attn = SimpleNamespace(
+            layer_id=24,
+            candidate_source_layer=20,
+            is_draft=False,
+            _ds41_query_replica=None,
+            compressor=None,
+            indexer=object(),
+        )
+        local_attn = SimpleNamespace(
+            layer_id=2,
+            candidate_source_layer=20,
+            is_draft=False,
+            _ds41_query_replica=object(),
+            compressor=object(),
+            indexer=object(),
+        )
+        core.STATE.ownership = own
+        try:
+            assert torch.equal(
+                core.index_slice(compacted, 0, 256, boundary_attn),
+                compacted[0:256],
+            )
+            assert torch.equal(
+                core.index_slice(compacted, 0, 256, decoder_attn),
+                compacted[0:256],
+            )
+            with own.unreduced_attention():
+                assert torch.equal(
+                    core.index_slice(
+                        owned_iq, geometry.start, geometry.start + 256, local_attn
+                    ),
+                    owned_iq[0:256],
+                )
+                if rank > 0:
+                    with pytest.raises(RuntimeError, match="outside owned range"):
+                        core.index_slice(owned_iq, 0, 256, local_attn)
+        finally:
+            core.STATE.ownership = None
+        return True
+
+    outputs, _ = tp_world.run(world, run_rank)
+    assert all(outputs)
+
+
 # -- 1D: Fused dtype-grouped Layer-20 suffix compaction -----------------------
 
 

@@ -367,10 +367,19 @@ def indexer_score_end(attention: Any, offset: int, chunk_rows: int, rows: int) -
     return min(offset + chunk_rows, rows)
 
 
-def index_slice(tensor: Any, offset: int, end: int) -> Any:
+def index_slice(
+    tensor: Any, offset: int, end: int, attention: Any = None
+) -> Any:
     """Slice an indexer query tensor in local or global row coordinates."""
     own = STATE.ownership
-    if own is not None and tensor.shape[0] == own.geometry.owned:
+    if (
+        own is not None
+        and tensor.shape[0] == own.geometry.owned
+        and (
+            attention is None
+            or (STATE.defer_attention > 0 and is_local_indexer(attention, own))
+        )
+    ):
         start = own.geometry.start
         if offset < start or end > start + own.geometry.owned:
             raise RuntimeError(
