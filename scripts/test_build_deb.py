@@ -308,6 +308,11 @@ def test_default_build_stages_slim_runtime_manifest_and_excludes_performance_and
             ("runtime/releases/glm53-dflash-sircl-overlay/overlay.tar.gz", b"gzblob"),
             ("runtime/sparkring/sbom.spdx.json.gz", b"sbomblob"),
             ("performance/records/big-dump.json", b"benchmark dump\n"),
+            ("performance/records/glm53-flash/r33-image020-tp4-dcp4-sparkcache-20260911.md", b"# r33\n"),
+            ("runtime/releases/shared-2026.09.3/sources/manifest.json", b"{}\n"),
+            ("runtime/releases/glm53-spark-mtp3-managed-mesh-tp4/compatibility-sources.tar.gz", b"compat"),
+            ("docs/operations/install.md", b"# install\n"),
+            ("docs/operations/deepseek-0731.md", b"# ds0731\n"),
             ("docs/architecture/overview.md", b"# doc\n"),
         ):
             info = tarfile.TarInfo(name=name)
@@ -350,6 +355,11 @@ def test_default_build_stages_slim_runtime_manifest_and_excludes_performance_and
     assert "runtime/releases/installer-releases.json" in slim_files
     assert "runtime/releases/installer-capabilities.json" in slim_files
     assert "runtime/releases/dev-20261016/installer-image.json" in slim_files
+    assert "docs/operations/install.md" in slim_files
+    assert "docs/operations/deepseek-0731.md" in slim_files
+    assert "runtime/releases/shared-2026.09.3/sources/manifest.json" in slim_files
+    assert "performance/records/glm53-flash/r33-image020-tp4-dcp4-sparkcache-20260911.md" in slim_files
+    assert "runtime/releases/glm53-spark-mtp3-managed-mesh-tp4/compatibility-sources.tar.gz" in slim_files
     assert "runtime/common/test_example.py" not in slim_files
     assert "scripts/example_test.py" not in slim_files
     assert "spark_transport/conftest.py" not in slim_files
@@ -468,4 +478,31 @@ def test_dpkg_version_ordering_for_semver_prerelease_and_calver_transition():
     dev = "0.1.0~dev.1790000000+gitaaaaaaaaaaaa"
     for older, newer in ((alpha2, rc1), (dev, rc1), (rc1, final), (final, calver)):
         assert subprocess.run(["dpkg", "--compare-versions", older, "lt", newer]).returncode == 0
+
+
+def test_slim_runtime_manifest_covers_every_catalog_profile():
+    from runtime.common import profiles
+
+    if not (ROOT / "profiles" / "catalog.json").is_file():
+        pytest.skip("In-repo profiles catalog is absent")
+    missing = []
+    for pid in sorted(profiles.catalog(ROOT)):
+        profile, release = profiles.load(pid, root=ROOT)
+        refs = [
+            ("guide", profile["guide"]),
+            ("configuration", profile["configuration"]["path"]),
+            ("release", profile["release"]),
+        ]
+        if profile["launcher"]["kind"] != "guide":
+            refs.append(("launcher", profile["launcher"]["path"]))
+            if profile["launcher"].get("receipt"):
+                refs.append(("receipt", profile["launcher"]["receipt"]))
+        for item in release["inputs"]:
+            refs.append(("release_input", item["path"]))
+        if isinstance(release["image"], dict) and "configuration_runtime" in release["image"]:
+            refs.append(("configuration_runtime", release["image"]["configuration_runtime"]))
+        for kind, rel in refs:
+            if not build_deb.is_runtime_manifest_path(rel):
+                missing.append((pid, kind, rel))
+    assert missing == [], f"Slim .deb manifest omits files required by profiles: {missing}"
 

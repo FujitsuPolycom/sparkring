@@ -8,8 +8,23 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from runtime.common import recipe_fetch  # noqa: E402
 from runtime.common.profiles import ROOT, local_path, read_json  # noqa: E402
 from scripts import validate_recipes  # noqa: E402
+
+
+def validate_recipe_pin(root=ROOT):
+    """Validate ``runtime/common/recipe-pin.json`` when present."""
+    if not recipe_fetch.pin_path(root).is_file():
+        return None
+    pin = recipe_fetch.load_pin(root)
+    populated = [bool(pin.get(field)) for field in ("commit", "tarball_url", "tarball_sha256")]
+    if any(populated) and not all(populated):
+        raise ValueError(
+            "runtime/common/recipe-pin.json: commit, tarball_url, and tarball_sha256 must either all be populated "
+            "or all be null"
+        )
+    return pin
 
 
 def validate_locked_profile_assets(root=ROOT):
@@ -106,14 +121,22 @@ def main(argv=None):
     args = parser.parse_args(argv)
     root = args.root.resolve()
     try:
-        summary = validate_recipes.validate_all(root, core_root=root, check_generated=True)
+        validate_recipe_pin(root)
+        summary = {"profiles": 0, "generated": 0, "enhancements": 0, "locked_assets": 0}
+        if (root / "recipes.json").is_file() or (root / "profiles/catalog.json").is_file():
+            summary = validate_recipes.validate_all(root, core_root=root, check_generated=True)
         fixture_dir = root / "runtime/common/fixtures/recipe_repo"
         fixture_profiles = 0
         if fixture_dir.is_dir():
             fixture_summary = validate_recipes.validate_all(fixture_dir, core_root=root, check_generated=False)
             fixture_profiles = fixture_summary["profiles"]
         imports = validate_imports(root)
-        builders = validate_build_contracts(root) if (root / "runtime/images/builders.json").is_file() else 0
+        builders = (
+            validate_build_contracts(root)
+            if (root / "runtime/images/builders.json").is_file()
+            and (root / "runtime/glm53-spark-mtp3-mesh/managed_install.py").is_file()
+            else 0
+        )
         validate_artifacts(root)
         print(
             f"Validated {summary['profiles']} profiles (+{fixture_profiles} fixture), "
