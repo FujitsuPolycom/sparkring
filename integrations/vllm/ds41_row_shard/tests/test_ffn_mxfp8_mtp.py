@@ -510,7 +510,7 @@ class _PreQuantLinear:
 
     def _run_dequant(self, values, scale_rows, out_dtype):
         dq = ffn_mxfp8.dequantize_mxfp8_rows(values, scale_rows)[:, : self.weight.shape[1]]
-        return (dq @ self.weight.t().to(torch.float32)).to(out_dtype)
+        return (dq.to(torch.float64) @ self.weight.t().to(torch.float64)).to(out_dtype)
 
 
 class SiluAndMulWithClamp:
@@ -533,13 +533,13 @@ class _PreQuantBackend:
 
     def apply_prequantized(self, *, output, values, scale_rows, topk_weights, topk_ids):
         self.prequant_calls += 1
-        dq = ffn_mxfp8.dequantize_mxfp8_rows(values, scale_rows)  # [M, H]
+        dq = ffn_mxfp8.dequantize_mxfp8_rows(values, scale_rows).to(torch.float64)  # [M, H]
         acc = torch.zeros_like(dq)
         for k in range(topk_ids.shape[1]):
             eids = topk_ids[:, k].long()
-            w = topk_weights[:, k].unsqueeze(-1)
+            w = topk_weights[:, k].to(torch.float64).unsqueeze(-1)
             # Vectorized per-row expert matmul: [M, 1, H] @ [M, H, H] -> [M, H]
-            mats = self.expert_weights[eids]
+            mats = self.expert_weights[eids].to(torch.float64)
             proj = torch.bmm(dq.unsqueeze(1), mats).squeeze(1)
             acc = acc + w * proj
         output.copy_(acc.to(output.dtype))
@@ -554,7 +554,12 @@ def _make_prequant_ffn(hidden: int, shared_inter: int, num_experts: int, top_k: 
     dn_w = torch.randn((hidden, shared_inter), generator=g_rank, dtype=torch.bfloat16) * 0.05
 
     def gate_fn(x):
-        return x.to(torch.float32) @ gate_w.t(), None
+        # Row-independent float64 reduction avoids CPU BLAS M-tiling differences
+        # between M=rows (reference) and M=rows//world (owned) on AVX-512/MKL.
+        logits = (
+            x.to(torch.float64).unsqueeze(1) * gate_w.to(torch.float64).unsqueeze(0)
+        ).sum(dim=-1).to(torch.float32)
+        return logits, None
 
     def select_experts(*, hidden_states, router_logits, topk_indices_dtype, input_ids):
         vals, idx = torch.topk(router_logits, top_k, dim=-1)
@@ -648,7 +653,7 @@ def test_owned_layer_forward_prequant_ffn_and_swiglu_k64_parity(monkeypatch, wor
         iv = torch.empty(vs, dtype=torch.float8_e4m3fn)
         isr = torch.empty(srs, dtype=torch.uint8)
         ism = torch.empty(sms, dtype=torch.uint8)
-        mxfp8_mod.swiglu_quantize_rows(gu_out, iv, isr, ism, limit=7.0, expected_m=rows, min_amax=0.0)
+        mxfp8_mod.swiglu_quantize_rows(gu_out, iv, isr, ism, limit=7.0, expected_m=rows, min_amax=1e-4)
         sh_out = dn.apply_prequantized(iv, isr, ism, out_dtype=x_full.dtype)
         partial = routed_out * ffn.experts.routed_scaling_factor + sh_out
         return tp_world.group().all_reduce(partial).to(x_full.dtype)
