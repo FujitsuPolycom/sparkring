@@ -1,0 +1,194 @@
+{
+  "schema": "sparkring-source-payload/v1",
+  "purpose": "Phase 2C+2D B12X Python kernel sources for DeepSeek-V4.1 prefill over dev-20261016-sparkcache-4a17f1f5198e-status038: pre-quantized MXFP8 input path for grouped dynamic W4A8 MX MoE (#140), W4A8 M128xN64/M128xN128 atomic work stealing and 128-bit vectorized epilogue (#168), SM121 dynamic gated NVFP4 tile_m=64 cap (#237), and multi-row dense MXFP8 quantize_c / k_alignment=64 / SwiGLU-quant / residual / tail-64 Q-RoPE epilogues (#146), adapted to SparkRing's monolithic Oct-2026 b12x layout (nvidia-cutlass-dsl 4.7.0, flashinfer-python 0.7.1).",
+  "parent_release": "dev-20261016-sparkcache-4a17f1f5198e-status038",
+  "parent_image_id": "sha256:f625053225d4b57bfd7d0bb2e8348fea38e69472b10cef87c4701928abc7c4a8",
+  "site_packages": "/usr/local/lib/python3.12/dist-packages/",
+  "sources": {
+    "b12x": {
+      "reference_commits": [
+        {
+          "pr": 140,
+          "commit": "6999bddcc91055067ca012a445cec7106427617f",
+          "summary": "pre-quantized MXFP8 input path for grouped dynamic W4A8 MX MoE"
+        },
+        {
+          "pr": 146,
+          "commit": "99fb75dc526299cdf972ac75df540967bf89d033",
+          "summary": "MoE multi-CTA prequantized Triton route planner + dense MXFP8 epilogues and SwiGLU quantization"
+        },
+        {
+          "pr": 168,
+          "commit": "3346959ac586f8593db6324092a2c5587d481559",
+          "summary": "W4A8 M128xN64/M128xN128 atomic work stealing and 128-bit vectorized Phase 2 epilogue"
+        },
+        {
+          "pr": 237,
+          "commit": "188f7830a8768f6fb5b7c0fa5d94a4eafd759482",
+          "summary": "SM121 tile_m=64 cap for dynamic gated NVFP4"
+        }
+      ]
+    }
+  },
+  "transport_sources": [
+    {
+      "path": "b12x/preparation/__init__.py",
+      "sha256": "e6d534fb66d94a38055798e30bea81ab95b25b8113210bb40d991790c2afbf78"
+    },
+    {
+      "path": "b12x/preparation/types.py",
+      "sha256": "d5ef6544b4844f2cbaaa627dba0cf2b871393f4a2b2d6136454d388c3a0f1fc7"
+    },
+    {
+      "path": "b12x/preparation/tuning.py",
+      "sha256": "5eb916d0758733d2ea6e012cede295513cbd8add348e7880ca2ec54013713cff"
+    },
+    {
+      "path": "b12x/preparation/session.py",
+      "sha256": "d3c55771100a2b53e1e03322cbfbb20235cb19c7285024c30be8674136daaaf6"
+    },
+    {
+      "path": "b12x/_lib/compile_plan.py",
+      "sha256": "434e065e94cb773863c072e07ef4b1ff2d9f5d72076b84fece4102b682bacf0e"
+    },
+    {
+      "path": "b12x/_lib/program_cache.py",
+      "sha256": "836a7d2d1c1f33c066d5522878dfc98d4bc639f35b8fe16f52f5e312b9372619"
+    }
+  ],
+  "files": [
+    {
+      "path": "b12x/_lib/dense_gemm.py",
+      "package": "b12x",
+      "inherited_sha256": "efcb647d282d4dd9e8a0dad6234f438df8aea8796e8ea60fb2d82f8335b40237",
+      "sha256": "d899a78e22eb707b7f9552f8deea73d1a49a362cdf10acff1f55424af06ba41d",
+      "bytes": 448938
+    },
+    {
+      "path": "b12x/_lib/ds41_moe_intrinsics.py",
+      "package": "b12x",
+      "inherited_sha256": null,
+      "sha256": "985f1ca38d21edd6307a85c036aa8a7673009f975b9cbcd0c7de5dff29e9acd7",
+      "bytes": 4911
+    },
+    {
+      "path": "b12x/_lib/quant/mxfp8_rows.py",
+      "package": "b12x",
+      "inherited_sha256": "8c452f67e23f85b4edf0f5bf8ef160c6e3af7ddfb754c3faafdd199362397381",
+      "sha256": "7a1dedb75b0e8061894e0f906294e03975316ec149e13efc1b9383bc8c6b6bed",
+      "bytes": 38108
+    },
+    {
+      "path": "b12x/gemm/_shared/wo_mxfp8.py",
+      "package": "b12x",
+      "inherited_sha256": "c37818e1687f9e7ef9531440ca5c329d385892210bcf323a9e3bfb00112a8e3b",
+      "sha256": "69e62d6a540618903c1320bcc1f7d157cd4ebfb2c12d86ba27fb9234f3aa66d3",
+      "bytes": 111642
+    },
+    {
+      "path": "b12x/gemm/_tuning.py",
+      "package": "b12x",
+      "inherited_sha256": "e9b1d2f03eb3303c2d29ea9c9f81bb77631dd84ca95fbc0fb841dcc96cc45552",
+      "sha256": "a31c09f943da712077fa8c587cb31963ecc5f586f0c9f401b8ac3ba2f7143fd2",
+      "bytes": 25126
+    },
+    {
+      "path": "b12x/gemm/blockscaled/_linear.py",
+      "package": "b12x",
+      "inherited_sha256": "3365ca1650e4a5d77c369f5b20cca38226c3b675d475acc5e7db29ab396c13a3",
+      "sha256": "eb4b75a8dc9a20a1346a256364324f877663f895a05ebc168167c72e60079af0",
+      "bytes": 34372
+    },
+    {
+      "path": "b12x/gemm/wo_projection/_preparation.py",
+      "package": "b12x",
+      "inherited_sha256": "872803d0e56d9df78db7f1137785f783ac94ae354999dd5e5e6f82e2b9589e67",
+      "sha256": "a67f79ab58d8de64e28b10de738ada71b09a8c05be3a168ca6b190931123985a",
+      "bytes": 21687
+    },
+    {
+      "path": "b12x/moe/_shared/kernels/dynamic.py",
+      "package": "b12x",
+      "inherited_sha256": "4ae3863ab7e72972eb930d3b2ebf5cf05625d8db74664edb24a5f0c7fdc4de40",
+      "sha256": "6d385410f7bfb91dcc5ed302d6edd1860fbf3840124965492d42761b658e4613",
+      "bytes": 542650
+    },
+    {
+      "path": "b12x/moe/_shared/kernels/silu.py",
+      "package": "b12x",
+      "inherited_sha256": "bb3522c2cc00028af4ccf9af1d77d1f645dc0106469e23ee06af521ae4f483fe",
+      "sha256": "bb6bc943584e4df494ba447bad0fcb557c5a62d6b029bbee241b46dff54860fd",
+      "bytes": 8266
+    },
+    {
+      "path": "b12x/moe/_shared/kernels/situ.py",
+      "package": "b12x",
+      "inherited_sha256": "68c8395cbd3ed0b9e1bae2a74f5999c40b853ca15cb3b7f485a5785af27125c8",
+      "sha256": "1ccc92c850c748a759d4ffc381d20b3027100fa7c79d3e854fbaa6dc6a5d8741",
+      "bytes": 3842
+    },
+    {
+      "path": "b12x/moe/_shared/kernels/w4a16/kernel.py",
+      "package": "b12x",
+      "inherited_sha256": "035a768d253905df5d29ec00e333530612a1f01c6e93c2b1d6096fb6efff49ec",
+      "sha256": "79339f3baae79465129d9c8ccd17667f35152844ba70a6001f871af5a763d1da",
+      "bytes": 583356
+    },
+    {
+      "path": "b12x/moe/_shared/kernels/w4a8_phase1.py",
+      "package": "b12x",
+      "inherited_sha256": "fa6e56a552a5ad998d31f9a100dbc2d65bbf28726e67eff64309a0eba7699dd7",
+      "sha256": "401698d4ea10626ab482d98638339859c36c08d7fe0c790fde8456bd40567426",
+      "bytes": 101400
+    },
+    {
+      "path": "b12x/moe/_shared/kernels/w4a8_phase2.py",
+      "package": "b12x",
+      "inherited_sha256": "6ff2e334056d947c97c3dadaa0f5a373e2590457ac57772220a12a15bd0c0fb8",
+      "sha256": "da5eaf76355638bd12a5f07ba8fe0cba38e173176d4c38e150d10f88e26bb173",
+      "bytes": 65855
+    },
+    {
+      "path": "b12x/moe/fused_moe/_impl.py",
+      "package": "b12x",
+      "inherited_sha256": "9e9e79f478e4f0cbe30f3ca0f6be34e5950032f740a8d966c20956c75bbdec10",
+      "sha256": "e41471e945132873f729e91f9f5dcba7048262980b006bd0494bd1d32104a7d3",
+      "bytes": 561397
+    },
+    {
+      "path": "b12x/moe/fused_moe/_preparation.py",
+      "package": "b12x",
+      "inherited_sha256": "ccc89ffc9284ac8298ff490396ff9ca29aa7eb7395173278b2195d548f0aba19",
+      "sha256": "fe4abaa060de493f32ab3e0e92890d89ec40968db4847f90a2c16c7724919217",
+      "bytes": 66305
+    },
+    {
+      "path": "b12x/moe/fused_moe/_tuning.py",
+      "package": "b12x",
+      "inherited_sha256": "8710e31e1876a824b0c39cdafcd706cd025839edf44a2d71480f40eca8d24fa3",
+      "sha256": "37d269e2e0b8dd1c6a152f7522420f5c1c4716b79e6197bd9d84cb35282613fd",
+      "bytes": 35246
+    },
+    {
+      "path": "b12x/moe/fused_moe/execution.py",
+      "package": "b12x",
+      "inherited_sha256": "18d46e075fc453a6681b43ecc2f8564be826c98dbe8a6e39150eaa0bf1eb83b5",
+      "sha256": "c4c53090d524f01509905816ec696f07694f92e5b4f198d2c30a6e3b462d46c5",
+      "bytes": 2511
+    },
+    {
+      "path": "b12x/quantization/mxfp8/__init__.py",
+      "package": "b12x",
+      "inherited_sha256": "ce300cc3e87fb0e295e618e0d1edb843f3c772ac09b1e0a6b0be8768dcc296a4",
+      "sha256": "57f09bd5bd1df221067a3022aa9377ed0b6d8ed0e10964b1ad82194a13634d65",
+      "bytes": 1684
+    },
+    {
+      "path": "b12x/quantization/mxfp8/api.py",
+      "package": "b12x",
+      "inherited_sha256": "e4b70226e81b852f6bcdb2a88b0b47d6018dc70e624c05dd27afb4b21e2b1f97",
+      "sha256": "f667bfab182f208cada562e4ed890f20ce4fbd9dc7f5692a84c2a3c8d1c3066d",
+      "bytes": 5004
+    }
+  ]
+}
