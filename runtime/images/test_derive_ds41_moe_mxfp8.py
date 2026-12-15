@@ -255,6 +255,8 @@ def test_backported_feature_contracts_in_payload():
     assert "from b12x._lib.quant.mxfp4_csf_inline import" in p1_src
     assert "csf_reader" not in p1_src
     assert "p2_task_head: cute.Tensor | None = None" in p1_src
+    assert "self.use_l2_evict_b = False" in p1_src
+    assert "self.use_l2_evict_b = self.fast_m128_src and self.n64_repacked" not in p1_src
 
     p2_src = (ds41.DEFAULT_SOURCES / "b12x/moe/_shared/kernels/w4a8_phase2.py").read_text(encoding="utf-8")
     assert "def _stage_slice_m128(" in p2_src

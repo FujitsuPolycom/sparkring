@@ -157,7 +157,10 @@ class W4A8MaterializedPhase1Kernel:
         self.epilogue_bytes = self.tile_m * self.tile_n * 2
         self.shared_bytes = max(self.pipeline_bytes, self.epilogue_bytes)
         self.use_tok_smem = self.fast_m128_src
-        self.use_l2_evict_b = self.fast_m128_src and self.n64_repacked
+        # CUDA 13.4 ptxas (V13.4.92, sm_121a) miscompiles cp.async.cg.shared.global.L2::cache_hint
+        # inside the 6-bucket M128 Phase 1 kernel into LDGSTS.E.BYPASS.128 [R35+UR0+...], desc[UR1][...]
+        # with UR0/UR1 uninitialized, raising CUDA_ERROR_ILLEGAL_INSTRUCTION (715) on SM121.
+        self.use_l2_evict_b = False
         self.tok_smem_offset = ((self.shared_bytes + 15) // 16) * 16
         total_shared_bytes = (
             self.tok_smem_offset + self.tile_m * 4
