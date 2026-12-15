@@ -73,6 +73,9 @@ from .core import (
     row_geometry,
     select_owned_routes,
 )
+from .ffn_mxfp8 import attach_swiglu_mxfp8_provider, probe_b12x_ffn_capabilities
+from .ffn_mxfp8 import patch_b12x_moe as _patch_b12x_moe
+from .mtp_shard import DSPARK_MAIN_PROJ_EDIT, make_mtp_main_proj
 from .source_edit import PatchRefused, edit_function, file_sha256
 
 PLUGIN_NAME = "ds41_row_shard"
@@ -88,15 +91,19 @@ ENGRAM_BANDS_FLAG = "DS41_ROW_SHARD_ENGRAM_BANDS"
 LOCAL_INDEXER_FLAG = "DS41_ROW_SHARD_LOCAL_INDEXER"
 BOUNDARY_LATENTS_FLAG = "DS41_ROW_SHARD_BOUNDARY_LATENTS"
 ENCODER_ONLY_FLAG = "DS41_ROW_SHARD_ENCODER_ONLY"
+FFN_MXFP8_FLAG = "DS41_ROW_SHARD_FFN_MXFP8"
+MTP_SHARD_FLAG = "DS41_ROW_SHARD_MTP_SHARD"
 MARKER = "__ds41_row_shard__"
 IMAGE = "dev-20261013-dcp2prefill-status038-sircl-tp6"
 
+B12X_MOE_MODULE = "vllm.model_executor.layers.fused_moe.b12x"
 MOE_RUNNER_MODULE = "vllm.model_executor.layers.fused_moe.runner.moe_runner"
 ATTENTION_MODULE = "vllm.models.deepseek_v4_1.attention"
 COMPRESSOR_MODULE = "vllm.models.deepseek_v4_1.compressor"
 MODEL_MODULE = "vllm.models.deepseek_v4_1.nvidia.model"
 MODEL_STATE_MODULE = "vllm.models.deepseek_v4_1.nvidia.model_state"
 DFLASH_SPECULATOR_MODULE = "vllm.v1.worker.gpu.spec_decode.dflash.speculator"
+DSPARK_MODULE = "vllm.models.deepseek_v4_1.nvidia.dspark"
 GLM_SHARDING_MODULE = "vllm.models.glm5next.nvidia.mhc_prefill_sharding"
 
 PINS: dict[str, tuple[str, str]] = {
@@ -144,6 +151,14 @@ PINS: dict[str, tuple[str, str]] = {
     DFLASH_SPECULATOR_MODULE: (
         "af7966ec8ebfef907255b3d990e48ced6f42873ccf916d23c88b0b62ea379671",
         "DFlash propose short-circuit for encoder-only non-terminal prefill",
+    ),
+    B12X_MOE_MODULE: (
+        "ba0c4d1c4891c95d65e0fb736e31eac4c355b7ed495923e8aff5f3821f377bb0",
+        "B12xExperts preparation and apply hooks for pre-quantized MXFP8 MoE",
+    ),
+    DSPARK_MODULE: (
+        "b11eee974ebe44d7e63acd09ce902da5520d2574e2c82c1bca719a293a97a1d0",
+        "DSparkDeepseekV4Model.main_proj output-sharding edit",
     ),
 }
 
@@ -225,7 +240,9 @@ def _ds41_row_shard_attention_reduce(local):
 
 
 def patch_attention(module) -> None:
-    if not enabled() and _enabled_flag(ENCODER_ONLY_FLAG):
+    if not enabled() and (
+        _enabled_flag(ENCODER_ONLY_FLAG) or _enabled_flag(MTP_SHARD_FLAG)
+    ):
         return
     edit_function(
         module,
@@ -432,6 +449,11 @@ def configure(model) -> None:
     group = get_tp_group()
     error = _static_error(model, group.world_size)
     prefill = enabled()
+    ffn_mxfp8_requested = _enabled_flag(FFN_MXFP8_FLAG)
+    mtp_shard = _enabled_flag(MTP_SHARD_FLAG)
+    ffn_mxfp8_available = bool(
+        prefill and ffn_mxfp8_requested and probe_b12x_ffn_capabilities().available
+    )
     settings = (
         prefill,
         min_owned_rows() if prefill else MIN_OWNED_ROWS,
@@ -444,14 +466,25 @@ def configure(model) -> None:
         _enabled_flag(LOCAL_INDEXER_FLAG),
         _enabled_flag(BOUNDARY_LATENTS_FLAG),
         _enabled_flag(ENCODER_ONLY_FLAG),
+        ffn_mxfp8_requested,
+        mtp_shard,
     )
-    item = (settings, error)
+    item = (settings, error, ffn_mxfp8_available)
     votes = _vote(group, item)
     if any(vote[0] != settings for vote in votes):
         raise PatchRefused(f"TP ranks disagree on row-owned prefill settings: {votes}")
     errors = [vote[1] for vote in votes if vote[1] is not None]
     if errors:
         raise PatchRefused("row-owned prefill admission failed: " + repr(errors))
+    ffn_mxfp8_active = bool(
+        prefill and ffn_mxfp8_requested and all(vote[2] for vote in votes)
+    )
+    if prefill and ffn_mxfp8_requested and not ffn_mxfp8_active:
+        _LOG.info(
+            "ds41_row_shard: DS41_ROW_SHARD_FFN_MXFP8=1 requested but installed "
+            "b12x lacks pre-quantized MXFP8 MoE support on at least one TP rank; "
+            "falling back to Phase 1 BF16 FFN all-gather"
+        )
     model._ds41_row_shard_enabled = settings[0]
     model._ds41_row_shard_layers = {
         id(layer): index for index, layer in enumerate(model.layers)
@@ -466,9 +499,12 @@ def configure(model) -> None:
     model._ds41_row_shard_local_indexer = settings[8]
     model._ds41_row_shard_boundary_latents = settings[9]
     model._ds41_row_shard_encoder_only = settings[10]
+    model._ds41_row_shard_ffn_mxfp8 = ffn_mxfp8_active
+    model._ds41_row_shard_mtp_shard = mtp_shard
     _LOG.info(
         "ds41_row_shard %s enabled: TP%d, prefill=%s, owned layers 0..%d, "
-        "min %d rows per rank, local_indexer=%s, boundary_latents=%s, encoder_only=%s",
+        "min %d rows per rank, local_indexer=%s, boundary_latents=%s, "
+        "encoder_only=%s, ffn_mxfp8=%s, mtp_shard=%s",
         PLUGIN_VERSION,
         group.world_size,
         settings[0],
@@ -477,6 +513,8 @@ def configure(model) -> None:
         settings[8],
         settings[9],
         settings[10],
+        ffn_mxfp8_active,
+        mtp_shard,
     )
 
 
@@ -679,6 +717,7 @@ def _model_forward(original):
             local_indexer=self._ds41_row_shard_local_indexer,
             gather_boundary_latents=self._ds41_row_shard_boundary_latents,
             encoder_only=use_encoder_only,
+            ffn_mxfp8=getattr(self, "_ds41_row_shard_ffn_mxfp8", False),
         )
         STATE.ownership = ownership
         try:
@@ -695,6 +734,7 @@ def _model_forward(original):
             STATE.ownership = None
             STATE.compressor_inputs = None
             STATE.route_owner = None
+            STATE.prequant_ffn = None
         if _REPORTS < 8:
             _REPORTS += 1
             _LOG.info(
@@ -702,7 +742,8 @@ def _model_forward(original):
                 "compact_reduces=%d engram=%d engram_rs=%d indexer_gathers=%d "
                 "local_indexer=%d route_gathers=%d local_attention=%d "
                 "kv_latent_gathers=%d compressor_latent_gathers=%d "
-                "boundary_latent_gathers=%d encoder_only=%d",
+                "boundary_latent_gathers=%d encoder_only=%d "
+                "ffn_mxfp8_gathers=%d shared_mxfp8=%d shared_swiglu_mxfp8=%d",
                 geometry.rank,
                 geometry.rows,
                 geometry.owned,
@@ -720,6 +761,9 @@ def _model_forward(original):
                 ownership.compressor_latent_gathers,
                 ownership.boundary_latent_gathers,
                 int(ownership.encoder_only),
+                ownership.ffn_mxfp8_gathers,
+                ownership.shared_expert_mxfp8_layers,
+                ownership.shared_expert_swiglu_mxfp8_layers,
             )
         return result
 
@@ -790,7 +834,25 @@ def _layer_forward(original):
     return forward
 
 
+def _layer_init(original):
+    @functools.wraps(original)
+    def __init__(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        attach_swiglu_mxfp8_provider(
+            getattr(getattr(self, "ffn", None), "shared_experts", None)
+        )
+
+    setattr(__init__, MARKER, True)
+    return __init__
+
+
 def patch_model(module) -> None:
+    if (
+        not enabled()
+        and not _enabled_flag(ENCODER_ONLY_FLAG)
+        and _enabled_flag(MTP_SHARD_FLAG)
+    ):
+        return
     for cls, wrap in (
         (module.DeepseekV4Model, _model_forward),
         (module.DeepseekV4DecoderLayer, _layer_forward),
@@ -798,6 +860,15 @@ def patch_model(module) -> None:
         current = cls.__dict__["forward"]
         if not getattr(current, MARKER, False):
             cls.forward = wrap(current)
+    if (
+        enabled()
+        and _enabled_flag(FFN_MXFP8_FLAG)
+        and probe_b12x_ffn_capabilities().swiglu_quantize_rows
+    ):
+        layer_cls = module.DeepseekV4DecoderLayer
+        orig_init = layer_cls.__dict__.get("__init__")
+        if orig_init is not None and not getattr(orig_init, MARKER, False):
+            layer_cls.__init__ = _layer_init(orig_init)
 
 
 def _model_state_stage_ced(original):
@@ -937,7 +1008,8 @@ def patch_dflash_speculator(module) -> None:
 # -- installation ----------------------------------------------------------------
 def patch_moe_runner(module) -> None:
     if not _enabled_flag(ROUTES_FLAG) or (
-        not enabled() and _enabled_flag(ENCODER_ONLY_FLAG)
+        not enabled()
+        and (_enabled_flag(ENCODER_ONLY_FLAG) or _enabled_flag(MTP_SHARD_FLAG))
     ):
         return
     pin = PINS[MOE_RUNNER_MODULE][0]
@@ -955,12 +1027,59 @@ def patch_moe_runner(module) -> None:
     )
 
 
+def patch_b12x_moe(module) -> bool:
+    if not enabled() or not _enabled_flag(FFN_MXFP8_FLAG):
+        return False
+    return _patch_b12x_moe(module, MARKER)
+
+
+def _ds41_make_mtp_main_proj(
+    input_size: int,
+    output_size: int,
+    *,
+    bias: bool = False,
+    return_bias: bool = False,
+    quant_config: Any = None,
+    prefix: str = "",
+):
+    from vllm.model_executor.layers.linear import (
+        ColumnParallelLinear,
+        ReplicatedLinear,
+    )
+
+    return make_mtp_main_proj(
+        ReplicatedLinear,
+        ColumnParallelLinear,
+        input_size,
+        output_size,
+        bias=bias,
+        return_bias=return_bias,
+        quant_config=quant_config,
+        prefix=prefix,
+    )
+
+
+def patch_dspark(module) -> None:
+    if not _enabled_flag(MTP_SHARD_FLAG):
+        return
+    edit_function(
+        module,
+        "DSparkDeepseekV4Model.__init__",
+        PINS[DSPARK_MODULE][0],
+        (DSPARK_MAIN_PROJ_EDIT,),
+        {"_ds41_make_mtp_main_proj": _ds41_make_mtp_main_proj},
+        MARKER,
+    )
+
+
 _PATCHES = {
+    B12X_MOE_MODULE: patch_b12x_moe,
     MOE_RUNNER_MODULE: patch_moe_runner,
     ATTENTION_MODULE: patch_attention,
     MODEL_MODULE: patch_model,
     MODEL_STATE_MODULE: patch_model_state,
     DFLASH_SPECULATOR_MODULE: patch_dflash_speculator,
+    DSPARK_MODULE: patch_dspark,
 }
 
 
@@ -1030,7 +1149,9 @@ def register() -> None:
     """vLLM general-plugin entry point; installs nothing unless a feature flag is 1."""
     prefill = enabled()
     encoder_only = _enabled_flag(ENCODER_ONLY_FLAG)
-    if not prefill and not encoder_only:
+    mtp_shard = _enabled_flag(MTP_SHARD_FLAG)
+    _enabled_flag(FFN_MXFP8_FLAG)
+    if not prefill and not encoder_only and not mtp_shard:
         return
     if prefill:
         min_owned_rows()

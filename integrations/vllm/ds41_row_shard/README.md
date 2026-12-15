@@ -88,6 +88,21 @@ non-terminal prefill chunks where every request has more than `CED_WINDOW`
 later chunks never read unpopulated decoder SWA slots.
 Set `DS41_ROW_SHARD_ENGRAM_BANDS=1` to test feature-banded Engram lookups.
 The unbanded build had the highest medians on the measured NCCL cycle.
+Set `DS41_ROW_SHARD_FFN_MXFP8=1` (opt-in, default off) to replace the separate
+BF16 FFN activation and compact-route all-gathers on encoder layers `0..19`
+with a single fused MXFP8 row-quantization plus `RouteRecord` all-gather
+(`[q, 2664]` BF16-equivalent rows for `hidden=5120, top_k=6`), dispatching
+pre-quantized activations into `B12xExperts` (`ExecutionCapacity(input_format="mxfp8")`)
+and reusing pre-quantized inputs (plus `swiglu_quantize_rows` where supported)
+on shared experts. The plugin probes installed `b12x` capabilities at runtime
+and agrees across TP ranks; on unmodified `b12x` images lacking those
+extensions it falls back transparently to the Phase 1 BF16 FFN all-gather.
+Set `DS41_ROW_SHARD_MTP_SHARD=1` (opt-in, default off; works with
+`DS41_ROW_SHARD_PREFILL=1` or standalone) to output-shard `mtp.0.main_proj`
+along `dim=0` (`[5120 // world_size, 15360]`) on TP2, TP4, and TP8 with a
+bit-exact column all-gather; it is a no-op on TP1, TP3, TP6, or unaligned
+widths. Both opt-in Phase 2 flags remain off by default in
+`runtime/common/experimental-overrides.json` until hardware-qualified.
 
 The TP4 profile normally uses a column-parallel Engram projection. To test
 the reduce-scatter path, set `"projection_tp": false` in the profile's

@@ -349,3 +349,87 @@ def test_encoder_only_wraps_pinned_model_state_and_dflash_speculator(monkeypatch
     ds41_row_shard.patch_dflash_speculator(df_mod)
     assert ms_mod.DeepseekV41ModelState._stage_ced is first_stage
     assert df_mod.DFlashSpeculator.propose is first_propose
+
+
+def test_b12x_moe_patch_gates_and_wraps_pinned_b12x_experts(monkeypatch):
+    from types import CellType
+
+    from ds41_row_shard import ffn_mxfp8
+
+    def _make_method(src, qualname, path, ns):
+        code = source_edit._compile_function(src, qualname, str(path))
+        closure = tuple(CellType(None) for _ in code.co_freevars) if code.co_freevars else None
+        return FunctionType(code, ns, None, None, closure)
+
+    moe_path = _image("vllm/model_executor/layers/fused_moe/b12x.py")
+    moe_src = moe_path.read_text(encoding="utf-8")
+    moe_mod = ModuleType(ds41_row_shard.B12X_MOE_MODULE)
+    moe_mod.__file__ = str(moe_path)
+    methods = {
+        name: _make_method(moe_src, f"B12xExperts.{name}", moe_path, moe_mod.__dict__)
+        for name in ("get_b12x_preparation_units", "workspace_shapes", "apply")
+    }
+    moe_mod.B12xExperts = type("B12xExperts", (), methods)
+
+    # Gated off when FFN_MXFP8_FLAG is 0.
+    monkeypatch.setenv(ds41_row_shard.FLAG, "1")
+    monkeypatch.setenv(ds41_row_shard.FFN_MXFP8_FLAG, "0")
+    assert ds41_row_shard.patch_b12x_moe(moe_mod) is False
+    assert not getattr(moe_mod.B12xExperts.apply, ds41_row_shard.MARKER, False)
+
+    # Graceful fallback when W37 b12x capabilities are absent.
+    monkeypatch.setenv(ds41_row_shard.FFN_MXFP8_FLAG, "1")
+    monkeypatch.setattr(
+        ffn_mxfp8,
+        "probe_b12x_ffn_capabilities",
+        lambda: ffn_mxfp8.B12xFFNCapabilities(prequant_moe=False),
+    )
+    assert ds41_row_shard.patch_b12x_moe(moe_mod) is False
+    assert not getattr(moe_mod.B12xExperts.apply, ds41_row_shard.MARKER, False)
+
+    # Installed and idempotent when W37 b12x prequant_moe is present.
+    monkeypatch.setattr(
+        ffn_mxfp8,
+        "probe_b12x_ffn_capabilities",
+        lambda: ffn_mxfp8.B12xFFNCapabilities(prequant_moe=True),
+    )
+    assert ds41_row_shard.patch_b12x_moe(moe_mod) is True
+    first_units = moe_mod.B12xExperts.get_b12x_preparation_units
+    first_apply = moe_mod.B12xExperts.apply
+    for name in ("get_b12x_preparation_units", "workspace_shapes", "apply"):
+        assert getattr(getattr(moe_mod.B12xExperts, name), ds41_row_shard.MARKER, False)
+    assert ds41_row_shard.patch_b12x_moe(moe_mod) is True
+    assert moe_mod.B12xExperts.get_b12x_preparation_units is first_units
+    assert moe_mod.B12xExperts.apply is first_apply
+
+
+def test_dspark_main_proj_edit_applies_and_compiles_on_pinned_source(monkeypatch):
+    from types import CellType
+
+    path = _image("vllm/models/deepseek_v4_1/nvidia/dspark.py")
+    source = path.read_text(encoding="utf-8")
+    module = ModuleType(ds41_row_shard.DSPARK_MODULE)
+    module.__file__ = str(path)
+    init_code = source_edit._compile_function(
+        source, "DSparkDeepseekV4Model.__init__", str(path)
+    )
+    closure = tuple(CellType(None) for _ in init_code.co_freevars) if init_code.co_freevars else None
+    init_fn = FunctionType(init_code, module.__dict__, None, None, closure)
+    module.DSparkDeepseekV4Model = type(
+        "DSparkDeepseekV4Model", (), {"__init__": init_fn}
+    )
+
+    # Gated off when MTP_SHARD_FLAG is 0.
+    monkeypatch.setenv(ds41_row_shard.MTP_SHARD_FLAG, "0")
+    ds41_row_shard.patch_dspark(module)
+    assert not getattr(init_fn, ds41_row_shard.MARKER, False)
+
+    # Applied cleanly and idempotently when MTP_SHARD_FLAG=1.
+    monkeypatch.setenv(ds41_row_shard.MTP_SHARD_FLAG, "1")
+    ds41_row_shard.patch_dspark(module)
+    assert getattr(init_fn, ds41_row_shard.MARKER, False)
+    assert init_fn.__code__.co_firstlineno == init_code.co_firstlineno
+    assert "_ds41_make_mtp_main_proj" in init_fn.__code__.co_names
+    patched_code = init_fn.__code__
+    ds41_row_shard.patch_dspark(module)
+    assert init_fn.__code__ is patched_code

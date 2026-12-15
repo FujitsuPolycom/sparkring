@@ -207,6 +207,8 @@ def test_row_owned_prefill_is_a_locked_deepseek_sircl_experiment(machine, sparks
         ):
             assert flag not in plain_spec.environment
             assert spec.environment[flag] == "1"
+        for opt_in_flag in ("DS41_ROW_SHARD_FFN_MXFP8", "DS41_ROW_SHARD_MTP_SHARD"):
+            assert spec.environment.get(opt_in_flag, "0") == "0"
         assert spec.environment["VLLM_PLUGINS"].split(",") == [
             *plain_spec.environment["VLLM_PLUGINS"].split(","), "ds41_row_shard"]
         assert spec.environment["PYTHONPATH"].split(":") == [

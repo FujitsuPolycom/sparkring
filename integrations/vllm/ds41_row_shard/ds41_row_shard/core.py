@@ -113,6 +113,7 @@ class _State(threading.local):
         self.route_owner: Ownership | None = None
         self.compressor_inputs = None
         self.encoder_only_layer: Any = None
+        self.prequant_ffn: Any = None
 
 
 STATE = _State()
@@ -159,6 +160,10 @@ class Ownership:
     gather_boundary_latents: bool = False
     boundary_latent_gathers: int = 0
     encoder_only: bool = False
+    ffn_mxfp8: bool = False
+    ffn_mxfp8_gathers: int = 0
+    shared_expert_mxfp8_layers: int = 0
+    shared_expert_swiglu_mxfp8_layers: int = 0
 
     # -- row views ---------------------------------------------------------
     def local(self, tensor: Any) -> Any:
@@ -686,6 +691,13 @@ def owned_layer_forward(
         layer.ffn_norm.weight,
         attn_pre,
     )
+    if own.ffn_mxfp8:
+        from .ffn_mxfp8 import can_run_prequant_ffn, run_prequant_ffn_unreduced
+
+        if can_run_prequant_ffn(layer.ffn, x, own):
+            partial = run_prequant_ffn_unreduced(layer.ffn, x, input_ids, own)
+            x = own.reduce_scatter(partial).to(x.dtype)
+            return x, residual, post_mix, res_mix, ffn_pre
     x = own.all_gather(x)
     # The image casts the reduced MoE output to the input dtype; sum first.
     STATE.route_owner = own if own.compact_routes else None
