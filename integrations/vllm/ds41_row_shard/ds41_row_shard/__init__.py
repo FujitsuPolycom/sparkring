@@ -73,8 +73,8 @@ from .core import (
     row_geometry,
     select_owned_routes,
 )
+from .ffn_mxfp8 import attach_swiglu_mxfp8_provider, probe_b12x_ffn_capabilities
 from .ffn_mxfp8 import patch_b12x_moe as _patch_b12x_moe
-from .ffn_mxfp8 import probe_b12x_ffn_capabilities
 from .mtp_shard import DSPARK_MAIN_PROJ_EDIT, make_mtp_main_proj
 from .source_edit import PatchRefused, edit_function, file_sha256
 
@@ -834,6 +834,18 @@ def _layer_forward(original):
     return forward
 
 
+def _layer_init(original):
+    @functools.wraps(original)
+    def __init__(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        attach_swiglu_mxfp8_provider(
+            getattr(getattr(self, "ffn", None), "shared_experts", None)
+        )
+
+    setattr(__init__, MARKER, True)
+    return __init__
+
+
 def patch_model(module) -> None:
     if (
         not enabled()
@@ -848,6 +860,15 @@ def patch_model(module) -> None:
         current = cls.__dict__["forward"]
         if not getattr(current, MARKER, False):
             cls.forward = wrap(current)
+    if (
+        enabled()
+        and _enabled_flag(FFN_MXFP8_FLAG)
+        and probe_b12x_ffn_capabilities().swiglu_quantize_rows
+    ):
+        layer_cls = module.DeepseekV4DecoderLayer
+        orig_init = layer_cls.__dict__.get("__init__")
+        if orig_init is not None and not getattr(orig_init, MARKER, False):
+            layer_cls.__init__ = _layer_init(orig_init)
 
 
 def _model_state_stage_ced(original):

@@ -864,3 +864,222 @@ def test_register_supports_standalone_mtp_shard_and_validates_ffn_mxfp8(monkeypa
     monkeypatch.setenv(ds41_row_shard.FFN_MXFP8_FLAG, "invalid")
     with pytest.raises(PatchRefused, match=ds41_row_shard.FFN_MXFP8_FLAG):
         ds41_row_shard.register()
+
+
+def test_prequant_moe_call_factory_never_compiles_cute_in_no_compilation(monkeypatch):
+    """_prequant_moe_call_factory must not call quantize_mxfp8_rows_cute on CUDA."""
+    _install_fake_b12x(monkeypatch, with_w37=True)
+
+    def _forbid_cute(*args, **kwargs):
+        raise AssertionError("quantize_mxfp8_rows_cute must not run inside no_compilation")
+
+    monkeypatch.setattr(
+        sys.modules["b12x._lib.quant.mxfp8_rows"],
+        "quantize_mxfp8_rows_cute",
+        _forbid_cute,
+    )
+
+    class _FakeCudaDevice:
+        type = "cuda"
+
+    orig_empty = torch.empty
+    orig_full = torch.full
+    orig_arange = torch.arange
+
+    def _cpu_empty(size, *args, **kwargs):
+        if kwargs.get("device") is not None:
+            kwargs = {**kwargs, "device": "cpu"}
+        return orig_empty(size, *args, **kwargs)
+
+    def _cpu_full(size, fill_value, *args, **kwargs):
+        if kwargs.get("device") is not None:
+            kwargs = {**kwargs, "device": "cpu"}
+        return orig_full(size, fill_value, *args, **kwargs)
+
+    def _cpu_arange(*args, **kwargs):
+        if kwargs.get("device") is not None:
+            kwargs = {**kwargs, "device": "cpu"}
+        return orig_arange(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "empty", _cpu_empty)
+    monkeypatch.setattr(torch, "full", _cpu_full)
+    monkeypatch.setattr(torch, "arange", _cpu_arange)
+
+    prepared = SimpleNamespace(device=_FakeCudaDevice(), hidden_size=256, num_experts=16)
+    fake_state = SimpleNamespace(
+        scratch=SimpleNamespace(scratch_specs=lambda: ()),
+        bind=lambda **kw: SimpleNamespace(run=lambda: None),
+    )
+    factory = ffn_mxfp8._prequant_moe_call_factory(
+        tokens=64, topk=6, prepared=prepared, output_dtype=torch.bfloat16
+    )
+    pcall = factory(fake_state)
+    pcall.produce(0)
+
+
+def test_b12x_experts_patch_declares_mxfp8_quant_plan_alongside_moe_prequant(monkeypatch):
+    fused_moe_mod, mxfp8_mod = _install_fake_b12x(monkeypatch, with_w37=True)
+
+    @dataclass(frozen=True, kw_only=True)
+    class Mxfp8Query:
+        rows: int
+        columns: int
+        dtype: str
+        value_order: str
+        scale_rows_layout: str
+        scale_rows_storage: str
+        scale_mma_layout: str
+        scale_mma_storage: str
+
+    planned_queries = []
+
+    class FakeMxfp8Plan:
+        def __init__(self, query):
+            self.query = query
+
+        def request(self, *, name, prepare_call=None):
+            return SimpleNamespace(name=name, prepare_call=prepare_call, query=self.query)
+
+    mxfp8_mod.Mxfp8Query = Mxfp8Query
+    mxfp8_mod.plan = lambda query: planned_queries.append(query) or FakeMxfp8Plan(query)
+    mxfp8_mod.quantize_rows = lambda *args, **kwargs: None
+
+    class FakeMoePlan:
+        def __init__(self, cap):
+            self.cap = cap
+            self.token_counts = cap.warmup_token_counts
+
+        def request(self, *, name, prepare_calls=None, benchmark_calls=None, prepare_call=None, benchmark_call=None):
+            return SimpleNamespace(name=name, prepare_calls=prepare_calls, prepare_call=prepare_call)
+
+    fused_moe_mod.plan_execution = lambda *, experts, capacity, routing=None, invocation=None: FakeMoePlan(capacity)
+
+    b12x_vllm_mod = types.ModuleType("fake_vllm_b12x_moe_mxfp8")
+    b12x_vllm_mod._require_b12x_fused_moe = lambda: fused_moe_mod
+    b12x_vllm_mod._normalize_topk_weights = lambda w: w
+
+    @dataclass
+    class FakeUnit:
+        name: str
+        key: tuple
+        requests: tuple
+        stage: str
+
+    b12x_vllm_mod.B12xPreparationUnit = FakeUnit
+
+    class FakeB12xExperts:
+        scales_expanded = False
+
+        def __init__(self):
+            self._quant_mode = "w4a8_mx"
+            self._source_format = "fp4_e8m0_k32"
+            self._w13_layout = "w31"
+            self._apply_router_weight_on_input = False
+            self.output_dtype = torch.bfloat16
+            self.moe_config = SimpleNamespace(experts_per_token=6, in_dtype=torch.bfloat16, num_experts=32)
+            self._prepared_obj = SimpleNamespace(device=torch.device("cpu"), hidden_size=256, num_experts=32)
+
+        def _prepared(self):
+            return self._prepared_obj
+
+        def get_b12x_preparation_units(self, layer, workload):
+            return (FakeUnit("W4A8_MX", ("base",), (), "weights"),)
+
+        def workspace_shapes(self, *args, **kwargs):
+            return (0,), (1,), (1, 1)
+
+        def apply(self, *args, **kwargs):
+            return None
+
+    b12x_vllm_mod.B12xExperts = FakeB12xExperts
+    assert ffn_mxfp8.patch_b12x_moe(b12x_vllm_mod, ds41_row_shard.MARKER) is True
+
+    layer = SimpleNamespace(activation="silu", apply_router_weight_on_input=False)
+    workload = SimpleNamespace(
+        stage="weights",
+        max_tokens=512,
+        fixed_token_counts=(8, 64),
+        output_dtype=torch.bfloat16,
+    )
+    expert_obj = FakeB12xExperts()
+    units = expert_obj.get_b12x_preparation_units(layer, workload)
+    assert len(units) == 2
+    assert len(units[1].requests) == 2
+    assert units[1].requests[0].name == f"fused_moe_prequant:{id(layer)}"
+    assert units[1].requests[1].name == f"mxfp8_ffn_quant:{id(layer)}"
+    assert expert_obj._ds41_mxfp8_quant_plan is not None
+    assert len(planned_queries) == 1
+    assert planned_queries[0].rows == 512
+    assert planned_queries[0].columns == 256
+    assert planned_queries[0].scale_rows_layout == "grouped"
+    assert planned_queries[0].scale_mma_layout == "linear_storage"
+
+    # Prime callback runs through state.run without invoking unfrozen compile.
+    run_calls = []
+    fake_state = SimpleNamespace(run=lambda *args: run_calls.append(args))
+    pcall = units[1].requests[1].prepare_call(fake_state)
+    pcall.produce()
+    pcall.run()
+    assert len(run_calls) == 1
+
+
+def test_run_prequant_shared_experts_prefers_prepared_swiglu_plan_and_warns_once(monkeypatch, caplog):
+    _, mxfp8_mod = _install_fake_b12x(monkeypatch, with_w37=True)
+    rows, hidden, shared_inter = 8, 256, 128
+    gen = torch.Generator().manual_seed(99)
+    x = torch.randn((rows, hidden), generator=gen, dtype=torch.bfloat16)
+    vals, srows, smma = ffn_mxfp8.quantize_mxfp8_rows_ref(x)
+
+    gu_w = torch.randn((2 * shared_inter, hidden), generator=gen, dtype=torch.bfloat16) * 0.05
+    dn_w = torch.randn((hidden, shared_inter), generator=gen, dtype=torch.bfloat16) * 0.05
+    gu_lin = _PreQuantLinear(gu_w)
+    dn_lin = _PreQuantLinear(dn_w, physical_k=shared_inter)
+    shared_mlp = SimpleNamespace(
+        gate_up_proj=gu_lin,
+        act_fn=SiluAndMulWithClamp(limit=10.0),
+        down_proj=dn_lin,
+    )
+    prequant = ffn_mxfp8.PreQuantFFNState(
+        values=vals,
+        scale_rows=srows,
+        scale_mma=smma,
+        topk_ids=torch.zeros((rows, 6), dtype=torch.int32),
+        topk_weights=torch.ones((rows, 6), dtype=torch.float32),
+        output_dtype=torch.bfloat16,
+    )
+    own = SimpleNamespace(shared_expert_mxfp8_layers=0, shared_expert_swiglu_mxfp8_layers=0)
+
+    # 1. Prepared _ds41_swiglu_mxfp8_plan bypasses mxfp8.swiglu_quantize_rows.
+    prep_types_mod = types.ModuleType("b12x.preparation.types")
+    prepared_calls = []
+
+    def _fake_launcher(gate_up, iv, isr, ism):
+        prepared_calls.append(tuple(gate_up.shape))
+        iv.fill_(0)
+        isr.fill_(ffn_mxfp8._UE8M0_BIAS)
+
+    prep_types_mod.require_prepared = lambda plan, component, device: _fake_launcher
+    monkeypatch.setitem(sys.modules, "b12x.preparation.types", prep_types_mod)
+    shared_mlp._ds41_swiglu_mxfp8_plan = SimpleNamespace(prepared=object())
+    monkeypatch.setattr(
+        mxfp8_mod,
+        "swiglu_quantize_rows",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("unfrozen swiglu should not be called")),
+    )
+    ffn_mxfp8.run_prequant_shared_experts(shared_mlp, prequant, own)
+    assert prepared_calls == [(rows, 2 * shared_inter)]
+    assert own.shared_expert_swiglu_mxfp8_layers == 1
+
+    # 2. If swiglu_quantize_rows raises without a prepared plan, warning logs only once.
+    del shared_mlp._ds41_swiglu_mxfp8_plan
+    monkeypatch.setattr(
+        mxfp8_mod,
+        "swiglu_quantize_rows",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("frozen test error")),
+    )
+    with caplog.at_level("WARNING", logger="vllm.ds41_row_shard"):
+        ffn_mxfp8.run_prequant_shared_experts(shared_mlp, prequant, own)
+        ffn_mxfp8.run_prequant_shared_experts(shared_mlp, prequant, own)
+    warnings = [r for r in caplog.records if "swiglu_quantize_rows unavailable" in r.message]
+    assert len(warnings) == 1
+

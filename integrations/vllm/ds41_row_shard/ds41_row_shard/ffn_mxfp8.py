@@ -783,9 +783,13 @@ def run_prequant_shared_experts(
     swiglu_limit = _extract_swiglu_limit(act_fn)
     phys_k = _down_proj_physical_k(down_proj)
     width = int(gate_up.shape[1]) // 2
+    act_alpha = float(getattr(act_fn, "alpha", 1.0))
+    act_beta = float(getattr(act_fn, "beta", 0.0))
     can_fuse_swiglu = (
         caps.swiglu_quantize_rows
         and swiglu_limit is not None
+        and act_alpha == 1.0
+        and act_beta == 0.0
         and _linear_supports_prequant(down_proj)
         and gate_up.dtype == torch.bfloat16
         and gate_up.is_contiguous()
@@ -809,27 +813,40 @@ def run_prequant_shared_experts(
         inter_vals = torch.empty(val_shape, dtype=torch.float8_e4m3fn, device=gate_up.device)
         inter_srows = torch.empty(srow_shape, dtype=torch.uint8, device=gate_up.device)
         inter_smma = torch.empty(smma_shape, dtype=torch.uint8, device=gate_up.device)
+        if rows % 128 != 0:
+            inter_smma.fill_(_UE8M0_BIAS)
         block_size = getattr(getattr(down_proj, "b12x_weight", None), "block_size", (32, 32))
         min_amax = 1e-4 if tuple(block_size) == (32, 32) else 0.0
         try:
-            mxfp8.swiglu_quantize_rows(
-                gate_up,
-                inter_vals,
-                inter_srows,
-                inter_smma,
-                limit=swiglu_limit,
-                expected_m=rows,
-                min_amax=min_amax,
-            )
+            swiglu_plan = getattr(shared_mlp, "_ds41_swiglu_mxfp8_plan", None)
+            if swiglu_plan is not None and getattr(swiglu_plan, "prepared", None) is not None:
+                from b12x.preparation.types import require_prepared
+
+                launcher = require_prepared(
+                    swiglu_plan, "ds41.swiglu_mxfp8", gate_up.device
+                )
+                launcher(gate_up, inter_vals, inter_srows, inter_smma)
+            else:
+                mxfp8.swiglu_quantize_rows(
+                    gate_up,
+                    inter_vals,
+                    inter_srows,
+                    inter_smma,
+                    limit=swiglu_limit,
+                    expected_m=rows,
+                    min_amax=min_amax,
+                )
         except Exception:
-            _LOG.warning(
-                "DS41_ROW_SHARD_FFN_MXFP8: swiglu_quantize_rows unavailable for "
-                "rows=%d width=%d physical_k=%d; falling back to act_fn + down_proj",
-                rows,
-                width,
-                phys_k,
-                exc_info=True,
-            )
+            if not getattr(shared_mlp, "_ds41_swiglu_warned", False):
+                shared_mlp._ds41_swiglu_warned = True
+                _LOG.warning(
+                    "DS41_ROW_SHARD_FFN_MXFP8: swiglu_quantize_rows unavailable for "
+                    "rows=%d width=%d physical_k=%d; falling back to act_fn + down_proj",
+                    rows,
+                    width,
+                    phys_k,
+                    exc_info=True,
+                )
         else:
             own.shared_expert_swiglu_mxfp8_layers += 1
             return run_prequant_block_fp8_linear(
@@ -999,7 +1016,230 @@ def run_prequant_ffn_unreduced(
     return partial
 
 
-# -- B12xExperts patching (pre-quantized plan declaration & apply) -----------
+# -- B12xExperts & SwiGLU preparation/apply patching -------------------------
+_SWIGLU_MXFP8_CONTRACT: Any = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _SwiGLUMxfp8Query:
+    """Declaration metadata for fused SwiGLU + MXFP8 row quantization."""
+
+    width: int
+    physical_k: int
+    planned_rows: int
+    limit: float | None
+    min_amax: float
+
+
+def _swiglu_mxfp8_contract():
+    global _SWIGLU_MXFP8_CONTRACT
+    if _SWIGLU_MXFP8_CONTRACT is None:
+        from b12x.preparation import make_fixed_contract
+
+        _SWIGLU_MXFP8_CONTRACT = make_fixed_contract(
+            component_id="ds41.swiglu_mxfp8",
+            query_type=_SwiGLUMxfp8Query,
+            backend="cutedsl",
+        )
+    return _SWIGLU_MXFP8_CONTRACT
+
+
+def compile_swiglu_mxfp8_rows(query_payload, ordinal, sm_count):
+    """Compile the fixed SwiGLU + MXFP8 row quantizer from metadata only."""
+    from b12x._lib.quant.mxfp8_rows import (
+        _get_compiled_swiglu_mxfp8_rows_quant,
+        mxfp8_rows_quant_launch_options,
+    )
+
+    query = _SwiGLUMxfp8Query(**dict(query_payload))
+    subgroup_width, threads = mxfp8_rows_quant_launch_options(
+        query.planned_rows, "linear"
+    )
+    limit = float("inf") if query.limit is None else float(query.limit)
+    return _get_compiled_swiglu_mxfp8_rows_quant(
+        query.width,
+        query.physical_k,
+        subgroup_width,
+        threads,
+        limit,
+        False,
+        False,
+        1.0,
+        0.0,
+        float(query.min_amax),
+        False,
+        device_ordinal=ordinal,
+        sm_count=sm_count,
+    )
+
+
+try:
+    from b12x._lib.program_cache import program_cache as _b12x_program_cache
+except Exception:
+    _b12x_program_cache = None
+if _b12x_program_cache is not None:
+    compile_swiglu_mxfp8_rows = _b12x_program_cache(scope="preparation")(
+        compile_swiglu_mxfp8_rows
+    )
+
+
+def plan_swiglu_mxfp8(query: _SwiGLUMxfp8Query) -> Any:
+    """Declare a fixed SwiGLU + MXFP8 quantization plan without GPU work."""
+    from b12x._lib.compile_pool import CompileJob
+    from b12x.preparation import FrozenMapping, MemoryRequirements, Plan
+
+    contract = _swiglu_mxfp8_contract()
+    return Plan(
+        contract=contract,
+        query=query,
+        invocation=FrozenMapping(),
+        override=None,
+        shared=True,
+        _compile_jobs=lambda config, device: (
+            CompileJob.create(
+                "ds41_row_shard.ffn_mxfp8:compile_swiglu_mxfp8_rows",
+                contract.encode_query(query),
+                device.ordinal,
+                device.identity.sm_count,
+            ),
+        ),
+        _memory_requirements=lambda config, device: MemoryRequirements(),
+        _materialize=lambda selection, device: compile_swiglu_mxfp8_rows(
+            contract.encode_query(query),
+            device.ordinal,
+            device.identity.sm_count,
+        ),
+    )
+
+
+class _SwiGLUMxfp8PreparationProvider:
+    """Preparation provider declaring ``ds41.swiglu_mxfp8`` on shared experts."""
+
+    def get_b12x_preparation_units(self, shared_mlp: Any, workload: Any) -> tuple[Any, ...]:
+        if getattr(workload, "stage", None) != "weights":
+            return ()
+        caps = probe_b12x_ffn_capabilities()
+        if not caps.swiglu_quantize_rows:
+            return ()
+        down_proj = getattr(shared_mlp, "down_proj", None)
+        act_fn = getattr(shared_mlp, "act_fn", None)
+        if not _linear_supports_prequant(down_proj):
+            return ()
+        packed = getattr(down_proj, "b12x_weight", None)
+        if packed is None or getattr(packed, "weight", None) is None:
+            return ()
+        weight_vals = packed.weight.values
+        if getattr(getattr(weight_vals, "device", None), "type", None) != "cuda":
+            return ()
+        swiglu_limit = _extract_swiglu_limit(act_fn)
+        if swiglu_limit is None:
+            return ()
+        if (
+            float(getattr(act_fn, "alpha", 1.0)) != 1.0
+            or float(getattr(act_fn, "beta", 0.0)) != 0.0
+        ):
+            return ()
+        width = int(packed.in_features)
+        phys_k = int(weight_vals.shape[1])
+        if phys_k < width or phys_k % 32 != 0:
+            return ()
+        block_size = getattr(packed, "block_size", (32, 32))
+        min_amax = 1e-4 if tuple(block_size) == (32, 32) else 0.0
+        planned_rows = max(int(workload.max_tokens), 16)
+        query_limit = None if swiglu_limit == float("inf") else float(swiglu_limit)
+        plan_key = (width, phys_k, planned_rows, query_limit, min_amax)
+        swiglu_plan = (
+            getattr(shared_mlp, "_ds41_swiglu_mxfp8_plan", None)
+            if getattr(shared_mlp, "_ds41_swiglu_mxfp8_plan_key", None) == plan_key
+            else None
+        )
+        if swiglu_plan is None:
+            swiglu_plan = plan_swiglu_mxfp8(
+                _SwiGLUMxfp8Query(
+                    width=width,
+                    physical_k=phys_k,
+                    planned_rows=planned_rows,
+                    limit=query_limit,
+                    min_amax=min_amax,
+                )
+            )
+            shared_mlp._ds41_swiglu_mxfp8_plan = swiglu_plan
+            shared_mlp._ds41_swiglu_mxfp8_plan_key = plan_key
+
+        device = weight_vals.device
+
+        def prepare_call(state: Any):
+            from b12x.preparation import PreparedCall
+
+            rows = 16
+            gu = torch.zeros((rows, 2 * width), dtype=torch.bfloat16, device=device)
+            vals = torch.empty((rows, phys_k), dtype=torch.float8_e4m3fn, device=device)
+            srows = torch.empty((1, rows, phys_k // 32), dtype=torch.uint8, device=device)
+            smma = torch.empty(
+                (1, 1, (phys_k + 127) // 128, 32, 4, 4),
+                dtype=torch.uint8,
+                device=device,
+            )
+            return PreparedCall(
+                run=lambda: state(gu, vals, srows, smma),
+                produce=lambda: gu.zero_(),
+                capture_safe=False,
+            )
+
+        from vllm.utils.b12x import B12xPreparationUnit
+
+        return (
+            B12xPreparationUnit(
+                name="DS41_SWIGLU_MXFP8",
+                key=plan_key,
+                requests=(
+                    swiglu_plan.request(
+                        name=f"ds41_swiglu_mxfp8:{id(shared_mlp)}",
+                        prepare_call=prepare_call,
+                    ),
+                ),
+                stage="weights",
+            ),
+        )
+
+
+_SWIGLU_MXFP8_PROVIDER = _SwiGLUMxfp8PreparationProvider()
+
+
+def attach_swiglu_mxfp8_provider(shared_mlp: Any) -> None:
+    """Attach the SwiGLU-MXFP8 preparation provider to ``shared_mlp`` if unset."""
+    if shared_mlp is not None and getattr(shared_mlp, "b12x_preparation_provider", None) is None:
+        shared_mlp.b12x_preparation_provider = _SWIGLU_MXFP8_PROVIDER
+
+
+def _mxfp8_quant_call_factory(
+    *,
+    max_tokens: int,
+    hidden_size: int,
+    device: Any,
+):
+    def factory(state: Any):
+        from b12x.preparation import PreparedCall
+
+        rows = min(16, max(1, int(max_tokens)))
+        cols = int(hidden_size)
+        src = torch.zeros((rows, cols), dtype=torch.bfloat16, device=device)
+        vals = torch.empty((rows, cols), dtype=torch.float8_e4m3fn, device=device)
+        srows = torch.empty((1, rows, cols // 32), dtype=torch.uint8, device=device)
+        smma = torch.empty(
+            (1, (rows + 127) // 128, cols // 128, 32, 4, 4),
+            dtype=torch.uint8,
+            device=device,
+        )
+        return PreparedCall(
+            run=lambda: state.run(src, vals, srows, smma.view(-1)),
+            produce=lambda: src.zero_(),
+            capture_safe=False,
+        )
+
+    return factory
+
+
 def _prequant_moe_call_factory(
     *,
     tokens: int,
@@ -1048,35 +1288,6 @@ def _prequant_moe_call_factory(
             weights = torch.empty_like(route_weights)
             tensors = (hidden_fp8, scale_rows, output, route_ids, route_weights, ids, weights)
             shared = tuple(weakref.ref(t) for t in tensors)
-            if device.type == "cuda":
-                try:
-                    from b12x._lib.quant.mxfp8_rows import quantize_mxfp8_rows_cute
-
-                    warm_bf16 = torch.zeros(
-                        (16, hidden_size), dtype=torch.bfloat16, device=device
-                    )
-                    warm_fp8 = torch.empty(
-                        (16, hidden_size), dtype=torch.float8_e4m3fn, device=device
-                    )
-                    warm_srows = torch.empty(
-                        (1, 16, hidden_size // 32), dtype=torch.uint8, device=device
-                    )
-                    warm_smma = torch.empty(
-                        (1, 1, hidden_size // 128, 32, 4, 4),
-                        dtype=torch.uint8,
-                        device=device,
-                    )
-                    quantize_mxfp8_rows_cute(
-                        warm_bf16,
-                        warm_fp8,
-                        warm_srows,
-                        warm_smma.view(-1),
-                        value_order="linear",
-                        expected_m=max(tokens, 16),
-                        min_amax=0.0,
-                    )
-                except Exception:
-                    pass
 
         hidden_fp8, scale_rows, output, route_ids, route_weights, ids, weights = tensors
         scratch = tuple(
@@ -1222,6 +1433,48 @@ def patch_b12x_moe(module: Any, marker: str) -> bool:
             )
             request = plan.request(name=name, prepare_call=call, benchmark_call=call)
 
+        requests_list = [request]
+        try:
+            mxfp8_mod = importlib.import_module("b12x.quantization.mxfp8")
+        except Exception:
+            mxfp8_mod = None
+        if mxfp8_mod is not None and all(
+            callable(getattr(mxfp8_mod, attr, None))
+            for attr in ("Mxfp8Query", "plan", "quantize_rows")
+        ):
+            hidden_size = int(prepared.hidden_size)
+            mxfp8_key = (max_tokens, hidden_size)
+            mxfp8_plan = (
+                getattr(self, "_ds41_mxfp8_quant_plan", None)
+                if getattr(self, "_ds41_mxfp8_quant_plan_key", None) == mxfp8_key
+                else None
+            )
+            if mxfp8_plan is None:
+                mxfp8_plan = mxfp8_mod.plan(
+                    mxfp8_mod.Mxfp8Query(
+                        rows=max_tokens,
+                        columns=hidden_size,
+                        dtype="bfloat16",
+                        value_order="linear",
+                        scale_rows_layout="grouped",
+                        scale_rows_storage="uint8",
+                        scale_mma_layout="linear_storage",
+                        scale_mma_storage="uint8",
+                    )
+                )
+                self._ds41_mxfp8_quant_plan = mxfp8_plan
+                self._ds41_mxfp8_quant_plan_key = mxfp8_key
+            requests_list.append(
+                mxfp8_plan.request(
+                    name=f"mxfp8_ffn_quant:{id(layer)}",
+                    prepare_call=_mxfp8_quant_call_factory(
+                        max_tokens=max_tokens,
+                        hidden_size=hidden_size,
+                        device=prepared.device,
+                    ),
+                )
+            )
+
         unit_cls = module.B12xPreparationUnit
         prequant_unit = unit_cls(
             name="W4A8_MX_PREQUANT",
@@ -1235,7 +1488,7 @@ def patch_b12x_moe(module: Any, marker: str) -> bool:
                 workload.output_dtype,
                 "mxfp8",
             ),
-            requests=(request,),
+            requests=tuple(requests_list),
             stage="weights",
         )
         return (*units, prequant_unit)
