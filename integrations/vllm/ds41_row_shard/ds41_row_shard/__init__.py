@@ -46,6 +46,7 @@ import functools
 import importlib.abc
 import importlib.machinery
 import importlib.util
+from inspect import unwrap
 import logging
 import os
 import sys
@@ -58,9 +59,14 @@ from .core import (
     SUPPORTED_WORLDS,
     Ownership,
     RowShardRefused,
+    _EncoderOnlyDone,
     attention_reduce,
+    encoder_only_boundary_forward,
     gate_owned_routes,
+    index_slice,
+    indexer_score_end,
     indexer_score_offsets,
+    is_encoder_only_batch,
     owned_layer_forward,
     owned_layers,
     publish_index_rows,
@@ -79,6 +85,9 @@ LOCAL_QUERIES_FLAG = "DS41_ROW_SHARD_LOCAL_QUERIES"
 KV_LATENTS_FLAG = "DS41_ROW_SHARD_KV_LATENTS"
 COMPRESSOR_LATENTS_FLAG = "DS41_ROW_SHARD_COMPRESSOR_LATENTS"
 ENGRAM_BANDS_FLAG = "DS41_ROW_SHARD_ENGRAM_BANDS"
+LOCAL_INDEXER_FLAG = "DS41_ROW_SHARD_LOCAL_INDEXER"
+BOUNDARY_LATENTS_FLAG = "DS41_ROW_SHARD_BOUNDARY_LATENTS"
+ENCODER_ONLY_FLAG = "DS41_ROW_SHARD_ENCODER_ONLY"
 MARKER = "__ds41_row_shard__"
 IMAGE = "dev-20261013-dcp2prefill-status038-sircl-tp6"
 
@@ -86,6 +95,8 @@ MOE_RUNNER_MODULE = "vllm.model_executor.layers.fused_moe.runner.moe_runner"
 ATTENTION_MODULE = "vllm.models.deepseek_v4_1.attention"
 COMPRESSOR_MODULE = "vllm.models.deepseek_v4_1.compressor"
 MODEL_MODULE = "vllm.models.deepseek_v4_1.nvidia.model"
+MODEL_STATE_MODULE = "vllm.models.deepseek_v4_1.nvidia.model_state"
+DFLASH_SPECULATOR_MODULE = "vllm.v1.worker.gpu.spec_decode.dflash.speculator"
 GLM_SHARDING_MODULE = "vllm.models.glm5next.nvidia.mhc_prefill_sharding"
 
 PINS: dict[str, tuple[str, str]] = {
@@ -126,6 +137,14 @@ PINS: dict[str, tuple[str, str]] = {
         "61d02201f0288bd58ef76687b8698900e45b45446f37a045c1703f8726c288e3",
         "validate_moe_deferral, substituted for TP8 during deferred calls",
     ),
+    MODEL_STATE_MODULE: (
+        "7004e7fc0834627a2975a138f7b997806e5a86bab11c80b18997292c59b5aa02",
+        "CED staging hook for encoder-only non-terminal prefill",
+    ),
+    DFLASH_SPECULATOR_MODULE: (
+        "af7966ec8ebfef907255b3d990e48ced6f42873ccf916d23c88b0b62ea379671",
+        "DFlash propose short-circuit for encoder-only non-terminal prefill",
+    ),
 }
 
 _O_PROJ_EDIT = (
@@ -136,6 +155,18 @@ _INDEXER_SCORE_EDITS = (
     (
         "            for offset in range(0, rows, chunk_rows):\n",
         "            for offset in _ds41_indexer_score_offsets(self, rows, chunk_rows):\n",
+    ),
+    (
+        "                end = min(offset + chunk_rows, rows)\n",
+        "                end = _ds41_indexer_score_end(self, offset, chunk_rows, rows)\n",
+    ),
+    (
+        "                    q_mxfp4=iq_data[offset:end],\n"
+        "                    q_scales=iq_scale[offset:end],\n"
+        "                    query_weights=iw[offset:end],\n",
+        "                    q_mxfp4=_ds41_index_slice(iq_data, offset, end, self),\n"
+        "                    q_scales=_ds41_index_slice(iq_scale, offset, end, self),\n"
+        "                    query_weights=_ds41_index_slice(iw, offset, end, self),\n",
     ),
     (
         "                dsa_indexer.select(binding)\n\n",
@@ -194,6 +225,8 @@ def _ds41_row_shard_attention_reduce(local):
 
 
 def patch_attention(module) -> None:
+    if not enabled() and _enabled_flag(ENCODER_ONLY_FLAG):
+        return
     edit_function(
         module,
         "DeepseekV4Attention._o_proj",
@@ -204,23 +237,33 @@ def patch_attention(module) -> None:
     )
     edits = ()
     helpers = {}
-    if _enabled_flag(INDEXER_FLAG):
+    if _enabled_flag(INDEXER_FLAG) or _enabled_flag(LOCAL_INDEXER_FLAG):
         edits = _INDEXER_SCORE_EDITS
         helpers = {
             "_ds41_indexer_score_offsets": indexer_score_offsets,
+            "_ds41_indexer_score_end": indexer_score_end,
+            "_ds41_index_slice": index_slice,
             "_ds41_publish_index_rows": publish_index_rows,
         }
     if _enabled_flag(LOCAL_QUERIES_FLAG):
         from . import local_query
 
         local_query.install(module, PINS[ATTENTION_MODULE][0], MARKER)
-        if _enabled_flag(COMPRESSOR_LATENTS_FLAG):
-            local_query.install_compressor(
-                module, sys.modules[COMPRESSOR_MODULE], PINS[ATTENTION_MODULE][0],
-                PINS[COMPRESSOR_MODULE][0], MARKER,
-            )
         edits += local_query.MQA_EDITS
         helpers.update(local_query.MQA_HELPERS)
+    if _enabled_flag(COMPRESSOR_LATENTS_FLAG) or _enabled_flag(BOUNDARY_LATENTS_FLAG):
+        from . import local_query
+
+        compressor_module = sys.modules.get(COMPRESSOR_MODULE)
+        if compressor_module is None:
+            compressor_module = importlib.import_module(COMPRESSOR_MODULE)
+        local_query.install_compressor(
+            module,
+            compressor_module,
+            PINS[ATTENTION_MODULE][0],
+            PINS[COMPRESSOR_MODULE][0],
+            MARKER,
+        )
     if edits:
         edit_function(
             module,
@@ -288,10 +331,23 @@ class _DeferralValidator:
 
 # -- admission -----------------------------------------------------------------
 def _static_error(model, world: int) -> str | None:
-    """Why this model cannot own rows, or None."""
+    """Why this model cannot run the enabled row-shard/encoder-only hooks, or None."""
     from vllm.distributed import get_pp_group
 
     try:
+        if not enabled():
+            if get_pp_group().world_size != 1 or model.use_sequence_parallel:
+                raise RowShardRefused(
+                    "encoder-only prefill requires PP1 and no sequence parallelism"
+                )
+            layers = owned_layers(
+                model.ced_decoder_start,
+                len(model.layers),
+                getattr(model, "aux_hidden_state_layers", ()),
+            )
+            if model.start_layer != 0 or model.end_layer <= layers[-1]:
+                raise RowShardRefused("encoder layers must be local to this stage")
+            return None
         decoder_layer = sys.modules[MODEL_MODULE].DeepseekV4DecoderLayer
         parallel = model.parallel_config
         if world not in SUPPORTED_WORLDS:
@@ -319,6 +375,15 @@ def _static_error(model, world: int) -> str | None:
         attention = sys.modules[ATTENTION_MODULE].DeepseekV4Attention
         if not getattr(attention._o_proj, MARKER, False):
             raise RowShardRefused("the WO projection edit is not installed")
+        if _enabled_flag(COMPRESSOR_LATENTS_FLAG) or _enabled_flag(BOUNDARY_LATENTS_FLAG):
+            compressor = sys.modules[COMPRESSOR_MODULE].DeepseekCompressor
+            if not getattr(unwrap(attention._prepare_global_kv), MARKER, False) or not getattr(
+                compressor.forward, MARKER, False
+            ):
+                raise RowShardRefused("the compressor latent edits are not installed")
+        if _enabled_flag(LOCAL_INDEXER_FLAG):
+            if not getattr(unwrap(attention.forward_mqa), MARKER, False):
+                raise RowShardRefused("the local indexer edit is not installed")
         if _enabled_flag(ROUTES_FLAG):
             runner = sys.modules[MOE_RUNNER_MODULE].MoERunner
             if not all(getattr(method, MARKER, False) for method in (
@@ -366,12 +431,19 @@ def configure(model) -> None:
 
     group = get_tp_group()
     error = _static_error(model, group.world_size)
+    prefill = enabled()
     settings = (
-        enabled(), min_owned_rows(), _enabled_flag(INDEXER_FLAG),
-        _enabled_flag(ROUTES_FLAG), _enabled_flag(LOCAL_QUERIES_FLAG),
+        prefill,
+        min_owned_rows() if prefill else MIN_OWNED_ROWS,
+        _enabled_flag(INDEXER_FLAG),
+        _enabled_flag(ROUTES_FLAG),
+        _enabled_flag(LOCAL_QUERIES_FLAG),
         _enabled_flag(KV_LATENTS_FLAG),
         _enabled_flag(COMPRESSOR_LATENTS_FLAG),
         _enabled_flag(ENGRAM_BANDS_FLAG),
+        _enabled_flag(LOCAL_INDEXER_FLAG),
+        _enabled_flag(BOUNDARY_LATENTS_FLAG),
+        _enabled_flag(ENCODER_ONLY_FLAG),
     )
     item = (settings, error)
     votes = _vote(group, item)
@@ -380,60 +452,114 @@ def configure(model) -> None:
     errors = [vote[1] for vote in votes if vote[1] is not None]
     if errors:
         raise PatchRefused("row-owned prefill admission failed: " + repr(errors))
+    model._ds41_row_shard_enabled = settings[0]
     model._ds41_row_shard_layers = {
         id(layer): index for index, layer in enumerate(model.layers)
     }
     model._ds41_row_shard_min_rows = settings[1]
+    model._ds41_row_shard_indexer = settings[2]
     model._ds41_row_shard_compact_routes = settings[3]
     model._ds41_row_shard_local_queries = settings[4]
     model._ds41_row_shard_kv_latents = settings[5]
     model._ds41_row_shard_compressor_latents = settings[6]
     model._ds41_row_shard_engram_bands = settings[7]
+    model._ds41_row_shard_local_indexer = settings[8]
+    model._ds41_row_shard_boundary_latents = settings[9]
+    model._ds41_row_shard_encoder_only = settings[10]
     _LOG.info(
-        "ds41_row_shard %s enabled: TP%d, owned layers 0..%d, min %d rows per rank",
+        "ds41_row_shard %s enabled: TP%d, prefill=%s, owned layers 0..%d, "
+        "min %d rows per rank, local_indexer=%s, boundary_latents=%s, encoder_only=%s",
         PLUGIN_VERSION,
         group.world_size,
+        settings[0],
         model.ced_decoder_start,
         settings[1],
+        settings[8],
+        settings[9],
+        settings[10],
     )
 
 
 def _local_eligible(model, positions, intermediate_tensors, ced_indices):
-    """Return (geometry, eligible) without any collective."""
+    """Return (geometry, eligible, encoder_only) without any collective."""
     import torch
     from vllm.distributed import get_tp_group
     from vllm.forward_context import get_forward_context, is_forward_context_available
 
     if torch.compiler.is_compiling() or torch.cuda.is_current_stream_capturing():
-        return None, False
+        return None, False, False
     if not is_forward_context_available():
-        return None, False
+        return None, False, False
     context = get_forward_context()
     if context.cudagraph_runtime_mode.name != "NONE" or context.ubatch_slices:
-        return None, False
+        return None, False, False
     group = get_tp_group()
     rows = positions.shape[0]
-    geometry = row_geometry(
-        rows, group.world_size, group.rank_in_group, model._ds41_row_shard_min_rows
+    geometry = (
+        row_geometry(
+            rows, group.world_size, group.rank_in_group, model._ds41_row_shard_min_rows
+        )
+        if model._ds41_row_shard_enabled
+        else None
     )
-    if geometry is None:
-        return None, False
     metadata = context.attn_metadata
-    eligible = (
-        ced_indices is not None
-        and intermediate_tensors is None
-        and isinstance(metadata, dict)
-    )
-    if eligible:
+    has_swa_prefill = False
+    swa = None
+    if intermediate_tensors is None and isinstance(metadata, dict):
         first = model.layers[0].attn.swa_cache_layer.prefix
         swa = metadata.get(first)
-        eligible = (
-            swa is not None
-            and type(swa.num_actual_tokens) is int
-            and swa.num_actual_tokens == rows
-            and not swa.is_decode
-        )
-    return geometry, eligible
+        has_swa_prefill = swa is not None and not swa.is_decode
+    encoder_only = bool(
+        model._ds41_row_shard_encoder_only
+        and ced_indices is not None
+        and ced_indices.numel() == 0
+        and rows > 0
+        and has_swa_prefill
+    )
+    eligible = bool(
+        geometry is not None
+        and ced_indices is not None
+        and has_swa_prefill
+        and type(swa.num_actual_tokens) is int
+        and swa.num_actual_tokens == rows
+    )
+    return geometry, eligible, encoder_only
+
+
+def _finish_encoder_only(
+    model, full_num_tokens: int, done: _EncoderOnlyDone, ownership=None
+):
+    import torch
+
+    model_mod = sys.modules.get(MODEL_MODULE)
+    l2_prefetch = getattr(model_mod, "l2_prefetch", None)
+    if l2_prefetch is not None:
+        l2_prefetch.join()
+    if ownership is not None:
+        ownership.finish()
+    mtp_buf = getattr(model, "_mtp_hidden_buffer", None)
+    if mtp_buf is not None:
+        mtp_buf[:full_num_tokens].zero_()
+    hidden = torch.zeros(
+        (full_num_tokens, model.config.hidden_size),
+        dtype=done.dtype,
+        device=done.device,
+    )
+    aux_layers = getattr(model, "aux_hidden_state_layers", ())
+    start_layer = getattr(model, "start_layer", 0)
+    end_layer = getattr(model, "end_layer", len(model.layers))
+    num_aux = sum(1 for layer_id in aux_layers if start_layer < layer_id <= end_layer)
+    if num_aux > 0:
+        aux = [
+            torch.zeros(
+                (full_num_tokens, model.config.hidden_size),
+                dtype=done.dtype,
+                device=done.device,
+            )
+            for _ in range(num_aux)
+        ]
+        return hidden, aux
+    return hidden
 
 
 def _model_forward(original):
@@ -458,7 +584,7 @@ def _model_forward(original):
             lookback_token_ids=lookback_token_ids,
             ced_indices=ced_indices,
         )
-        if STATE.ownership is not None:
+        if STATE.ownership is not None or STATE.encoder_only_layer is not None:
             raise RuntimeError("nested row-owned forward")
         import torch
 
@@ -469,7 +595,7 @@ def _model_forward(original):
                 if not hasattr(self, "_ds41_row_shard_layers"):
                     configure(self)
         try:
-            geometry, eligible = _local_eligible(
+            geometry, eligible, encoder_only = _local_eligible(
                 self, positions, intermediate_tensors, ced_indices
             )
         except Exception:  # never leave the other ranks waiting in the vote
@@ -477,24 +603,67 @@ def _model_forward(original):
             from vllm.distributed import get_tp_group
 
             tp = get_tp_group()
-            # Geometry depends only on the shared row count, so every rank
-            # still reaches (or skips) the vote together.
-            geometry = row_geometry(
-                positions.shape[0],
-                tp.world_size,
-                tp.rank_in_group,
-                self._ds41_row_shard_min_rows,
+            # Geometry and zero-row CED shape follow host values every rank shares,
+            # so every rank still reaches (or skips) the vote together.
+            geometry = (
+                row_geometry(
+                    positions.shape[0],
+                    tp.world_size,
+                    tp.rank_in_group,
+                    self._ds41_row_shard_min_rows,
+                )
+                if self._ds41_row_shard_enabled
+                else None
             )
             eligible = False
-        if geometry is None:
+            encoder_only = False
+        empty_ced = ced_indices is not None and ced_indices.numel() == 0
+        want_encoder_only_vote = bool(
+            self._ds41_row_shard_encoder_only and empty_ced
+        )
+        if geometry is None and not want_encoder_only_vote:
+            if empty_ced:
+                return original(
+                    self,
+                    input_ids,
+                    positions,
+                    intermediate_tensors,
+                    inputs_embeds,
+                    lookback_token_ids=lookback_token_ids,
+                    ced_indices=None,
+                )
             return call()
         from vllm.distributed import get_tp_group
 
         group = get_tp_group()
         # Geometry follows from host values every rank shares; the vote keeps
         # one rank's metadata difference from splitting the reduction paths.
-        if not all(_vote(group, eligible)):
+        votes = _vote(group, (eligible, encoder_only))
+        use_owned = geometry is not None and all(vote[0] for vote in votes)
+        use_encoder_only = all(vote[1] for vote in votes)
+        if empty_ced and not use_encoder_only:
+            # _stage_ced left state.plan = None (full uncompacted metadata);
+            # never pass a 0-row ced_indices into owned or unpatched decoder layers.
+            return original(
+                self,
+                input_ids,
+                positions,
+                intermediate_tensors,
+                inputs_embeds,
+                lookback_token_ids=lookback_token_ids,
+                ced_indices=None,
+            )
+        if not use_owned and not use_encoder_only:
             return call()
+        if not use_owned:
+            STATE.encoder_only_layer = self.layers[self.ced_decoder_start]
+            try:
+                try:
+                    return call()
+                except _EncoderOnlyDone as done:
+                    return _finish_encoder_only(self, positions.shape[0], done)
+            finally:
+                STATE.encoder_only_layer = None
         ownership = Ownership(
             geometry=geometry,
             group=group,
@@ -506,33 +675,51 @@ def _model_forward(original):
             gather_kv_latents=self._ds41_row_shard_kv_latents,
             gather_compressor_latents=self._ds41_row_shard_compressor_latents,
             band_engram=self._ds41_row_shard_engram_bands,
+            shard_indexer=self._ds41_row_shard_indexer,
+            local_indexer=self._ds41_row_shard_local_indexer,
+            gather_boundary_latents=self._ds41_row_shard_boundary_latents,
+            encoder_only=use_encoder_only,
         )
         STATE.ownership = ownership
         try:
             with _DeferralValidator():
-                result = call()
-            ownership.finish()
+                try:
+                    result = call()
+                except _EncoderOnlyDone as done:
+                    result = _finish_encoder_only(
+                        self, positions.shape[0], done, ownership=ownership
+                    )
+                else:
+                    ownership.finish()
         finally:
             STATE.ownership = None
+            STATE.compressor_inputs = None
+            STATE.route_owner = None
         if _REPORTS < 8:
             _REPORTS += 1
             _LOG.info(
                 "DS41_ROW_SHARD rank=%d rows=%d owned=%d rs=%d ag=%d compact=%d "
-                "engram=%d engram_rs=%d indexer_gathers=%d route_gathers=%d local_attention=%d "
-                "kv_latent_gathers=%d compressor_latent_gathers=%d",
+                "compact_reduces=%d engram=%d engram_rs=%d indexer_gathers=%d "
+                "local_indexer=%d route_gathers=%d local_attention=%d "
+                "kv_latent_gathers=%d compressor_latent_gathers=%d "
+                "boundary_latent_gathers=%d encoder_only=%d",
                 geometry.rank,
                 geometry.rows,
                 geometry.owned,
                 ownership.reduce_scatters,
                 ownership.all_gathers,
                 ownership.compactions,
+                ownership.compaction_reduces,
                 ownership.engram_layers,
                 ownership.engram_reduce_scatters,
                 ownership.indexer_gathers,
+                ownership.local_indexer_layers,
                 ownership.route_gathers,
                 ownership.local_attention_layers,
                 ownership.kv_latent_gathers,
                 ownership.compressor_latent_gathers,
+                ownership.boundary_latent_gathers,
+                int(ownership.encoder_only),
             )
         return result
 
@@ -558,6 +745,18 @@ def _layer_forward(original):
         ownership = STATE.ownership
         index = None if ownership is None else ownership.layer_index.get(id(self))
         if index is None or index > ownership.boundary:
+            if ownership is None and STATE.encoder_only_layer is self:
+                encoder_only_boundary_forward(
+                    self,
+                    x,
+                    positions,
+                    pre_mix,
+                    post_mix,
+                    res_mix,
+                    residual,
+                    engram_hashes,
+                    engram_mask,
+                )
             return original(
                 self,
                 x,
@@ -601,9 +800,145 @@ def patch_model(module) -> None:
             cls.forward = wrap(current)
 
 
+def _model_state_stage_ced(original):
+    @functools.wraps(original)
+    def _stage_ced(self, input_batch, *, force_full=False):
+        import torch
+
+        effective_force_full = bool(
+            force_full or getattr(self, "_ced_force_full_cg", False)
+        )
+        ced_window = getattr(sys.modules.get(MODEL_STATE_MODULE), "CED_WINDOW", 128)
+        eligible, ends = is_encoder_only_batch(
+            self,
+            input_batch,
+            force_full=effective_force_full,
+            ced_window=ced_window,
+        )
+        if eligible:
+            state = self.ced_state
+            state.plan = None
+            device = state.indices.device
+            cached = getattr(self, "_ced_encoder_only_indices", None)
+            if (
+                cached is None
+                or cached.device != device
+                or cached.dtype != torch.int64
+                or cached.shape != (0,)
+            ):
+                cached = torch.empty((0,), dtype=torch.int64, device=device)
+                self._ced_encoder_only_indices = cached
+            for req_id, end_i in ends:
+                self._ced_prefix_start[req_id] = max(
+                    self._ced_prefix_start.get(req_id, 0), end_i
+                )
+            self._ced_encoder_only = True
+            self._ced_batch = input_batch
+            return
+        self._ced_encoder_only = False
+        return original(self, input_batch, force_full=force_full)
+
+    setattr(_stage_ced, MARKER, True)
+    return _stage_ced
+
+
+def _model_state_get_ced_indices(original):
+    @functools.wraps(original)
+    def get_ced_indices(self):
+        if self.ced_state is not None and getattr(self, "_ced_encoder_only", False):
+            return self._ced_encoder_only_indices
+        return original(self)
+
+    setattr(get_ced_indices, MARKER, True)
+    return get_ced_indices
+
+
+def _model_state_prepare_dummy_inputs(original):
+    @functools.wraps(original)
+    def prepare_dummy_inputs(self, num_reqs, num_tokens):
+        self._ced_encoder_only = False
+        return original(self, num_reqs, num_tokens)
+
+    setattr(prepare_dummy_inputs, MARKER, True)
+    return prepare_dummy_inputs
+
+
+def _model_state_prepare_attn(original):
+    @functools.wraps(original)
+    def prepare_attn(
+        self, input_batch, cudagraph_mode, *args, for_capture=False, **kwargs
+    ):
+        prev = getattr(self, "_ced_force_full_cg", False)
+        self._ced_force_full_cg = bool(
+            for_capture
+            or (
+                cudagraph_mode is not None
+                and getattr(cudagraph_mode, "name", "NONE") != "NONE"
+            )
+        )
+        try:
+            return original(
+                self,
+                input_batch,
+                cudagraph_mode,
+                *args,
+                for_capture=for_capture,
+                **kwargs,
+            )
+        finally:
+            self._ced_force_full_cg = prev
+
+    setattr(prepare_attn, MARKER, True)
+    return prepare_attn
+
+
+def patch_model_state(module) -> None:
+    if not _enabled_flag(ENCODER_ONLY_FLAG):
+        return
+    cls = module.DeepseekV41ModelState
+    for name, wrap in (
+        ("_stage_ced", _model_state_stage_ced),
+        ("get_ced_indices", _model_state_get_ced_indices),
+        ("prepare_dummy_inputs", _model_state_prepare_dummy_inputs),
+        ("prepare_attn", _model_state_prepare_attn),
+    ):
+        current = cls.__dict__[name]
+        if not getattr(current, MARKER, False):
+            setattr(cls, name, wrap(current))
+
+
+def _dflash_propose(original):
+    @functools.wraps(original)
+    def propose(self, input_batch, *args, **kwargs):
+        dummy_run = kwargs.get("dummy_run", args[12] if len(args) > 12 else False)
+        is_profile = kwargs.get("is_profile", args[15] if len(args) > 15 else False)
+        if not dummy_run and not is_profile:
+            get_ced_indices = getattr(
+                getattr(self, "model_state", None), "get_ced_indices", None
+            )
+            ced_indices = get_ced_indices() if callable(get_ced_indices) else None
+            if ced_indices is not None and ced_indices.numel() == 0:
+                return self.draft_tokens[: input_batch.num_reqs]
+        return original(self, input_batch, *args, **kwargs)
+
+    setattr(propose, MARKER, True)
+    return propose
+
+
+def patch_dflash_speculator(module) -> None:
+    if not _enabled_flag(ENCODER_ONLY_FLAG):
+        return
+    cls = module.DFlashSpeculator
+    current = cls.__dict__["propose"]
+    if not getattr(current, MARKER, False):
+        cls.propose = _dflash_propose(current)
+
+
 # -- installation ----------------------------------------------------------------
 def patch_moe_runner(module) -> None:
-    if not _enabled_flag(ROUTES_FLAG):
+    if not _enabled_flag(ROUTES_FLAG) or (
+        not enabled() and _enabled_flag(ENCODER_ONLY_FLAG)
+    ):
         return
     pin = PINS[MOE_RUNNER_MODULE][0]
     edit_function(
@@ -624,6 +959,8 @@ _PATCHES = {
     MOE_RUNNER_MODULE: patch_moe_runner,
     ATTENTION_MODULE: patch_attention,
     MODEL_MODULE: patch_model,
+    MODEL_STATE_MODULE: patch_model_state,
+    DFLASH_SPECULATOR_MODULE: patch_dflash_speculator,
 }
 
 
@@ -690,12 +1027,23 @@ def install() -> None:
 
 
 def register() -> None:
-    """vLLM general-plugin entry point; installs nothing unless the flag is 1."""
-    if not enabled():
+    """vLLM general-plugin entry point; installs nothing unless a feature flag is 1."""
+    prefill = enabled()
+    encoder_only = _enabled_flag(ENCODER_ONLY_FLAG)
+    if not prefill and not encoder_only:
         return
-    min_owned_rows()
-    if _enabled_flag(COMPRESSOR_LATENTS_FLAG) and not (
-        _enabled_flag(LOCAL_QUERIES_FLAG) and _enabled_flag(KV_LATENTS_FLAG)
-    ):
-        raise PatchRefused(f"{COMPRESSOR_LATENTS_FLAG} requires local queries and narrow KV gathers")
+    if prefill:
+        min_owned_rows()
+        if _enabled_flag(COMPRESSOR_LATENTS_FLAG) and not (
+            _enabled_flag(LOCAL_QUERIES_FLAG) and _enabled_flag(KV_LATENTS_FLAG)
+        ):
+            raise PatchRefused(
+                f"{COMPRESSOR_LATENTS_FLAG} requires local queries and narrow KV gathers"
+            )
+        if _enabled_flag(LOCAL_INDEXER_FLAG) and not (
+            _enabled_flag(LOCAL_QUERIES_FLAG) and _enabled_flag(COMPRESSOR_LATENTS_FLAG)
+        ):
+            raise PatchRefused(
+                f"{LOCAL_INDEXER_FLAG} requires local queries and compressor latents"
+            )
     install()

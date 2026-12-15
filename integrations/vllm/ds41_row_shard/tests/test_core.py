@@ -279,8 +279,12 @@ def test_owned_forward_equals_full_row_forward(world, masked, projection_tp):
     assert kinds.count("reduce_scatter") == 2 * BOUNDARY + engram_scattered
     assert kinds.count("all_gather") == 2 * BOUNDARY + 1
     engram_reduced = len(ENGRAM) if projection_tp else 0
-    assert kinds.count("all_reduce") == engram_reduced + 4 + 2 * (LAYERS - BOUNDARY)
     own = owned[0][2]
+    assert own.compactions == 4
+    assert own.compaction_reduces == 1
+    assert kinds.count("all_reduce") == (
+        engram_reduced + own.compaction_reduces + 2 * (LAYERS - BOUNDARY)
+    )
     assert own.engram_layers == len(ENGRAM)
     assert own.engram_reduce_scatters == engram_scattered
     assert own.deferred_attention == BOUNDARY

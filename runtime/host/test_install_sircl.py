@@ -201,6 +201,9 @@ def test_row_owned_prefill_is_a_locked_deepseek_sircl_experiment(machine, sparks
             "DS41_ROW_SHARD_LOCAL_QUERIES",
             "DS41_ROW_SHARD_KV_LATENTS",
             "DS41_ROW_SHARD_COMPRESSOR_LATENTS",
+            "DS41_ROW_SHARD_LOCAL_INDEXER",
+            "DS41_ROW_SHARD_BOUNDARY_LATENTS",
+            "DS41_ROW_SHARD_ENCODER_ONLY",
         ):
             assert flag not in plain_spec.environment
             assert spec.environment[flag] == "1"
@@ -325,7 +328,9 @@ def test_expert_parallel_is_a_locked_deepseek_libsircl_experiment(machine, spark
         assert spec.environment["PYTHONPATH"].split(":") == [
             "/opt/ds41_row_shard", "/opt/sparkring/toolchain/python", "/opt/sparkring/addons/python"]
         for flag in ("DS41_ROW_SHARD_PREFILL", "DS41_ROW_SHARD_INDEXER", "DS41_ROW_SHARD_COMPACT_ROUTES",
-                     "DS41_ROW_SHARD_LOCAL_QUERIES", "DS41_ROW_SHARD_KV_LATENTS", "DS41_ROW_SHARD_COMPRESSOR_LATENTS"):
+                     "DS41_ROW_SHARD_LOCAL_QUERIES", "DS41_ROW_SHARD_KV_LATENTS", "DS41_ROW_SHARD_COMPRESSOR_LATENTS",
+                     "DS41_ROW_SHARD_LOCAL_INDEXER", "DS41_ROW_SHARD_BOUNDARY_LATENTS",
+                     "DS41_ROW_SHARD_ENCODER_ONLY"):
             assert spec.environment[flag] == "1"
         # The link geometry the transport sweep measured on this deployment.
         assert {name: spec.environment[name] for name in serving.EXPERT_PARALLEL_LINK} == serving.EXPERT_PARALLEL_LINK

@@ -8,7 +8,7 @@ import sys
 from dataclasses import replace
 from types import SimpleNamespace
 
-from .core import STATE
+from .core import STATE, is_local_indexer
 from .source_edit import edit_function
 
 
@@ -111,10 +111,31 @@ def _index_rows(attention, q):
     return q.shape[0]
 
 
+def _index_positions(attention, positions, iq):
+    own = STATE.ownership
+    if (
+        own is not None
+        and is_local_indexer(attention, own)
+        and iq.shape[0] != positions.shape[0]
+        and iq.shape[0] == own.geometry.owned
+    ):
+        return own.local(positions)
+    return positions
+
+
 def _gather_kv(attention, kv):
     if _replica(attention) is None:
         return kv
     own = STATE.ownership
+    inputs = STATE.compressor_inputs
+    if (
+        inputs is not None
+        and attention.compressor is not None
+        and inputs[0] is attention.compressor
+        and len(inputs) > 3
+        and inputs[3] is not None
+    ):
+        return inputs[3]
     if own.gather_kv_latents and kv.shape[0] == own.geometry.owned:
         own.kv_latent_gathers += 1
         return own.all_gather(kv)
@@ -148,20 +169,35 @@ def _project_inputs(attention, hidden_states):
     ):
         compressor._project(hidden_states)
         buffers = (compressor._values, compressor._gates)[:compressor.compress_ratio]
+        if is_local_indexer(attention, own):
+            _, kv_local = qr_kv.split((attention.q_lora_rank, 512), dim=-1)
+            kv_full, *compressor_rows = _gather_projection_records(
+                own, (kv_local, *(buffer[:own.geometry.owned] for buffer in buffers))
+            )
+            for buffer, values in zip(buffers, compressor_rows, strict=True):
+                buffer[:own.geometry.rows].copy_(values)
+            STATE.compressor_inputs = (compressor, None, own.geometry.rows, kv_full)
+            own.compressor_latent_gathers += 1
+            return qr_kv
         weights = attention.indexer.weights_proj(hidden_states)
         qr_kv, weights, *compressor_rows = _gather_projection_records(
             own, (qr_kv, weights, *(buffer[:own.geometry.owned] for buffer in buffers))
         )
         for buffer, values in zip(buffers, compressor_rows, strict=True):
             buffer[:own.geometry.rows].copy_(values)
-        STATE.compressor_inputs = (compressor, weights, own.geometry.rows)
+        STATE.compressor_inputs = (compressor, weights, own.geometry.rows, None)
         own.compressor_latent_gathers += 1
     return qr_kv
 
 
 def _index_weights(attention, hidden_states):
     inputs = STATE.compressor_inputs
-    if inputs is not None and inputs[0] is attention.compressor:
+    if (
+        inputs is not None
+        and attention.compressor is not None
+        and inputs[0] is attention.compressor
+        and inputs[1] is not None
+    ):
         return inputs[1]
     return attention.indexer.weights_proj(hidden_states)
 
@@ -249,6 +285,14 @@ _FORWARD_EDITS = (
         "        rows = qr_kv.shape[0]\n",
     ),
     (
+        "                iq = _rotated(\n"
+        "                    iq,\n"
+        "                    positions,\n",
+        "                iq = _rotated(\n"
+        "                    iq,\n"
+        "                    _ds41_index_positions(self, positions, iq),\n",
+    ),
+    (
         "                weights = self.indexer.weights_proj(hidden_states)\n",
         "                weights = _ds41_index_weights(self, hidden_states)\n",
     ),
@@ -305,7 +349,7 @@ def install(module, digest, marker):
         {"_ds41_project_query": _project, "_ds41_project_output": _output,
          "_ds41_gather_kv": _gather_kv, "_ds41_query_positions": _query_positions,
          "_ds41_query_rotary_plan": _query_rotary_plan, "_ds41_project_inputs": _project_inputs,
-         "_ds41_index_weights": _index_weights}, marker,
+         "_ds41_index_positions": _index_positions, "_ds41_index_weights": _index_weights}, marker,
     )
     edit_function(module, "DeepseekV4Attention._write_decode_metadata", digest,
                   _METADATA_EDITS, {}, marker)
