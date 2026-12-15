@@ -61,6 +61,8 @@ LISTED = {
         [("qwen38-flash-next-tp2", "csf")],
     ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "1bae0e1088993b9b82de08f59de5be5a34e42170"):
         [("deepseek-v41-flash-sparkcache-tp4", "1017"), ("deepseek-v41-flash-tp4", "1017")],
+    ("deepseek-ai/DeepSeek-V4.1-Flash-1214", "8108c1f477ea07125394e8be834696f6f9b13cfe"):
+        [("deepseek-v41-flash-tp4", "1214")],
 }
 # Derived checkpoints, a profile's default among them: their manifests (runtime/common/derived_checkpoint.py,
 # checked by runtime/common/test_derived_checkpoint.py and runtime/common/test_csf_serving.py) follow the same

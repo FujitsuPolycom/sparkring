@@ -283,6 +283,7 @@ with the checkpoint, Docker and the cache on one filesystem. Node A needs
 | Qwen `csf` (two Sparks), `local-inference-lab/Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD` @ `dc5b8ab2fa14` | 95.2 GiB | 99.9 GiB | 155.8 GiB |
 | DeepSeek, `deepseek-ai/DeepSeek-V4.1-Flash` @ `dba1be0a40aa` | 475.3 GiB | 491.3 GiB | 547.2 GiB |
 | DeepSeek `--checkpoint 1017`, `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `1bae0e108899` | 475.3 GiB | 491.3 GiB | 547.1 GiB |
+| DeepSeek `--checkpoint 1214`, `deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `8108c1f477ea` | 475.3 GiB | 491.3 GiB | 547.2 GiB |
 | GLM-5.3, `local-inference-lab/GLM-5.3-NVFP4` @ `b472e4ee53f6` (eight Sparks) | 433.0 GiB | 449.0 GiB | 504.8 GiB |
 | GLM-5.3 NVFP4-CSF, `local-inference-lab/GLM-5.3-NVFP4-CSF` @ `a4d406932f2d` (eight Sparks) | 412.5 GiB | 428.5 GiB | 484.4 GiB |
 | GLM `csf` and the eight-Spark GLM-5.3-Flash profile, `local-inference-lab/GLM-5.3-Flash-NVFP4-MXFP8-CSF-QAD` @ `dec48abd33ef` | 165.5 GiB | 170.2 GiB | 226.1 GiB |

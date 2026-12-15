@@ -334,7 +334,7 @@ DEEPSEEK_TP4 = ROOT / "profiles/deepseek-v41-flash-tp4/config.json"
 
 def test_the_deepseek_ring_serves_the_1017_weights_with_the_original_settings():
     profile = adapter.read(DEEPSEEK_TP4)
-    assert adapter.checkpoint_names(profile) == ("original", ("1017", "original"))
+    assert adapter.checkpoint_names(profile) == ("original", ("1017", "1214", "original"))
     assert adapter.checkpoint_settings(profile, "original") is profile
     assert adapter.preferred_checkpoint(profile) is None
     # DeepSeek's 1017 revision keeps the architecture, config.json and weight index byte for byte;
@@ -351,6 +351,25 @@ def test_the_deepseek_ring_serves_the_1017_weights_with_the_original_settings():
     # Each revision compiles into a cache directory of its own.
     assert spec.environment["XDG_CACHE_HOME"].endswith("-1bae0e108899")
     worker, _ = glm_command("1017", rank=3, path=DEEPSEEK_TP4)
+    assert worker.command[-1] == "--headless"
+
+
+def test_the_deepseek_ring_serves_the_1214_weights_with_the_original_settings():
+    profile = adapter.read(DEEPSEEK_TP4)
+    # DeepSeek's 1214 revision keeps the architecture and config.json byte for byte. Its weight index
+    # lists the same tensors in the same 48 shards, except that 256 vision tensors moved between shards,
+    # so the entry pins an index of its own.
+    original, update = (profile["checkpoints"][name]["model"] for name in ("original", "1214"))
+    assert update["repository"] == "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+    assert update["config_sha256"] == original["config_sha256"]
+    assert update["index_sha256"] == "defec104573adef334cdd62afa003f4b939dbfdd5b027c1b429b040a6972e05e"
+    _, default = glm_command(path=DEEPSEEK_TP4)
+    spec, command = glm_command("1214", path=DEEPSEEK_TP4)
+    assert command[command.index("--served-model-name") + 1] == "DeepSeek-V4.1-Flash-1214-TP4"
+    assert [index for index, (a, b) in enumerate(zip(command, default)) if a != b] == [
+        command.index("--served-model-name") + 1]
+    assert spec.environment["XDG_CACHE_HOME"].endswith("-8108c1f477ea")
+    worker, _ = glm_command("1214", rank=3, path=DEEPSEEK_TP4)
     assert worker.command[-1] == "--headless"
 
 
