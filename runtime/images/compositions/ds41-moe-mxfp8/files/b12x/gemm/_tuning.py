@@ -455,7 +455,10 @@ def validate_config(query, config, device):
             )
     if query.recipe in ("mxfp8", "tensor_fp8"):
         dense._validate_mxfp8_bk64_plan(
-            config.tile_k, (config.tile_m, config.tile_n), config.swap_ab
+            config.tile_k,
+            (config.tile_m, config.tile_n),
+            config.swap_ab,
+            allow_short_m=(query.in_features % 128 != 0),
         )
     if config.split_k_slices is not None and config.split_k_slices > 1:
         if (

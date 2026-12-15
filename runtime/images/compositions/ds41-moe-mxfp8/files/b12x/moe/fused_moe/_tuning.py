@@ -59,6 +59,7 @@ class MoeDecodeQuery:
             "controls": self.controls.to_dict(),
             "shared_input_scales": self.shared_input_scales,
             "nvfp4_inline_scales": self.nvfp4_inline_scales,
+            "prequantized_input": self.prequantized_input,
             "deterministic_output": self.deterministic_output,
             "hidden_size": self.hidden_size,
             "intermediate_size": self.intermediate_size,
@@ -83,8 +84,6 @@ class MoeDecodeQuery:
             "fast_math": self.fast_math,
             "weight_layouts": self.weight_layouts,
         }
-        if self.prequantized_input:
-            d["prequantized_input"] = True
         return d
 
 
@@ -255,6 +254,8 @@ def _validate_query(query: MoeDecodeQuery, _device: DeviceIdentity | None) -> No
         raise TypeError("shared_input_scales must be boolean")
     if type(query.nvfp4_inline_scales) is not bool:
         raise TypeError("nvfp4_inline_scales must be boolean")
+    if type(query.prequantized_input) is not bool:
+        raise TypeError("prequantized_input must be boolean")
     if not query.weight_layouts:
         raise ValueError("MoE query requires declared weight layouts")
 
@@ -723,7 +724,7 @@ FC2_TUNING = replace(FC2_TUNING, validate_query=_validate_fc2_query)
 
 TUNING = TuningContract(
     component_id="moe.decode",
-    query_schema_version=18,
+    query_schema_version=19,
     config_schema_version=11,
     query_fields=frozenset(MoeDecodeQuery.__dataclass_fields__),
     config_fields=frozenset(MoeDecodeConfig.__dataclass_fields__),

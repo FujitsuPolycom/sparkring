@@ -273,6 +273,17 @@ def test_backported_feature_contracts_in_payload():
     assert "swiglu_quantize_rows" in quant_init
     assert "dense_rows_storage_shapes" in quant_init
 
+    # Tuning contract alignment for prequantized_input and short-M BK64 dense MXFP8 GEMM (K=576).
+    moe_tuning_src = (ds41.DEFAULT_SOURCES / "b12x/moe/fused_moe/_tuning.py").read_text(encoding="utf-8")
+    assert '"prequantized_input": self.prequantized_input,' in moe_tuning_src
+    assert 'if self.prequantized_input:\n            d["prequantized_input"] = True' not in moe_tuning_src
+    assert "if type(query.prequantized_input) is not bool:" in moe_tuning_src
+    assert "query_schema_version=19," in moe_tuning_src
+
+    gemm_tuning_src = (ds41.DEFAULT_SOURCES / "b12x/gemm/_tuning.py").read_text(encoding="utf-8")
+    assert "dense._validate_mxfp8_bk64_plan(" in gemm_tuning_src
+    assert "allow_short_m=(query.in_features % 128 != 0)," in gemm_tuning_src
+
 
 @pytest.mark.parametrize(
     "edit, message",
