@@ -87,7 +87,7 @@ def test_recipes_status_json_and_text_default_in_repo(tmp_path, capsys):
     assert doc["active"]["mode"] == "in-repo"
     assert Path(doc["active"]["recipes_root"]) == CORE_ROOT.resolve()
     assert doc["pin"]["schema"] == recipe_fetch.PIN_SCHEMA
-    assert doc["pin"]["tag"] == "v0.1.0-recipes.2"
+    assert doc["pin"]["tag"] == "v0.1.0-recipes.3"
     assert doc["pin_populated"] is True
     assert doc["pin_cached"] is False
     assert doc["cached_entries"] == []

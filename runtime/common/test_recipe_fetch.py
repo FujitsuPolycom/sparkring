@@ -95,7 +95,7 @@ def test_repo_pin_loads_populated_release():
     pin = recipe_fetch.load_pin(CORE_ROOT)
     assert pin["schema"] == recipe_fetch.PIN_SCHEMA
     assert pin["repository"] == "https://github.com/FujitsuPolycom/sparkring-recipes"
-    assert pin["tag"] == "v0.1.0-recipes.2"
+    assert pin["tag"] == "v0.1.0-recipes.3"
     assert recipe_fetch.is_pin_populated(pin) is True
     assert re.fullmatch(r"[0-9a-f]{40}", pin["commit"])
     assert re.fullmatch(r"[0-9a-f]{64}", pin["tarball_sha256"])
