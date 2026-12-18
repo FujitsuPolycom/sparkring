@@ -1,0 +1,144 @@
+{
+  "schema": "sparkring-release-status/v1",
+  "release": "v0.1.0",
+  "image_release": "dev-20261218-ds41-prefill-sircl-libsircl-status038",
+  "status": "implemented",
+  "maturity": "candidate",
+  "record": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/README.md",
+  "notes": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/RELEASE_NOTES.md",
+  "image": {
+    "image_id": "sha256:68bb90e5f871f26b40fc8fa467b03c3bc6b5406e2dd6f821dd5b552d2bc5789b",
+    "build_tag": "sparkring:ds41-prefill-sircl-libsircl-status038",
+    "build_composition": "runtime/images/compositions/v010-ds41-sircl-libsircl",
+    "recorded_lock_sha256": "35d8b055a75496f1210fcc719b6c70a335d19d2f1bfc1adc2d066d8e889955c4",
+    "registry_reference": "ghcr.io/fujitsupolycom/sparkring@sha256:4ef2ece8cf3d8671ed977998584bad792bec664e62ebd46e05a7c07e36f22df4",
+    "image_bytes": 31937908632,
+    "delta_download_bytes_from_rollback": 9849471,
+    "download_bytes": 15293594908
+  },
+  "rollback": {
+    "release": "2026.10.5",
+    "image_release": "dev-20261016-sparkcache-4a17f1f5198e-status038",
+    "image_reference": "ghcr.io/fujitsupolycom/sparkring@sha256:ac313f040fe3e04238ad8ff152cf7fb427a050f40e0848c2e326c5b6b8717dfd",
+    "command": "sudo sparkring install --profile PROFILE --image 2026.10.5"
+  },
+  "profiles": [
+    {
+      "id": "deepseek-v41-flash-sparkcache-tp4",
+      "status": "research-only"
+    },
+    {
+      "id": "deepseek-v41-flash-tp4",
+      "status": "implemented"
+    },
+    {
+      "id": "deepseek-v41-flash-tp8",
+      "status": "research-only"
+    },
+    {
+      "id": "glm53-flash-csf-tp8",
+      "status": "research-only"
+    },
+    {
+      "id": "glm53-flash-nvfp4-spark-tp2",
+      "status": "implemented"
+    },
+    {
+      "id": "glm53-flash-nvfp4-spark-tp2-dcp2",
+      "status": "research-only"
+    },
+    {
+      "id": "glm53-flash-nvfp4-spark-tp4",
+      "status": "implemented"
+    },
+    {
+      "id": "glm53-flash-nvfp4-sparkcache-crc32-tp2",
+      "status": "research-only"
+    },
+    {
+      "id": "glm53-flash-nvfp4-sparkcache-crc32-tp4",
+      "status": "research-only"
+    },
+    {
+      "id": "glm53-nvfp4-csf-tp6",
+      "status": "research-only"
+    },
+    {
+      "id": "glm53-nvfp4-tp8",
+      "status": "research-only"
+    },
+    {
+      "id": "glm53-nvfp4-tp8-dcp1",
+      "status": "research-only"
+    },
+    {
+      "id": "mimo-v26-flash-mopd-tp2",
+      "status": "implemented"
+    },
+    {
+      "id": "mimo-v26-flash-mopd-tp4",
+      "status": "implemented"
+    },
+    {
+      "id": "qwen38-flash-next-csf-sparkcache-tp2",
+      "status": "research-only"
+    },
+    {
+      "id": "qwen38-flash-next-qad-tp4",
+      "status": "implemented"
+    },
+    {
+      "id": "qwen38-flash-next-step5500-sparkcache-tp4",
+      "status": "research-only"
+    },
+    {
+      "id": "qwen38-flash-next-tp2",
+      "status": "implemented"
+    },
+    {
+      "id": "swift15-qwen38-flash-next-tp2",
+      "status": "implemented"
+    },
+    {
+      "id": "swift15-qwen38-flash-next-tp4",
+      "status": "research-only"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "ring8c-qual-deepseek-v41-flash-1214-tp4",
+      "lane": "public-functional",
+      "status": "implemented",
+      "maturity": "live-validated",
+      "hardware": "ring8c (spark-r0..r3, GB10, ConnectX-7 RoCE, SIRCL 0.3.2, tuning 0faab74bd96d73d2, auto proxy_cpu=19)",
+      "image_id": "sha256:68bb90e5f871f26b40fc8fa467b03c3bc6b5406e2dd6f821dd5b552d2bc5789b",
+      "scope": "DeepSeek-V4.1-Flash-1214 (TP4) served directly from the final stacked image with zero /opt/ab_sircl_hook and no SIRCL_PROGRESS_CPU override",
+      "result": "READY 239.0s, 7/7 functional, 256/256 stress (0/0/0), 0 errors, column_gather 100% ring (1736/1736), forward_waits -40% vs C1; decode C=1 63.50 / C=8 190.45 / C=16 269.28 tok/s; prefill n=1 scout_only 16K 9,042 / 64K 9,490 tok/s",
+      "record": "performance/records/deepseek-v41-flash/v010-ds41-prefill-sircl-libsircl-20261218.md"
+    }
+  ],
+  "gates": [
+    {
+      "id": "image-lock",
+      "result": "passed",
+      "scope": "stacked image built by runtime/images/compositions/v010-ds41-sircl-libsircl/build.sh over 2026.10.5 and verified on r0..r3 (files_verified=6350, SIRCL_IMPORT_OK)",
+      "record": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/installer-image.json"
+    },
+    {
+      "id": "publication",
+      "result": "passed",
+      "scope": "pushed to ghcr.io/fujitsupolycom/sparkring@sha256:4ef2ece8cf3d8671ed977998584bad792bec664e62ebd46e05a7c07e36f22df4 with anonymous manifest and config blob HTTP 200 verification; 63 layers (58 shared with 2026.10.5, 9.4 MiB delta)",
+      "record": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/publication.json"
+    },
+    {
+      "id": "sircl-tuning-6b367e19",
+      "result": "passed",
+      "scope": "min-merged cycle-4-6b367e19.json (0faab74bd96d73d2, 1263 exact measurements) added alongside cycle-4.json for 2026.10.5 rollback",
+      "record": "runtime/common/sircl-tuning/cycle-4-6b367e19.json"
+    }
+  ],
+  "github_release": {
+    "tag": "v0.1.0",
+    "prerelease": false
+  }
+}

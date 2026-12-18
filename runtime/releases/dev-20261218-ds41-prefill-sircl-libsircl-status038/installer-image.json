@@ -1,0 +1,98 @@
+{
+  "archived": false,
+  "composition_sha256": "104545500d1a7d0999b393fecdd2af3b281f94d4a883faea4736a132bd3b81f1",
+  "download_bytes": 15293594908,
+  "image_bytes": 31937908632,
+  "image_id": "sha256:68bb90e5f871f26b40fc8fa467b03c3bc6b5406e2dd6f821dd5b552d2bc5789b",
+  "image_reference": "ghcr.io/fujitsupolycom/sparkring@sha256:4ef2ece8cf3d8671ed977998584bad792bec664e62ebd46e05a7c07e36f22df4",
+  "libsircl": {
+    "fail_stop": true,
+    "library": {
+      "path": "/opt/sparkring/libsircl/lib/libsircl.so.0.6.0",
+      "sha256": "539b3406abb73f52489cfee60e7ee2d69f5a5c8faf7dc992d0a9e91bed5a56be"
+    },
+    "nccl_api_version": 22705,
+    "plugin": {
+      "name": "libsircl",
+      "path": "/usr/local/lib/python3.12/dist-packages/sparkring_libsircl.py",
+      "sha256": "7b28f486c0e02371b02640f832844fed84753ed2ed286dbf3bec01b1616ff21b"
+    },
+    "receipt": {
+      "path": "/opt/sparkring/receipts/libsircl-layer.json",
+      "sha256": "e2fb8a21e3f16c7851bd678ebefe354c85225e3c0eead8036a3a9102a039c49c"
+    },
+    "source_tree": "bd048e86847ba3be717cec0ef00b332aa4f4597f",
+    "version": "0.6.0"
+  },
+  "line": "kraken",
+  "name": "dev-20261218-ds41-prefill-sircl-libsircl-status038",
+  "parent_receipt_sha256": "2723e3cf0b21730a8f2433115e610132d8cfb681bd042ecae52dc41b574ad36b",
+  "profiles": [
+    "deepseek-v41-flash-sparkcache-tp4",
+    "deepseek-v41-flash-tp4",
+    "deepseek-v41-flash-tp8",
+    "glm53-flash-csf-tp8",
+    "glm53-flash-nvfp4-spark-tp2",
+    "glm53-flash-nvfp4-spark-tp2-dcp2",
+    "glm53-flash-nvfp4-spark-tp4",
+    "glm53-flash-nvfp4-sparkcache-crc32-tp2",
+    "glm53-flash-nvfp4-sparkcache-crc32-tp4",
+    "glm53-nvfp4-csf-tp6",
+    "glm53-nvfp4-tp8",
+    "glm53-nvfp4-tp8-dcp1",
+    "mimo-v26-flash-mopd-tp2",
+    "mimo-v26-flash-mopd-tp4",
+    "qwen38-flash-next-csf-sparkcache-tp2",
+    "qwen38-flash-next-qad-tp4",
+    "qwen38-flash-next-step5500-sparkcache-tp4",
+    "qwen38-flash-next-tp2",
+    "swift15-qwen38-flash-next-tp2",
+    "swift15-qwen38-flash-next-tp4"
+  ],
+  "schema": "sparkring-installer-image/v3",
+  "sircl": {
+    "abi_version": 9,
+    "native": {
+      "path": "/opt/sparkring/sircl/lib/roce_proxy-6b367e194b9f6b58.so",
+      "sha256": "1172d984ecd78dae1a148e6bf880b31a870a9e9b58e25121308bc2d209c4dde3",
+      "source_digest": "6b367e194b9f6b58"
+    },
+    "p2p": {
+      "path": "/opt/sparkring/sircl/lib/p2p_proxy-c8ccfcb93ffa2d6a.so",
+      "sha256": "f3719a24fa424cd98d05109641a5cfeaae4e5e54a8e59c11093167617a457ead",
+      "source_digest": "c8ccfcb93ffa2d6a"
+    },
+    "receipt": {
+      "path": "/opt/sparkring/receipts/sircl-layer.json",
+      "sha256": "9fe4a393e68d957f6d3d53fc2da975d94f28f71c18ac30ab3432d057ca81479d"
+    },
+    "tuning_key": {
+      "kernels": "00f8d50c2cc5d98c",
+      "native": "6b367e194b9f6b58",
+      "sircl": "0.3.2/abi9"
+    },
+    "version": "0.3.2",
+    "vllm_pins": [
+      "sparkring-kraken-bc9ea774-tp2-dcp2-prefill"
+    ],
+    "wheel": {
+      "name": "sparkring_sircl-0.3.2-py3-none-any.whl",
+      "sha256": "56a3b7d9f6eb786d4dbef088ca338e19413dff7216d41902af6d3d97646a2097"
+    }
+  },
+  "status_version": "0.3.8",
+  "toolchain_receipt_sha256": "3d6bbff5313895e3950b174d3fb695df280305775721dc2b261a563d0fa560ce",
+  "transport_manifest_sha256": "fee0680b6dc62a6826ee0e4b0ae35af6fb82e5f4404dd3c76428c13997712da4",
+  "transport_profile": "tp2-rocenante-adaptive-prepared",
+  "transports": [
+    "libsircl",
+    "prepared",
+    "sircl"
+  ],
+  "tuning_defaults_sha256": "fe9b6471135dbe7bf5d95ed9a6a803066cc375d1a5e0397b460fb5bc409435f3",
+  "vllm_plugins": {
+    "glm53full_speedups": "1.1.0",
+    "glm_dcp_decode_comm": "2.0.1",
+    "glm_dsa_indexer_split": "1.1.0"
+  }
+}

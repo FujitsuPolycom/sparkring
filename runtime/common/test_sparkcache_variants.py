@@ -183,15 +183,19 @@ def test_no_image_of_this_package_runs_an_unlisted_variant(profile):
 @pytest.mark.parametrize("profile", installer_image.LISTED_SPARKCACHE_VARIANTS)
 def test_only_the_sparkcache_release_image_runs_a_listed_variant(profile):
     from runtime.common import image_lock
-    sparkcache_release = "dev-20261016-sparkcache-4a17f1f5198e-status038"
+    default_release = "dev-20261218-ds41-prefill-sircl-libsircl-status038"
+    sparkcache_releases = {
+        default_release,
+        "dev-20261016-sparkcache-4a17f1f5198e-status038",
+    }
     for row in installer_image.catalog():
-        if row["name"] == sparkcache_release:
+        if row["name"] in sparkcache_releases:
             image_lock.validate(row["lock"], profile)
         else:
             with pytest.raises(ValueError, match="not admitted"):
                 image_lock.validate(row["lock"], profile)
     # The installer selects the v3 default for it; the v2 selector (installer_image.for_profile) never admits it.
-    assert image_lock.for_profile(profile) == image_lock.default() and image_lock.default()["name"] == sparkcache_release
+    assert image_lock.for_profile(profile) == image_lock.default() and image_lock.default()["name"] == default_release
     with pytest.raises(ValueError, match="not admitted"):
         installer_image.for_profile(profile)
 

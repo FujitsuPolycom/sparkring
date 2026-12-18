@@ -2,6 +2,6 @@
   "schema": "sparkring-compose-selection/v1",
   "profile": "glm53-flash-nvfp4-spark-tp4",
   "checkpoint": "csf",
-  "image_lock": "runtime/releases/dev-20261016-sparkcache-4a17f1f5198e-status038/installer-image.json",
-  "deployment": "cac8cafc4853c1984d23286290012342ba7efc5f7d41050feefd0dd798986fe1"
+  "image_lock": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/installer-image.json",
+  "deployment": "15410bb14eff6610cbb6cbd5cdf032ea5c6d5d2d3415153293ceb527dfaed5ae"
 }

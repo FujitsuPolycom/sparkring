@@ -2,6 +2,6 @@
   "schema": "sparkring-compose-selection/v1",
   "profile": "qwen38-flash-next-qad-tp4",
   "checkpoint": "qad-step5500-ple1000",
-  "image_lock": "runtime/releases/dev-20261016-sparkcache-4a17f1f5198e-status038/installer-image.json",
-  "deployment": "bab260e75cd4650eb222d12218148e6d2fc65afe367a3b5785efa3a464238c83"
+  "image_lock": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/installer-image.json",
+  "deployment": "3f969b31cb1794569c52970c551854d2c8510cb378af7104491642daa9e9387b"
 }

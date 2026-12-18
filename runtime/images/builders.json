@@ -186,6 +186,15 @@
       "releases": [
         "dev-20261016-sparkcache-4a17f1f5198e-status038"
       ]
+    },
+    {
+      "id": "v010-ds41-sircl-libsircl",
+      "path": "runtime/images/compositions/v010-ds41-sircl-libsircl/build.sh",
+      "kind": "bash",
+      "reason": "Stack the ds41-moe-mxfp8 and ds41-prefill-b12x B12X layers, rebuilt SIRCL 0.3.2 (bundling sparkring_fabric and P-core proxy pinning), and libsircl 0.6.0 with companion libsircl_ep.so.0.6.0 over release 2026.10.5 (dev-20261016-sparkcache-4a17f1f5198e-status038) for SparkRing v0.1.0.",
+      "releases": [
+        "dev-20261218-ds41-prefill-sircl-libsircl-status038"
+      ]
     }
   ]
 }

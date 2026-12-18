@@ -1,0 +1,16 @@
+{
+ "schema": "sparkring-release-selection/v1",
+ "id": "dev-20261218-ds41-prefill-sircl-libsircl-status038",
+ "selection": "published-immutable-reference",
+ "image": "ghcr.io/fujitsupolycom/sparkring@sha256:4ef2ece8cf3d8671ed977998584bad792bec664e62ebd46e05a7c07e36f22df4",
+ "inputs": [
+  {
+   "path": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/publication.json",
+   "sha256": "415a4ff2658c1bb06bbc657433a110922b076fc4ccb6708b5f9b8ba1afe4e05b"
+  },
+  {
+   "path": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/installer-image.json",
+   "sha256": "5a8773dd80f219b655f5093809cb1d106e35d2d24a99566c87e1103d500fec18"
+  }
+ ]
+}

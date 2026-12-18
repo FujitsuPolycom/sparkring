@@ -2,6 +2,6 @@
   "schema": "sparkring-compose-selection/v1",
   "profile": "qwen38-flash-next-tp2",
   "checkpoint": "csf",
-  "image_lock": "runtime/releases/dev-20261016-sparkcache-4a17f1f5198e-status038/installer-image.json",
-  "deployment": "aa566eb7f65457fc2219668533ba614c0e8e530a8238172d3aefefd86d2663c5"
+  "image_lock": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/installer-image.json",
+  "deployment": "b4b4e03b762437c61c104429cda844089adc703d71941afd0b921ad86e63fc1d"
 }

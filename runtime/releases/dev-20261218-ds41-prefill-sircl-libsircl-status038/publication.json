@@ -1,0 +1,28 @@
+{
+  "schema": "sparkring-shared-image-publication/v1",
+  "release": "dev-20261218-ds41-prefill-sircl-libsircl-status038",
+  "image_id": "sha256:68bb90e5f871f26b40fc8fa467b03c3bc6b5406e2dd6f821dd5b552d2bc5789b",
+  "image_config_id": "sha256:68bb90e5f871f26b40fc8fa467b03c3bc6b5406e2dd6f821dd5b552d2bc5789b",
+  "image_reference": "ghcr.io/fujitsupolycom/sparkring@sha256:4ef2ece8cf3d8671ed977998584bad792bec664e62ebd46e05a7c07e36f22df4",
+  "tagged_reference": "ghcr.io/fujitsupolycom/sparkring:dev-20261218-ds41-prefill-sircl-libsircl-status038",
+  "registry_manifest_digest": "sha256:4ef2ece8cf3d8671ed977998584bad792bec664e62ebd46e05a7c07e36f22df4",
+  "platform": "linux/arm64",
+  "base": "eugr/spark-vllm-b12x@sha256:141f46a4a2c3751798f16759cc859648784be430be852a84a21f0c4c427b4052",
+  "toolchain": {
+    "cuda": "13.4.2",
+    "nccl": "2.32.3"
+  },
+  "runtime_status_version": "0.3.8",
+  "derivation": {
+    "parent_release": "dev-20261016-sparkcache-4a17f1f5198e-status038",
+    "parent_image_id": "sha256:f625053225d4b57bfd7d0bb2e8348fea38e69472b10cef87c4701928abc7c4a8",
+    "layers": [
+      "ds41-moe-mxfp8 derived B12X layer (runtime/images/derive_ds41_moe_mxfp8.py): DeepSeek-V4.1 MoE and dense MXFP8/W4A8 kernel and tuning updates over 2026.10.5",
+      "ds41-prefill-b12x derived B12X layer (runtime/images/derive_ds41_prefill_b12x.py --restack): MLA prefill, vectorized ratio-2 mla_compress, fused lagged tf32_tma mHC, and SM12x TMA fencing updates",
+      "SIRCL 0.3.2 layer (runtime/images/sircl_layer.py): reproducible sparkring_sircl wheel bundling sparkring_fabric (PR #438), automatic P-core proxy pinning (PR #436), and rebuilt roce_proxy-6b367e194b9f6b58.so with p2p_proxy-c8ccfcb93ffa2d6a.so",
+      "libsircl 0.6.0 layer (runtime/images/libsircl_layer.py, source_tree bd048e86847ba3be717cec0ef00b332aa4f4597f): libsircl.so.0.6.0 and companion libsircl_ep.so.0.6.0 built for sm_120/sm_121 with v3-to-v3 layer upgrade (PR #437)"
+    ]
+  },
+  "anonymous_config_verified": true,
+  "qualification_scope": "Release v0.1.0 image. Anonymous manifest/config fetch verified; serving qualification ran DeepSeek-V4.1-Flash-1214 (TP4) on ring8c (spark-r0..r3) with 7/7 functional and 256/256 stress checks. Other admitted profiles retain their own evidence scopes."
+}

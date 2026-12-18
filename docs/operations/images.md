@@ -7,18 +7,21 @@ runs the right image for you ([Install SparkRing](install.md)).
 
 | Image | Used by | Registry reference | Image ID |
 |---|---|---|---|
-| Installer image, release 2026.10.5 | `sparkring install` without `--image`, for the 20 profiles its lock lists | `ghcr.io/fujitsupolycom/sparkring@sha256:ac313f040fe3e04238ad8ff152cf7fb427a050f40e0848c2e326c5b6b8717dfd` | `sha256:f625053225d4b57bfd7d0bb2e8348fea38e69472b10cef87c4701928abc7c4a8` |
-| Installer image, release 2026.10.4 | `sparkring install --image 2026.10.4`, the rollback | `ghcr.io/fujitsupolycom/sparkring@sha256:e21ba936d4fd6bfeb6e7a651e54a03ac461bf4e1e6f5721c1a34845c80acd76f` | `sha256:3cc9a81fd344fe52fe9cc261b46dc051e3c3f494e51b8142846a5f854835c502` |
+| Installer image, release v0.1.0 | `sparkring install` without `--image`, for the 20 profiles its lock lists | `ghcr.io/fujitsupolycom/sparkring@sha256:4ef2ece8cf3d8671ed977998584bad792bec664e62ebd46e05a7c07e36f22df4` | `sha256:68bb90e5f871f26b40fc8fa467b03c3bc6b5406e2dd6f821dd5b552d2bc5789b` |
+| Installer image, release 2026.10.5 | `sparkring install --image 2026.10.5`, the rollback | `ghcr.io/fujitsupolycom/sparkring@sha256:ac313f040fe3e04238ad8ff152cf7fb427a050f40e0848c2e326c5b6b8717dfd` | `sha256:f625053225d4b57bfd7d0bb2e8348fea38e69472b10cef87c4701928abc7c4a8` |
+| Installer image, release 2026.10.4 | `sparkring install --image 2026.10.4` | `ghcr.io/fujitsupolycom/sparkring@sha256:e21ba936d4fd6bfeb6e7a651e54a03ac461bf4e1e6f5721c1a34845c80acd76f` | `sha256:3cc9a81fd344fe52fe9cc261b46dc051e3c3f494e51b8142846a5f854835c502` |
 | Installer image, release 2026.10.2 | `sparkring install --image 2026.10.2` | `ghcr.io/fujitsupolycom/sparkring@sha256:4fffc4dc3074d5539f4e9d3a013ff9ef4e0be570a95b74d4646ee341da1f6911` | `sha256:d52737a109e083d3eef05c0fc0db4d09fc1bf34485a13467382130963ecfe66b` |
 | Installer image, release 2026.10.1 | `sparkring install --image 2026.10.1` | `ghcr.io/fujitsupolycom/sparkring@sha256:71d410571407fef3ce2959c6d392f5a2c3f44b757b856e853a71f6e3295620ad` | `sha256:aba309e4610c711fda219ed7478a1d68d9bf16dfbd83a0653e32afcbd8f0106f` |
 | Shared 2026.09.3 image | The [manual setup](setup.md) profiles whose release is `shared-2026.09.3` | `ghcr.io/fujitsupolycom/sparkring@sha256:2375f876bc9ea065e85ae10cebad7a8db8a2ec0e6862b4441c269c5bf56365c6` | `sha256:bc16a9819d853b42c28823c9c937638b545787a7d305917ff00f2ff902d04855` |
 
 Installer images are built in layers, each on the one below it in the table:
-release 2026.10.5's image is 2026.10.4's with one layer added, 2026.10.4's is
-2026.10.2's with four, and 2026.10.2's is 2026.10.1's with five. Each is a
-14 GiB download and 30 GiB unpacked, but a Spark that already holds the parent
-image downloads only the added layers: 692 KiB for 2026.10.5 over 2026.10.4,
-3 MiB for 2026.10.4 over 2026.10.2, 8 MiB for 2026.10.2 over 2026.10.1.
+release v0.1.0's image adds five container layers (9.4 MiB delta) to
+2026.10.5's, release 2026.10.5's image is 2026.10.4's with one layer added,
+2026.10.4's is 2026.10.2's with four, and 2026.10.2's is 2026.10.1's with
+five. Each is a 14 GiB download and 30 GiB unpacked, but a Spark that already
+holds the parent image downloads only the added layers: 9.4 MiB for v0.1.0 over
+2026.10.5, 692 KiB for 2026.10.5 over 2026.10.4, 3 MiB for 2026.10.4 over
+2026.10.2, 8 MiB for 2026.10.2 over 2026.10.1.
 
 `sparkring images` lists every installer image this package can run, the
 default first, with the GitHub release that published it, its transports and
@@ -27,6 +30,26 @@ image name, or a part of the name that only one image has
 ([Another image](install-models.md#another-image)).
 
 ## Installer image
+
+Release v0.1.0, image `dev-20261218-ds41-prefill-sircl-libsircl-status038`. It
+adds four logical layers (five container layers, 9.4 MiB compressed delta) over
+the [2026.10.5 image](#2026105-installer-image), which remains the rollback
+(`--image 2026.10.5`):
+
+| Layer | Adds |
+|---|---|
+| `ds41-moe-mxfp8` | DeepSeek-V4.1 MoE and dense MXFP8/W4A8 B12X updates ([derive_ds41_moe_mxfp8.py](../../runtime/images/derive_ds41_moe_mxfp8.py)) |
+| `ds41-prefill-b12x` | MLA prefill, vectorized ratio-2 `mla_compress`, fused lagged `tf32_tma` mHC, and SM12x TMA fencing updates ([derive_ds41_prefill_b12x.py](../../runtime/images/derive_ds41_prefill_b12x.py)) |
+| SIRCL 0.3.2 | Rebuilt `sparkring_sircl` wheel bundling `sparkring_fabric`, automatic P-core proxy pinning, and `roce_proxy-6b367e194b9f6b58.so` ([sircl_layer.py](../../runtime/images/sircl_layer.py)) |
+| `libsircl` 0.6.0 | Rebuilt `libsircl.so.0.6.0` and companion `libsircl_ep.so.0.6.0` (`sm_120`/`sm_121`, `source_tree: bd048e86847ba3be717cec0ef00b332aa4f4597f`) ([libsircl_layer.py](../../runtime/images/libsircl_layer.py)) |
+
+Its lock admits the same 20 profiles as 2026.10.5. The
+[release record](../../runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/README.md)
+states the evidence, qualification summary, and rollback instructions, and the
+[installer image lock](../../runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/installer-image.json)
+(`sparkring-installer-image/v3`) pins its identity.
+
+## 2026.10.5 installer image
 
 Release 2026.10.5, image `dev-20261016-sparkcache-4a17f1f5198e-status038`. It adds
 one layer to the [2026.10.4 image](#2026104-installer-image):
