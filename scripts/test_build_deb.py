@@ -506,3 +506,54 @@ def test_slim_runtime_manifest_covers_every_catalog_profile():
                 missing.append((pid, kind, rel))
     assert missing == [], f"Slim .deb manifest omits files required by profiles: {missing}"
 
+
+def test_slim_runtime_manifest_includes_acceptance_harness_without_tests_or_fakes():
+    for required in (
+        "performance/__init__.py",
+        "performance/harnesses/__init__.py",
+        "performance/harnesses/acceptance/__init__.py",
+        "performance/harnesses/acceptance/accept_profile.py",
+        "performance/harnesses/acceptance/checks.py",
+        "performance/harnesses/acceptance/install.py",
+        "performance/harnesses/acceptance/profile_info.py",
+        "performance/harnesses/acceptance/record.py",
+        "performance/harnesses/acceptance/runners.py",
+        "performance/harnesses/acceptance/throughput.py",
+    ):
+        assert build_deb.is_runtime_manifest_path(required), required
+    for excluded in (
+        "performance/harnesses/acceptance/test_checks.py",
+        "performance/harnesses/acceptance/fakes.py",
+        "performance/harnesses/acceptance/README.md",
+        "performance/records/big-dump.json",
+    ):
+        assert not build_deb.is_runtime_manifest_path(excluded), excluded
+
+
+def test_slim_runtime_manifest_covers_performance_imports_from_shipped_modules():
+    import ast
+
+    missing = []
+    for top in ("runtime", "scripts", "performance/harnesses"):
+        for path in sorted((ROOT / top).rglob("*.py")):
+            rel = path.relative_to(ROOT).as_posix()
+            if not build_deb.is_runtime_manifest_path(rel):
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=rel)
+            for node in ast.walk(tree):
+                targets = []
+                if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                    if node.module == "performance" or node.module.startswith("performance."):
+                        base = node.module.replace(".", "/")
+                        targets.extend(f"{base}/{alias.name}.py" for alias in node.names if alias.name != "*")
+                        targets.append(f"{base}/__init__.py")
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == "performance" or alias.name.startswith("performance."):
+                            base = alias.name.replace(".", "/")
+                            targets.append(f"{base}.py" if (ROOT / f"{base}.py").is_file() else f"{base}/__init__.py")
+                for target in targets:
+                    if (ROOT / target).is_file() and not build_deb.is_runtime_manifest_path(target):
+                        missing.append((rel, node.lineno, target))
+    assert missing == [], f"Slim .deb omits performance modules imported at runtime: {missing}"
+
