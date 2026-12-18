@@ -1368,3 +1368,52 @@ def receipt_line(record):
     from sparkring_sircl.vllm import receipt
 
     return receipt.line(record)
+
+
+def test_tp_slot_default_progress_cpu_pins_fastest_heterogeneous_core(stub, tmp_path, monkeypatch):
+    from sparkring_sircl import cpus
+    from sparkring_sircl.vllm import tp_slot
+
+    perf = [*range(5, 10), *range(15, 20)]
+    root = tmp_path / "cpu"
+    root.mkdir(parents=True)
+    (root / "online").write_text("0-19\n")
+    for cpu in range(20):
+        (root / f"cpu{cpu}" / "cpufreq").mkdir(parents=True)
+    cpuinfo = tmp_path / "cpuinfo"
+    lines = []
+    for cpu in range(20):
+        part = 0xD85 if cpu in perf else 0xD87
+        lines += [f"processor\t: {cpu}", "CPU implementer\t: 0x41", f"CPU part\t: {part:#x}", ""]
+    cpuinfo.write_text("\n".join(lines))
+
+    orig_plan = cpus.plan
+    monkeypatch.setattr(cpus, "plan", lambda policy="performance", allowed=None: orig_plan(policy, range(20), root=root, cpuinfo=cpuinfo))
+    stub.environ.pop("SIRCL_PROGRESS_CPU", None)
+    assert tp_slot._default_progress_cpu() == "19"
+
+    slots = _slots()
+    try:
+        assert all(slot.runtime.progress_cpu == "19" for slot in slots)
+    finally:
+        run_ranks(2, lambda rank: slots[rank].close())
+
+    # Explicit env (including empty) defers to the environment setting.
+    stub.environ["SIRCL_PROGRESS_CPU"] = "9"
+    assert tp_slot._default_progress_cpu() is None
+    stub.environ["SIRCL_PROGRESS_CPU"] = ""
+    assert tp_slot._default_progress_cpu() is None
+    stub.environ.pop("SIRCL_PROGRESS_CPU", None)
+
+    # Uniform CPUs leave progress_cpu unset (None).
+    uniform_root = tmp_path / "uniform-cpu"
+    uniform_root.mkdir(parents=True)
+    (uniform_root / "online").write_text("0-7\n")
+    for cpu in range(8):
+        (uniform_root / f"cpu{cpu}" / "cpufreq").mkdir(parents=True)
+        (uniform_root / f"cpu{cpu}" / "cpu_capacity").write_text("1024\n")
+    uniform_cpuinfo = tmp_path / "uniform-cpuinfo"
+    uniform_cpuinfo.write_text("")
+    monkeypatch.setattr(cpus, "plan", lambda policy="performance", allowed=None: orig_plan(policy, range(8), root=uniform_root, cpuinfo=uniform_cpuinfo))
+    assert tp_slot._default_progress_cpu() is None
+

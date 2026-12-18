@@ -3,5 +3,5 @@
   "profile": "qwen38-flash-next-qad-tp4",
   "checkpoint": "qad-step5500-ple1000",
   "image_lock": "runtime/releases/dev-20261016-sparkcache-4a17f1f5198e-status038/installer-image.json",
-  "deployment": "ad9c45f2ae37cf887ad913488e9039893e63aff0ab4cb3d13e3ceeec897c5ad4"
+  "deployment": "bab260e75cd4650eb222d12218148e6d2fc65afe367a3b5785efa3a464238c83"
 }

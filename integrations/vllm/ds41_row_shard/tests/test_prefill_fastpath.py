@@ -1087,3 +1087,364 @@ def test_model_forward_empty_ced_vote_rejected_falls_back_to_ced_none(monkeypatc
     assert all(c is None for c in seen_ced)
     assert all(own is None for own in seen_ownership)
 
+
+def test_finish_encoder_only_reuses_and_grows_zero_buffer():
+    layers = [object() for _ in range(LAYERS)]
+    model = SimpleNamespace(
+        layers=layers,
+        start_layer=0,
+        end_layer=len(layers),
+        aux_hidden_state_layers=(5, 6),
+        config=SimpleNamespace(hidden_size=HIDDEN),
+        _mtp_hidden_buffer=None,
+    )
+    done = core._EncoderOnlyDone(torch.bfloat16, torch.device("cpu"))
+
+    hidden1, aux1 = ds41_row_shard._finish_encoder_only(model, 8, done)
+    ptr1 = model._ds41_encoder_only_zeros.data_ptr()
+    assert hidden1.shape == (8, HIDDEN) and torch.all(hidden1 == 0)
+    assert len(aux1) == 2 and all(t.shape == (8, HIDDEN) and torch.all(t == 0) for t in aux1)
+
+    # Smaller / equal chunk reuses the same backing zero buffer without reallocating.
+    hidden2, aux2 = ds41_row_shard._finish_encoder_only(model, 4, done)
+    assert model._ds41_encoder_only_zeros.data_ptr() == ptr1
+    assert hidden2.shape == (4, HIDDEN) and hidden2.data_ptr() == ptr1
+    assert len(aux2) == 2 and all(t.data_ptr() == ptr1 for t in aux2)
+
+    # Larger chunk grows the cached zero buffer cleanly.
+    hidden3, aux3 = ds41_row_shard._finish_encoder_only(model, 16, done)
+    assert model._ds41_encoder_only_zeros.shape == (16, HIDDEN)
+    assert hidden3.shape == (16, HIDDEN) and torch.all(hidden3 == 0)
+    assert len(aux3) == 2 and all(t.shape == (16, HIDDEN) and torch.all(t == 0) for t in aux3)
+
+
+def test_encoder_only_report_logs_once_after_warmup_saturates_reports(monkeypatch, caplog):
+    world, rows = 2, 16
+
+    def _all_gather_object(out_list, obj, group=None):
+        g = tp_world.group()
+        g._barrier.wait()
+        g._slots[tp_world.rank()] = obj
+        g._barrier.wait()
+        for i in range(g.world_size):
+            out_list[i] = g._slots[i]
+        g._barrier.wait()
+
+    monkeypatch.setattr(torch.distributed, "all_gather_object", _all_gather_object)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(ds41_row_shard, "_REPORTS", 8)
+    monkeypatch.setattr(ds41_row_shard, "_ENCODER_ONLY_REPORTED", False)
+    monkeypatch.setattr(
+        ds41_row_shard,
+        "_local_eligible",
+        lambda model, pos, it, ced: (
+            core.row_geometry(rows, world, tp_world.rank(), min_owned=1),
+            True,
+            True,
+        ),
+    )
+
+    vllm_dist = types.ModuleType("vllm.distributed")
+    vllm_dist.get_tp_group = lambda: SimpleNamespace(
+        world_size=tp_world.group().world_size,
+        rank_in_group=tp_world.rank(),
+        cpu_group=None,
+    )
+    ced_mod = types.ModuleType("vllm.models.deepseek_v4_1.ced")
+    ced_mod.gather_rows = fakes.gather_rows
+
+    glm_mod = types.ModuleType(ds41_row_shard.GLM_SHARDING_MODULE)
+    glm_mod.validate_moe_deferral = lambda runner: None
+
+    model_mod = types.ModuleType(ds41_row_shard.MODEL_MODULE)
+    model_mod.l2_prefetch = SimpleNamespace(join=lambda: None)
+
+    class StubLayer:
+        def forward(self, *args, **kwargs):
+            return None
+
+    class StubModel:
+        def __init__(self):
+            self.layers = [StubLayer() for _ in range(LAYERS)]
+            self.start_layer = 0
+            self.end_layer = LAYERS
+            self.ced_decoder_start = BOUNDARY
+            self.aux_hidden_state_layers = ()
+            self.config = SimpleNamespace(hidden_size=HIDDEN)
+            self._mtp_hidden_buffer = None
+            self._ds41_row_shard_enabled = True
+            self._ds41_row_shard_layers = {id(layer): i for i, layer in enumerate(self.layers)}
+            self._ds41_row_shard_min_rows = 1
+            self._ds41_row_shard_indexer = False
+            self._ds41_row_shard_compact_routes = False
+            self._ds41_row_shard_local_queries = False
+            self._ds41_row_shard_kv_latents = False
+            self._ds41_row_shard_compressor_latents = False
+            self._ds41_row_shard_engram_bands = False
+            self._ds41_row_shard_local_indexer = False
+            self._ds41_row_shard_boundary_latents = False
+            self._ds41_row_shard_encoder_only = True
+            self._ds41_row_shard_ffn_mxfp8 = False
+
+        def forward(
+            self,
+            input_ids,
+            positions,
+            intermediate_tensors=None,
+            inputs_embeds=None,
+            lookback_token_ids=None,
+            ced_indices=None,
+        ):
+            own = core.STATE.ownership
+            own.layers_seen.extend(range(own.boundary + 1))
+            own.reduce_scatters = 2 * own.boundary
+            own.all_gathers = 2 * own.boundary + 1
+            own.deferred_attention = own.boundary
+            raise core._EncoderOnlyDone(torch.bfloat16, torch.device("cpu"))
+
+    model_mod.DeepseekV4Model = StubModel
+    model_mod.DeepseekV4DecoderLayer = StubLayer
+    ds41_row_shard.patch_model(model_mod)
+    monkeypatch.setitem(sys.modules, "vllm.distributed", vllm_dist)
+    monkeypatch.setitem(sys.modules, "vllm.models.deepseek_v4_1.ced", ced_mod)
+    monkeypatch.setitem(sys.modules, ds41_row_shard.GLM_SHARDING_MODULE, glm_mod)
+    monkeypatch.setitem(sys.modules, ds41_row_shard.MODEL_MODULE, model_mod)
+
+    with caplog.at_level("INFO", logger="vllm.ds41_row_shard"):
+        tp_world.run(
+            world,
+            lambda rank: (
+                StubModel().forward(
+                    torch.arange(rows),
+                    torch.arange(rows),
+                    ced_indices=torch.empty((0,), dtype=torch.int64),
+                ),
+                StubModel().forward(
+                    torch.arange(rows),
+                    torch.arange(rows),
+                    ced_indices=torch.empty((0,), dtype=torch.int64),
+                ),
+            ),
+        )
+    reports = [r.message for r in caplog.records if "DS41_ROW_SHARD rank=" in r.message]
+    assert len(reports) == 1
+    assert "encoder_only=1" in reports[0]
+
+
+def _all_to_all_group(base_group):
+    """Wrap ``tp_world.Group`` with a ``device_communicator.all_to_all_single``."""
+
+    def _all_to_all_single(output, input_):
+        world = base_group.world_size
+        r = tp_world.rank()
+        chunk = input_.shape[0] // world
+        items = base_group._exchange(input_)
+        parts = [items[src][r * chunk : (r + 1) * chunk] for src in range(world)]
+        output.copy_(torch.cat(parts, dim=0))
+        if r == 0:
+            base_group.calls.append(("all_to_all_single", tuple(input_.shape)))
+        return output
+
+    return SimpleNamespace(
+        world_size=base_group.world_size,
+        rank_in_group=base_group.rank_in_group,
+        all_reduce=base_group.all_reduce,
+        reduce_scatter=base_group.reduce_scatter,
+        all_gather=base_group.all_gather,
+        calls=base_group.calls,
+        device_communicator=SimpleNamespace(all_to_all_single=_all_to_all_single),
+    )
+
+
+def _make_engram_fixture(*, world: int, rows: int, in_dim: int, out_shard: int, gather_output: bool = True):
+    g = torch.Generator().manual_seed(42)
+    hc_mult = 4
+    out_full = world * out_shard if gather_output else out_shard
+    out_proj = (hc_mult + 1) * (out_full // (hc_mult + 1))
+    assert out_proj == out_full
+    full_weight = torch.randn(world * out_shard, in_dim, generator=g, dtype=torch.bfloat16) * 0.25
+    full_bias = torch.randn(world * out_shard, generator=g, dtype=torch.bfloat16) * 0.1
+    partials = [
+        torch.randn(rows, in_dim, generator=g, dtype=torch.bfloat16) * 0.5
+        for _ in range(world)
+    ]
+    residual_full = torch.randn(rows, hc_mult, out_full // (hc_mult + 1), generator=g, dtype=torch.bfloat16)
+    norm_weights = torch.randn(hc_mult * (out_full // (hc_mult + 1)), generator=g, dtype=torch.float32)
+
+    class ColumnParallelLinear:
+        def __init__(self, shard_rank: int):
+            self.gather_output = gather_output
+            self.return_bias = False
+            self.skip_bias_add = False
+            self.tp_size = world
+            start = shard_rank * out_shard
+            self.weight_shard = full_weight[start : start + out_shard]
+            self.bias = full_bias[start : start + out_shard]
+
+            class _QuantMethod:
+                @staticmethod
+                def apply(layer, x, bias):
+                    out = torch.nn.functional.linear(x, layer.weight_shard, bias)
+                    return out
+
+            self.quant_method = _QuantMethod()
+
+        def __call__(self, x):
+            local_out = self.quant_method.apply(self, x, self.bias)
+            if self.gather_output and self.tp_size > 1:
+                return tp_world.group().all_gather(local_out, dim=-1)
+            return local_out
+
+    def _run_engram_mix(state, kv, nw, *, eps, plan, out, token_mask=None):
+        mix_dim = state.shape[1]
+        weights = nw.to(state.dtype).view(1, mix_dim)
+        mixed = state + kv[:, :mix_dim] * weights
+        if token_mask is not None:
+            mixed = torch.where(token_mask.unsqueeze(-1), mixed, state)
+        out.copy_(mixed)
+
+    engram_mod = types.ModuleType("tests._fake_engram_mod")
+    engram_mod.tensor_model_parallel_all_reduce = lambda t: tp_world.group().all_reduce(t)
+    engram_mod.hyperconnection = SimpleNamespace(run_engram_mix=_run_engram_mix)
+
+    class FakeEngram:
+        def __init__(self, rank: int):
+            self.embed_tokens = SimpleNamespace(table_memory="ram")
+            self._disk_prepared = True
+            self._disk_prepared_tokens = rows
+            self.staged_rows = partials[rank]
+            self.wkv = ColumnParallelLinear(rank)
+            self.norm_weights = norm_weights
+            self.eps = 1e-6
+            self.mix_plans = {False: "p0", True: "p1"}
+
+    FakeEngram.__module__ = engram_mod.__name__
+    return partials, residual_full, engram_mod, FakeEngram
+
+
+def test_owned_engram_column_parallel_all_to_all_single_bit_exact(monkeypatch):
+    world, rows, in_dim, out_shard = 4, 2048, 64, 40
+    partials, residual_full, engram_mod, FakeEngram = _make_engram_fixture(
+        world=world, rows=rows, in_dim=in_dim, out_shard=out_shard, gather_output=True
+    )
+    monkeypatch.setitem(sys.modules, engram_mod.__name__, engram_mod)
+    token_mask = (torch.arange(rows) % 3) != 0
+
+    def ref_rank(rank):
+        own = core.Ownership(
+            core.row_geometry(rows, world, rank, min_owned=1),
+            tp_world.group(),
+            fakes.gather_rows,
+            {},
+            BOUNDARY,
+        )
+        engram = FakeEngram(rank)
+        rows_sum = engram_mod.tensor_model_parallel_all_reduce(engram.staged_rows)
+        kv = own.local(engram.wkv(rows_sum))
+        state = own.local(residual_full).flatten(1)
+        out = state.new_empty(state.shape)
+        engram_mod.hyperconnection.run_engram_mix(
+            state,
+            kv,
+            engram.norm_weights,
+            eps=engram.eps,
+            plan=engram.mix_plans[True],
+            out=out,
+            token_mask=own.local(token_mask),
+        )
+        return out.view_as(own.local(residual_full)), kv
+
+    ref_outs, ref_group = tp_world.run(world, ref_rank)
+
+    def a2a_rank(rank):
+        group = _all_to_all_group(tp_world.group())
+        own = core.Ownership(
+            core.row_geometry(rows, world, rank, min_owned=1),
+            group,
+            fakes.gather_rows,
+            {},
+            BOUNDARY,
+        )
+        engram = FakeEngram(rank)
+        out = core.owned_engram(
+            engram,
+            own.local(residual_full),
+            torch.arange(rows),
+            token_mask,
+            own,
+        )
+        assert own.engram_layers == 1
+        assert own.engram_a2a == 1
+        assert own.engram_reduce_scatters == 0
+        return out
+
+    a2a_outs, a2a_group = tp_world.run(world, a2a_rank)
+    for rank in range(world):
+        assert torch.equal(a2a_outs[rank], ref_outs[rank][0])
+    kinds = [kind for kind, _ in a2a_group.calls]
+    assert kinds == ["all_reduce", "all_to_all_single"]
+
+
+def test_owned_engram_column_parallel_fallback_when_all_to_all_unavailable(monkeypatch):
+    world, rows, in_dim, out_shard = 4, 64, 64, 40
+    partials, residual_full, engram_mod, FakeEngram = _make_engram_fixture(
+        world=world, rows=rows, in_dim=in_dim, out_shard=out_shard, gather_output=True
+    )
+    monkeypatch.setitem(sys.modules, engram_mod.__name__, engram_mod)
+
+    def no_a2a_rank(rank):
+        own = core.Ownership(
+            core.row_geometry(rows, world, rank, min_owned=1),
+            tp_world.group(),
+            fakes.gather_rows,
+            {},
+            BOUNDARY,
+        )
+        engram = FakeEngram(rank)
+        out = core.owned_engram(
+            engram,
+            own.local(residual_full),
+            torch.arange(rows),
+            None,
+            own,
+        )
+        assert own.engram_layers == 1
+        assert own.engram_a2a == 0
+        return out
+
+    outs, group = tp_world.run(world, no_a2a_rank)
+    assert len(outs) == world
+    kinds = [kind for kind, _ in group.calls]
+    assert kinds == ["all_reduce", "all_gather"]
+
+    # Also verify gather_output=False keeps wkv(rows) fallback instead of running all_to_all_single.
+    partials2, residual2, engram_mod2, FakeEngramNoGather = _make_engram_fixture(
+        world=world, rows=rows, in_dim=in_dim, out_shard=out_shard, gather_output=False
+    )
+    monkeypatch.setitem(sys.modules, engram_mod2.__name__, engram_mod2)
+
+    def no_gather_rank(rank):
+        group = _all_to_all_group(tp_world.group())
+        own = core.Ownership(
+            core.row_geometry(rows, world, rank, min_owned=1),
+            group,
+            fakes.gather_rows,
+            {},
+            BOUNDARY,
+        )
+        engram = FakeEngramNoGather(rank)
+        out = core.owned_engram(
+            engram,
+            own.local(residual2),
+            torch.arange(rows),
+            None,
+            own,
+        )
+        assert own.engram_a2a == 0
+        return out
+
+    _, ng_group = tp_world.run(world, no_gather_rank)
+    assert [kind for kind, _ in ng_group.calls] == ["all_reduce"]
+
+
+
