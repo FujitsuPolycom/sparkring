@@ -746,7 +746,7 @@ def test_command_errors_name_the_program_and_its_last_output_lines_not_its_argum
 
 def test_rank_operations_run_with_umask_0022():
     # Files a rank operation copies into a checkpoint directory get mode 0644 whatever the SSH session's umask.
-    assert runner.HOST.splitlines()[:2] == ["import base64,json,os,pathlib,subprocess,sys", "os.umask(0o022)"]
+    assert runner.HOST.splitlines()[:2] == ["import base64,hashlib,json,os,pathlib,subprocess,sys,tarfile", "os.umask(0o022)"]
 
 
 @pytest.mark.parametrize("user", ["code", "root", None])
