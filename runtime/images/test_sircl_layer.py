@@ -31,9 +31,11 @@ def test_the_wheel_is_the_same_bytes_every_time_and_records_every_file(tmp_path)
         names = archive.namelist()
         info = f"sparkring_sircl-{version}.dist-info/"
         assert names == sorted(names) and "spark_roce_gid.py" in names and "sparkring_sircl/__init__.py" in names
+        assert "sparkring_fabric/__init__.py" in names and "sparkring_fabric/routes.py" in names
+        assert "sparkring_fabric/fabric/mesh_marker.c" in names
         assert "sparkring_sircl/oneshot/_roce_proxy.c" in names and "sparkring_sircl/p2p/_p2p_proxy.c" in names
         assert not any("__pycache__" in name or name.startswith("tests/") for name in names)
-        assert archive.read(info + "top_level.txt") == b"spark_roce_gid\nsparkring_sircl\n"
+        assert archive.read(info + "top_level.txt") == b"spark_roce_gid\nsparkring_fabric\nsparkring_sircl\n"
         rows = list(csv.reader(io.StringIO(archive.read(info + "RECORD").decode())))
         assert {row[0] for row in rows} == set(names)
         for name, digest, size in rows:
@@ -59,9 +61,14 @@ def test_the_installed_wheel_registers_both_plugins_and_imports_the_resolver(tmp
         for name, value in points.items():
             assert found[(group, name)] == value
     assert found[("console_scripts", "sircl-prepare")] == "sparkring_sircl.build:main"
-    # Outside the repository the package finds SparkRing's GID resolver as the top-level module.
-    probe = ("import sys; sys.path.insert(0, sys.argv[1]); import sparkring_sircl.roce_gid as gid, spark_roce_gid; "
-             "print(gid.source_file().parent == __import__('pathlib').Path(sys.argv[1]).resolve())")
+    # Outside the repository the package finds SparkRing's GID resolver and sparkring_fabric in site-packages.
+    probe = ("import pathlib, sys; sys.path.insert(0, sys.argv[1]); "
+             "import sparkring_sircl.roce_gid as gid, spark_roce_gid, "
+             "sparkring_fabric, sparkring_sircl.routes, sparkring_sircl.fabric.plan, "
+             "sparkring_sircl.vllm.fabric; "
+             "root = pathlib.Path(sys.argv[1]).resolve(); "
+             "print(gid.source_file().parent == root and "
+             "pathlib.Path(sparkring_fabric.__file__).resolve().parent.parent == root)")
     done = subprocess.run([sys.executable, "-I", "-c", probe, str(root)], capture_output=True, text=True, check=True,
                           cwd=tmp_path)
     assert done.stdout.strip() == "True"
@@ -152,6 +159,7 @@ def test_the_context_installs_the_wheel_and_libraries_and_records_them_in_the_pa
     layer = json.loads((context / "files" / image_lock.LAYER_RECEIPT.lstrip("/")).read_text())
     assert layer["site_packages"] == SITE and layer["wheel"] == {"name": wheel["name"], "sha256": wheel["sha256"]}
     assert SITE + "spark_roce_gid.py" in layer["files"] and SITE + "sparkring_sircl/build.py" in layer["files"]
+    assert SITE + "sparkring_fabric/routes.py" in layer["files"]
     for kind in ("native", "p2p"):
         assert layer["files"][layer[kind]["path"]] == layer[kind]["sha256"]
     # Every added file, the layer receipt included, is in the receipt the image's verify checks.

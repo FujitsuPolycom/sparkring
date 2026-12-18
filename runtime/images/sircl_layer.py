@@ -9,9 +9,9 @@ It installs:
 - the SIRCL package installed in the serving interpreter's site-packages, from
   a reproducible wheel ``sparkring_sircl-<version>-py3-none-any.whl``
   (``wheel``): every Python, C, header and JSON file of
-  ``spark_transport/sircl/sparkring_sircl``, SparkRing's RoCE GID resolver
-  ``integrations/vllm/spark_roce_gid.py`` as the top-level module
-  ``spark_roce_gid`` (which ``sparkring_sircl.roce_gid`` imports), and a
+  ``spark_transport/sircl/sparkring_sircl``, ``sparkring_fabric``, SparkRing's
+  RoCE GID resolver ``integrations/vllm/spark_roce_gid.py`` as the top-level
+  module ``spark_roce_gid`` (which ``sparkring_sircl.roce_gid`` imports), and a
   dist-info directory whose entry points register the ``sircl`` platform and
   general plugins. The plugins stay inert until a container's
   ``VLLM_PLUGINS`` names ``sircl``, so deployments on the prepared transport
@@ -64,6 +64,8 @@ from runtime.images import derived_layer  # noqa: E402
 
 PROJECT = ROOT / "spark_transport" / "sircl"
 PACKAGE = PROJECT / "sparkring_sircl"
+FABRIC_PROJECT = ROOT / "sparkring_fabric"
+FABRIC_PACKAGE = FABRIC_PROJECT / "sparkring_fabric"
 RESOLVER = ROOT / "integrations" / "vllm" / "spark_roce_gid.py"
 LAYER_SCHEMA = "sparkring-sircl-layer/v1"
 PLAN_SCHEMA = "sparkring-sircl-layer-plan/v1"
@@ -104,13 +106,19 @@ def _text(data):
 
 
 def package_files():
-    """``{wheel path: bytes}`` of the package and the resolver."""
+    """``{wheel path: bytes}`` of the package, ``sparkring_fabric`` and the resolver."""
     files = {}
     for path in sorted(PACKAGE.rglob("*")):
         relative = path.relative_to(PROJECT)
         if not path.is_file() or "__pycache__" in relative.parts or path.suffix not in SUFFIXES:
             continue
         files[relative.as_posix()] = _text(path.read_bytes())
+    for path in sorted(FABRIC_PACKAGE.rglob("*")):
+        relative = path.relative_to(FABRIC_PROJECT)
+        if not path.is_file() or "__pycache__" in relative.parts or path.suffix not in SUFFIXES:
+            continue
+        files[relative.as_posix()] = _text(path.read_bytes())
+    require("sparkring_fabric/routes.py" in files, "sparkring_fabric package is missing from checkout")
     files[RESOLVER.name] = _text(RESOLVER.read_bytes())
     return files
 
@@ -145,7 +153,7 @@ def wheel_contents():
     files[f"{info}/WHEEL"] = (f"Wheel-Version: 1.0\nGenerator: {GENERATOR}\nRoot-Is-Purelib: true\n"
                               "Tag: py3-none-any\n").encode()
     files[f"{info}/entry_points.txt"] = _entry_points(metadata)
-    files[f"{info}/top_level.txt"] = b"spark_roce_gid\nsparkring_sircl\n"
+    files[f"{info}/top_level.txt"] = b"spark_roce_gid\nsparkring_fabric\nsparkring_sircl\n"
     for license_file in metadata.get("license-files", []):
         files[f"{info}/licenses/{license_file}"] = _text((PROJECT / license_file).read_bytes())
     rows = []
@@ -313,8 +321,9 @@ def prepare(lock, read, wheel, natives, output):
         for path, sha256 in inherited.items():
             require(base['files'].get(path) == sha256 and digest(read(path)) == sha256,
                     "Parent SIRCL file differs from its receipt: " + path)
-        # A recorded SIRCL layer may own only its package, resolver, wheel metadata and native libraries.
-        allowed = (site + 'sparkring_sircl/', site + 'sparkring_sircl-', image_lock.LIBRARY_DIRECTORY + '/')
+        # A recorded SIRCL layer may own only its package, fabric dependency, resolver, wheel metadata and native libraries.
+        allowed = (site + 'sparkring_sircl/', site + 'sparkring_sircl-', site + 'sparkring_fabric/',
+                   image_lock.LIBRARY_DIRECTORY + '/')
         require(all(str(PurePosixPath(path)) == path and '..' not in PurePosixPath(path).parts
                     and (path == site + 'spark_roce_gid.py' or path.startswith(allowed)) for path in inherited),
                 "Parent SIRCL receipt claims a file outside its owners")
