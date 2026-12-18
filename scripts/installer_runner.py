@@ -96,7 +96,7 @@ def _probe():
 
 PROBE = inspect.getsource(_probe) + "\nimport json\nprint(json.dumps(_probe()))\n"
 
-SOURCE = r'''import hashlib,json,pathlib,subprocess,sys
+SOURCE = r'''import hashlib,json,os,pathlib,shutil,subprocess,sys,tarfile
 workspace,source,revision,identity,digest,mode=sys.argv[1:]
 root=pathlib.Path(workspace)
 target=pathlib.Path(source)
@@ -104,6 +104,52 @@ if not target.is_relative_to(root) or any(p.is_symlink() for p in (root,*root.pa
  raise SystemExit('Unsafe source/workspace path')
 owner=root/'.installer-owner.json'
 expected={'deployment':identity}
+def verify_slim(tree,bundle_path,rev,msg):
+ try:
+  with tarfile.open(bundle_path,'r:gz') as ar:
+   mf=ar.extractfile('distribution.json')
+   if mf is None: raise ValueError('missing distribution.json')
+   meta=mf.read()
+  tree_resolved=tree.resolve()
+  if (tree/'distribution.json').is_symlink() or (tree/'distribution.json').read_bytes()!=meta:
+   raise ValueError('distribution.json differs')
+  rec=json.loads(meta.decode('utf-8'))
+  if rec.get('schema')!='sparkring-distribution/v1' or not rec.get('files') or rec.get('revision')!=rev:
+   raise ValueError('revision mismatch')
+  allowed=set(rec['files'])|{'distribution.json'}
+  for rel,want in rec['files'].items():
+   rp=pathlib.PurePosixPath(rel)
+   fp=tree/rel
+   if rp.is_absolute() or '..' in rp.parts or '\\' in rel or fp.is_symlink() or not fp.resolve().is_relative_to(tree_resolved):
+    raise ValueError('bad file')
+   with fp.open('rb') as st:
+    if hashlib.file_digest(st,'sha256').hexdigest()!=want:
+     raise ValueError('digest mismatch')
+  mk=rec.get('relay_marker')
+  if isinstance(mk,dict) and mk.get('path') and mk.get('sha256'):
+   mp=tree/mk['path']
+   mrp=pathlib.PurePosixPath(mk['path'])
+   if mrp.is_absolute() or '..' in mrp.parts or '\\' in mk['path'] or mp.is_symlink() or not mp.is_file() or not mp.resolve().is_relative_to(tree_resolved):
+    raise ValueError('bad marker')
+   with mp.open('rb') as st:
+    if hashlib.file_digest(st,'sha256').hexdigest()!=mk['sha256']:
+     raise ValueError('marker digest mismatch')
+   allowed.add(mk['path'])
+  for cur,dirs,files in os.walk(tree_resolved,followlinks=False):
+   cp=pathlib.Path(cur)
+   for d in dirs:
+    if (cp/d).is_symlink(): raise ValueError('symlink')
+   if cp.name=='__pycache__':
+    for fn in files:
+     if (cp/fn).is_symlink() or not fn.endswith('.pyc'): raise ValueError('extra pycache')
+    continue
+   for fn in files:
+    fp=cp/fn
+    if fp.is_symlink() or fp.relative_to(tree_resolved).as_posix() not in allowed:
+     raise ValueError('extra file')
+ except (ValueError,OSError,KeyError,tarfile.TarError):
+  raise SystemExit(msg)
+bundle=root/'source.bundle'
 if mode=='install':
  if not root.exists(): root.mkdir(mode=0o700)
  if owner.exists():
@@ -114,29 +160,103 @@ if mode=='install':
   owner.chmod(0o600)
  data=sys.stdin.buffer.read()
  if hashlib.sha256(data).hexdigest()!=digest: raise SystemExit('Source bundle checksum differs')
- bundle=root/'source.bundle'
  if bundle.exists():
   if hashlib.sha256(bundle.read_bytes()).hexdigest()!=digest: raise SystemExit('Existing bundle differs')
  else:
   with bundle.open('xb') as f: f.write(data)
   bundle.chmod(0o600)
- if not target.exists(): subprocess.run(['git','clone','--quiet',str(bundle),str(target)],check=True)
+ if not target.exists():
+  if data[:2]==b'\x1f\x8b':
+   staging=root/('.extract.'+str(os.getpid()))
+   if staging.exists(): shutil.rmtree(staging)
+   staging.mkdir(mode=0o700)
+   try:
+    with tarfile.open(bundle,'r:gz') as ar:
+     members=ar.getmembers()
+     for m in members:
+      rp=pathlib.PurePosixPath(m.name)
+      if rp.is_absolute() or '..' in rp.parts or '\\' in m.name or (not m.isfile() and not m.isdir()):
+       raise ValueError('unsafe member')
+     ar.extractall(staging,members=members,filter='data')
+    verify_slim(staging,bundle,revision,'Host source changed; restore the exact checkout before proceeding')
+    staging.rename(target)
+   except BaseException:
+    if staging.exists(): shutil.rmtree(staging)
+    raise
+  else:
+   subprocess.run(['git','clone','--quiet',str(bundle),str(target)],check=True)
 if json.loads(owner.read_text())!=expected: raise SystemExit('Workspace owner differs')
-actual=subprocess.check_output(['git','-C',str(target),'rev-parse','HEAD'],text=True).strip()
-dirty=subprocess.check_output(['git','-C',str(target),'status','--porcelain','--untracked-files=all'],text=True).strip()
-if actual!=revision or dirty: raise SystemExit('Host source changed; restore the exact checkout before proceeding')
+if (target/'.git').exists():
+ actual=subprocess.check_output(['git','-C',str(target),'rev-parse','HEAD'],text=True).strip()
+ dirty=subprocess.check_output(['git','-C',str(target),'status','--porcelain','--untracked-files=all'],text=True).strip()
+ if actual!=revision or dirty: raise SystemExit('Host source changed; restore the exact checkout before proceeding')
+elif (target/'distribution.json').is_file() and bundle.is_file():
+ with bundle.open('rb') as st:
+  if hashlib.file_digest(st,'sha256').hexdigest()!=digest: raise SystemExit('Host source changed; restore the exact checkout before proceeding')
+ verify_slim(target,bundle,revision,'Host source changed; restore the exact checkout before proceeding')
+else:
+ raise SystemExit('Host source changed; restore the exact checkout before proceeding')
 print('ok')
 '''
 
 # The rank-operation program. Its umask is 0022, so the files it copies into a
 # checkpoint directory get mode 0644 whatever the umask of the SSH session.
-HOST = r'''import base64,json,os,pathlib,subprocess,sys
+HOST = r'''import base64,hashlib,json,os,pathlib,subprocess,sys,tarfile
 os.umask(0o022)
 root=pathlib.Path(sys.argv[1])
 lock=json.loads(base64.b64decode(sys.argv[2]))
-actual=subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'],text=True).strip()
-dirty=subprocess.check_output(['git','-C',str(root),'status','--porcelain','--untracked-files=all'],text=True).strip()
-if actual!=lock['source_revision'] or dirty: raise SystemExit('Host source differs from the deployment lock')
+if (root/'.git').exists():
+ actual=subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'],text=True).strip()
+ dirty=subprocess.check_output(['git','-C',str(root),'status','--porcelain','--untracked-files=all'],text=True).strip()
+ if actual!=lock['source_revision'] or dirty: raise SystemExit('Host source differs from the deployment lock')
+elif (root/'distribution.json').is_file():
+ try:
+  bundle=root.parent/'source.bundle'
+  if not bundle.is_file(): raise ValueError('missing bundle')
+  with bundle.open('rb') as st:
+   if hashlib.file_digest(st,'sha256').hexdigest()!=lock['bundle_sha256']: raise ValueError('bundle digest')
+  with tarfile.open(bundle,'r:gz') as ar:
+   mf=ar.extractfile('distribution.json')
+   if mf is None: raise ValueError('missing distribution.json')
+   meta=mf.read()
+  rr=root.resolve()
+  if (root/'distribution.json').is_symlink() or (root/'distribution.json').read_bytes()!=meta:
+   raise ValueError('distribution.json differs')
+  rec=json.loads(meta.decode('utf-8'))
+  if rec.get('schema')!='sparkring-distribution/v1' or not rec.get('files') or rec.get('revision')!=lock['source_revision']:
+   raise ValueError('revision mismatch')
+  allowed=set(rec['files'])|{'distribution.json'}
+  for rel,want in rec['files'].items():
+   rp=pathlib.PurePosixPath(rel)
+   fp=root/rel
+   if rp.is_absolute() or '..' in rp.parts or '\\' in rel or fp.is_symlink() or not fp.resolve().is_relative_to(rr):
+    raise ValueError('bad file')
+   with fp.open('rb') as st:
+    if hashlib.file_digest(st,'sha256').hexdigest()!=want: raise ValueError('digest mismatch')
+  mk=rec.get('relay_marker')
+  if isinstance(mk,dict) and mk.get('path') and mk.get('sha256'):
+   mp=root/mk['path']
+   mrp=pathlib.PurePosixPath(mk['path'])
+   if mrp.is_absolute() or '..' in mrp.parts or '\\' in mk['path'] or mp.is_symlink() or not mp.is_file() or not mp.resolve().is_relative_to(rr):
+    raise ValueError('bad marker')
+   with mp.open('rb') as st:
+    if hashlib.file_digest(st,'sha256').hexdigest()!=mk['sha256']: raise ValueError('marker digest mismatch')
+   allowed.add(mk['path'])
+  for cur,dirs,files in os.walk(rr,followlinks=False):
+   cp=pathlib.Path(cur)
+   for d in dirs:
+    if (cp/d).is_symlink(): raise ValueError('symlink')
+   if cp.name=='__pycache__':
+    for fn in files:
+     if (cp/fn).is_symlink() or not fn.endswith('.pyc'): raise ValueError('extra pycache')
+    continue
+   for fn in files:
+    fp=cp/fn
+    if fp.is_symlink() or fp.relative_to(rr).as_posix() not in allowed: raise ValueError('extra file')
+ except (ValueError,OSError,KeyError,tarfile.TarError):
+  raise SystemExit('Host source differs from the deployment lock')
+else:
+ raise SystemExit('Host source differs from the deployment lock')
 sys.path.insert(0,str(root))
 from scripts.installer_host import perform
 print(json.dumps(perform(sys.argv[3],lock,int(sys.argv[4]))))

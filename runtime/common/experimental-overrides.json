@@ -26,6 +26,10 @@
         "backend": "sircl",
         "nccl": "never",
         "group_name": "path-4",
+        "group_names": [
+          "path-4",
+          "cycle-4"
+        ],
         "dcp": 1
       },
       "max_context_length": 262144,

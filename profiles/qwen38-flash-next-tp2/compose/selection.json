@@ -3,5 +3,5 @@
   "profile": "qwen38-flash-next-tp2",
   "checkpoint": "csf",
   "image_lock": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/installer-image.json",
-  "deployment": "b4b4e03b762437c61c104429cda844089adc703d71941afd0b921ad86e63fc1d"
+  "deployment": "00f1459107e4f51b6e39389f3aa92145017268af1d4bf739e6844f91e333a223"
 }

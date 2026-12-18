@@ -3,5 +3,5 @@
   "profile": "mimo-v26-flash-mopd-tp2",
   "checkpoint": null,
   "image_lock": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/installer-image.json",
-  "deployment": "e13a10ebfb6ec2af4f41732f113494e24d767a17ba9ae837930d94e16c7dd7f5"
+  "deployment": "bfa6330fdb87936bf0a4a879c67e9dce0a4aa011fcfba6f973a281911493a4d6"
 }

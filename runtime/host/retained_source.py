@@ -75,10 +75,21 @@ def _checkout(directory, cache, *, run):
         raise ValueError("Retained controller source path contains a symlink")
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        run(["git", "-c", "advice.detachedHead=false", "clone", "--quiet", str(bundle), str(target)], check=True)
-    actual = run(["git", "-C", str(target), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-    dirty = run(["git", "-C", str(target), "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True, check=True).stdout.strip()
-    if actual != revision or dirty:
+        if distribution.is_slim_archive(bundle):
+            distribution.extract_slim_archive(bundle, target, revision)
+        else:
+            run(["git", "-c", "advice.detachedHead=false", "clone", "--quiet", str(bundle), str(target)], check=True)
+    if (target / ".git").exists():
+        actual = run(["git", "-C", str(target), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        dirty = run(["git", "-C", str(target), "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True, check=True).stdout.strip()
+        if actual != revision or dirty:
+            raise ValueError("Retained controller source was modified")
+    elif (target / "distribution.json").is_file():
+        try:
+            distribution.verify_slim_tree(target, revision)
+        except (ValueError, OSError):
+            raise ValueError("Retained controller source was modified") from None
+    else:
         raise ValueError("Retained controller source was modified")
     return target
 

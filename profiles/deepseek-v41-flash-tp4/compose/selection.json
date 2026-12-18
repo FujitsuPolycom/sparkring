@@ -3,5 +3,5 @@
   "profile": "deepseek-v41-flash-tp4",
   "checkpoint": "original",
   "image_lock": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/installer-image.json",
-  "deployment": "5879b018f7c6504911acd0015de039660ab1774fbf9dd635640565f62e5584bb"
+  "deployment": "0bfd227e5b2285a4819917e55f4eb40dfaa314a32120ded0bf478ff66731a5a9"
 }
