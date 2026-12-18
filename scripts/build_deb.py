@@ -88,10 +88,18 @@ ACTIVE_RELEASE_TOP_FILES = frozenset({
 RUNTIME_PROFILE_FILES = frozenset({
     "docs/operations/install.md",
     "docs/operations/deepseek-0731.md",
+    "performance/__init__.py",
+    "performance/harnesses/__init__.py",
+    "performance/harnesses/cluster_hold.py",
+    "performance/harnesses/dashboard_quiet.py",
+    "performance/harnesses/serving_ab/__init__.py",
+    "performance/harnesses/serving_ab/spec.py",
     "runtime/releases/shared-2026.09.3/sources/manifest.json",
     "performance/records/glm53-flash/r33-image020-tp4-dcp4-sparkcache-20260911.md",
     "runtime/releases/glm53-spark-mtp3-managed-mesh-tp4/compatibility-sources.tar.gz",
 })
+RUNTIME_ACCEPTANCE_PREFIX = "performance/harnesses/acceptance/"
+EXCLUDED_ACCEPTANCE_FILES = frozenset({"fakes.py"})
 EXCLUDED_ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".gz")
 EXCLUDED_SUBTREES = (
     "performance/",
@@ -114,11 +122,13 @@ def is_runtime_manifest_path(relative):
         return False
     if normalized in RUNTIME_PROFILE_FILES:
         return True
+    parts = normalized.split("/")
+    if normalized.startswith(RUNTIME_ACCEPTANCE_PREFIX) and normalized.endswith(".py"):
+        return not is_test_path(parts) and parts[-1] not in EXCLUDED_ACCEPTANCE_FILES
     if any(normalized == prefix.rstrip("/") or normalized.startswith(prefix) for prefix in EXCLUDED_SUBTREES):
         return False
     if normalized.lower().endswith(EXCLUDED_ARCHIVE_SUFFIXES):
         return False
-    parts = normalized.split("/")
     if is_test_path(parts):
         return False
     if len(parts) == 1:
