@@ -14,7 +14,7 @@
    ]
   },
   "prepared-path-4": {
-   "lock_id": "2c369b5c9021be39a8e6c6229cb12f543da5e4419e2b3845eca283b77fa822dd",
+   "lock_id": "507cab68afa209c3d8ee40795374e616614d92e854c6a8aa021c9eea27c5f183",
    "plan_lines": [
     "Transport: RoCEnante (b12x) (--transport prepared)",
     "Transport: RoCEnante (b12x)",
@@ -22,89 +22,89 @@
    ],
    "section_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
    "specs_sha256": [
-    "2fd2f50adc1facc447ddba0bee369a8c4c80e4e1b34f35cf681323e6b2cd8a60",
-    "b5f726d851408f2097a06c4947ffb0307dd6ce5c85e5fe4366ecbeae825ca669",
-    "93675392a7df734ca599ae8d5306f37bb0639c01934d4f402532fa51d3af75aa",
-    "5d20d15e92f1393c2f1d1fcd9ed6dcbfc43c4bc3d9c0325e29cf54047f90216d"
+    "fc2eee9438fcc39c56dddb76fe90f02003bc414cc1fe56dc8b46aeae7ca3bd17",
+    "66e3bd312fa8704e19d1cf744f2b042cdc79f4b7ec7264cb07ce8c7f6a2e1fef",
+    "83f1a75d7c128e338bb4900876feda641c0bcd3a0b3ece9e126b806c939f3461",
+    "c524366c728df18f847bda9b208b8bb8d2721146fd8c49ad6c3a9109e1d3fe33"
    ]
   },
   "sircl-cycle-4": {
-   "lock_id": "887fea37b6132cbfa275e24c4147cf8b0133035609a487abe9a6aa055a91ec77",
+   "lock_id": "3b9ef07611a2dec5b7e405fddfadc82c346abc67a1a5f2cf19471ab652ad3213",
    "plan_lines": [
     "Transport: sircl on every collective, NCCL off (default table, cycle-4)",
     "  SIRCL group: cycle-4 at positions 0, 1, 2, 3; 2 lanes per peer, at most 1 relay on a lane",
     "  NCCL: opt-in only (auto); tables choose among SIRCL options"
    ],
-   "section_sha256": "e35f962336202e487d139008113164b963e75f8b75f635ce8685ea8c0402569f",
+   "section_sha256": "2297330eb79ea81f9d478af9155bb00d902255d9ce1518a158862544e0db329a",
    "specs_sha256": [
-    "26a29bac7e520cc492ee3231728b961a4279905db08ef0639a4f4f1d6543e44b",
-    "b79dfc9607c3eccc53b0c810549e6e98631f71b2a28bf9659dd2315cc197fefd",
-    "a552835a0be1f469d18b791dedb80829d9cc8e5918f3d35fb9ab0544a4744258",
-    "8eba2aef6d0276613ccfdf184ea8c1f9f661090e4a1759e9b38927368b0543a6"
+    "36338a66d0be8b8522df595ab7c7f8cadaba064a1b27fbe0c71edd3c293c3335",
+    "0134f7488b13e4f94992931248b5b4e4b7199f986c17cb26aed6fdb660542494",
+    "19a2a36df85ad1a35f6e18929c5422b163940ae2172f3308b332826552c74a97",
+    "3592f6b803f7c1678ea893a57420819490b354a291da1ac4108c048d090a0ab0"
    ]
   },
   "sircl-cycle-8": {
-   "lock_id": "e3aac029b6188b0973ca914f63bfb80252d09730e490b21ac26cf0c8df51564e",
+   "lock_id": "05b7dcc75418ce5da68958d347c196048b8980e5b8a9cd5a771df354fc12b14b",
    "plan_lines": [
     "Transport: sircl on every collective, NCCL off (default table, cycle-8)",
     "  SIRCL group: cycle-8 at positions 0, 1, 2, 3, 4, 5, 6, 7; 2 lanes per peer, at most 3 relays on a lane",
     "  NCCL: opt-in only (auto); tables choose among SIRCL options",
     "  SIRCL settings: capacity 1048576, dispatch 1048576, link_slot 524288, link_slots 16, oneshot_max 28672"
    ],
-   "section_sha256": "d44d43e7906555907284c7d71501bbd4c7182070f9b133d234443d70d34f2001",
+   "section_sha256": "e54c84b019dc0f2f91c251330e534bbaa6e4222c6d655bfd1ad11734b3afff42",
    "specs_sha256": [
-    "9747539854053db6c154a09ba4783430673aa9d248e0913d26a78ee695b3ab17",
-    "debb16e9cde0f599e132b82fdbc415d82dfd4d49023ff573d610dd6c20e15bae",
-    "305fa9384af1614752055fb9a3f5655679c115f61e152360d35be4f67d345ced",
-    "69f59d02834e53ce8d0a56b3a042eab2afca46180aa1c463830b7badd22314c8",
-    "f3af355c8a4b33d8b71c62ac24e5067e08a2ec2e8ee1fdbb16d4a4304b213e34",
-    "17514a8c807ebe132038167488750dad4a4bd9be3daefafc236912d942dbe9d9",
-    "9596165826d3982cd13d02381e6f8798bd13be9e06cc37633a9a990b06aac679",
-    "6230d5b13010e7515a371fb27deb0c09fa8bbe23a314d874f4032dbe9afbe6f8"
+    "68b9aa0b70e64f7c46ee7da07c59aadcf1f7bd0d3fdf0fc8ba8cdfd73ce6d417",
+    "b7375a188d62879ea4937d1d207afb54cc8204ddf311eaee6787485cbbcd9bad",
+    "a51d740b5d43cebda4bea929af7fb1e26606636ccd2aa00ed270ab0bcdf64e57",
+    "123ff3e66aeb1b92870ba54bc2755d247641ee4248d52ecccd355c9616d49c71",
+    "a54d6893c90e0db098b45cf2c5c1163830f36afda78b93db8db6041e5b13cd7d",
+    "e2ba153f8eba5228381951253df13f662abbea35521a483ee75f2e0441e4ca54",
+    "d7b0242387317a8842f14a409ecf457f5e5a41e0aa27c025a70ceee322a84abd",
+    "42df90a5bb6865d61e06f340f90f8c8b621088ca63f8c3caf25f82eb5171bb4f"
    ]
   },
   "sircl-pair": {
-   "lock_id": "ad0bc8ea39b1b02785d17881fc3d09a554709eee5d7fcc279697e5422e8a2b32",
+   "lock_id": "c3500a2d1f1bc144227f9b3461686917b7683b456694a369a846f54592e2ef21",
    "plan_lines": [
     "Transport: sircl on every collective, NCCL off (default table, pair)",
     "  SIRCL group: pair at positions 0, 1; 2 lanes per peer, no relays",
     "  NCCL: opt-in only (auto); tables choose among SIRCL options",
     "  SIRCL settings: gather_link_chunk 1048576, gather_schedule ring, large_schedule ring, link_slot 1048576, oneshot_max 65536, reduce_link_chunk 1048576, scatter_link_chunk 1048576, scatter_schedule ring"
    ],
-   "section_sha256": "11ac417ed8562381e07928808733010e4150fe5dc56ac240a94075b867e47c53",
+   "section_sha256": "202592bc88c9b0512c1492ff03a415c0db6bb492da13cea966278ac5c361e7a9",
    "specs_sha256": [
-    "4210b617af3999d030b9d380305ca5afb2084078dc58bd9c34b8f61dceef9a5e",
-    "28c22cae6ac939019c37839149ec825eaf1367f19a22470075e3192c3f36a626"
+    "8f78f9db7f12774fc5158fa1e621b0423f8325cf9587de51f34b8bad677ebd7a",
+    "c3f692890a46902591704366f363ad2bdb2ea409d002567c064764aa6328311d"
    ]
   },
   "sircl-pair-nccl-auto": {
-   "lock_id": "cab968f09edaca0544e8cc89c87637f95c21981e48518cf995bdbee63370ce2c",
+   "lock_id": "0bb675c4c4cfb882df57cea8094e76f4d9dfeab8adcca0c8f32e92b9d6489896",
    "plan_lines": [
     "Transport: sircl; NCCL may carry what the cabling allows, every collective on this group (--nccl auto; default table, pair)",
     "  SIRCL group: pair at positions 0, 1; 2 lanes per peer, no relays",
     "  NCCL: opt-in only (auto); tables choose among SIRCL options",
     "  SIRCL settings: gather_link_chunk 1048576, gather_schedule ring, large_schedule ring, link_slot 1048576, oneshot_max 65536, reduce_link_chunk 1048576, scatter_link_chunk 1048576, scatter_schedule ring"
    ],
-   "section_sha256": "56eac1373e055e54fe4a79e2bd9398c39e3b51349703c3c225fb236cd5aa9d29",
+   "section_sha256": "b7963106701244953b1471390f100f415627248f6c95a646f5eaf183cc960292",
    "specs_sha256": [
-    "9425acb112ecdf2b65eae71fab14eb52a517b7c59681801c0010e84ff026bfbf",
-    "776489194a431a9427d30550f34d4da4168a6ddba6e6624ddbb76d099e73d64e"
+    "655ca6c3a7162e2922bb220aa847b5bf9d2f1d9686d859182e3198183fba1d68",
+    "6033294175f5f28aa34511352be9f197718d0c963ab6ad70db89be84280d93c2"
    ]
   },
   "sircl-path-4-of-cycle-8": {
-   "lock_id": "cd450d234c8977fb6b1f247b2b57c7816a74866aa76417dfd68d6b3ce9305972",
+   "lock_id": "a3ff198dd0c2eebc8a08db0e34b8a5e27aad5fdce49ade2029406f50ba1d2ceb",
    "plan_lines": [
     "Transport: sircl on every collective, NCCL off (default table, path-4)",
     "  SIRCL group: path-4 at positions 4, 5, 6, 7; 2 lanes per peer, at most 2 relays on a lane",
     "  NCCL: opt-in only (auto); tables choose among SIRCL options",
     "  SIRCL settings: gather_link_chunk 1048576, gather_schedule ring, large_schedule ring, link_slot 1048576, oneshot_max 65536, reduce_link_chunk 1048576, scatter_link_chunk 1048576, scatter_schedule ring"
    ],
-   "section_sha256": "9d57d37b789ff550539ff34094d41a67bff1301e29104d5502ef34f6911244fb",
+   "section_sha256": "8b51b3075232e4d18d2c2515645bd65d468e9b85b8bc463684c08b78dd4399a6",
    "specs_sha256": [
-    "624b30eb0202a6dd905a25042254914dc8932a09d9ec20e39ca302ffe5224f08",
-    "cb64448071f43cd9016254efa30ccb246697e5d19269f4299b7b340e9ee315c1",
-    "e7e96ad2509822796192089e86f80012bbbe4966e885715a8e912f51ab1aafde",
-    "1b81628010aa677b45d3fb8d00015a1445b0f18da66c0c7a2e5fed6216692312"
+    "15d6d1819a4380357ca23d9d0a6a6a8d4e4c6611b07e4d0ff71f60355ac23450",
+    "4a9adc85d316aa8a797635776b63675a3c1b50ac3ce0b19193ddaf8feff7e287",
+    "e4a49d4f33092ed15cb48eee9f57c384156dc905bea12015b81b6ac14857f0a1",
+    "8f38b3f47ae183e57921bb80683dfebc6178f1a7314c0db0e5ba7bc3c28e2664"
    ]
   }
  },
@@ -150,6 +150,6 @@
    null
   ]
  },
- "generated_at": null,
+ "generated_at": "f0177b08",
  "schema": "sparkring-transport-plan-digests/v1"
 }
