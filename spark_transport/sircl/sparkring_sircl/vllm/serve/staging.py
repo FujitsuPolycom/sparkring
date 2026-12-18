@@ -92,7 +92,7 @@ def dist_info(version: str = __version__) -> dict[str, bytes]:
     return {
         f"{folder}/METADATA": metadata.encode(),
         f"{folder}/entry_points.txt": entry_points_text().encode(),
-        f"{folder}/top_level.txt": b"sparkring_sircl\n",
+        f"{folder}/top_level.txt": b"spark_roce_gid\nsparkring_fabric\nsparkring_sircl\n",
     }
 
 
@@ -106,9 +106,23 @@ def package_files(package: Path = PACKAGE) -> list[Path]:
     return files
 
 
+def fabric_package_dir() -> Path:
+    """Directory of the canonical ``sparkring_fabric`` package alongside ``sparkring_sircl``."""
+    from ... import routes as _routes  # noqa: F401 - triggers checkout path setup
+    import sparkring_fabric
+
+    origin = getattr(sparkring_fabric, "__file__", None)
+    if not origin:
+        raise FileNotFoundError("sparkring_fabric package __file__ is missing")
+    return Path(origin).resolve().parent
+
+
 def staged_tree(package: Path = PACKAGE) -> StagedTree:
     entries = {path.relative_to(package.parent).as_posix(): path.read_bytes()
                for path in package_files(package)}
+    fabric_dir = fabric_package_dir()
+    for path in package_files(fabric_dir):
+        entries[f"sparkring_fabric/{path.relative_to(fabric_dir).as_posix()}"] = path.read_bytes()
     entries.update(dist_info())
     resolver = roce_gid.source_file()
     entries[resolver.name] = resolver.read_bytes()

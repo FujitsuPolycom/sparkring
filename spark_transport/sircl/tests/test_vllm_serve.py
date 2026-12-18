@@ -801,12 +801,23 @@ def test_the_staged_tree_carries_the_package_and_the_entry_points_of_pyproject(t
     tree = staging.staged_tree()
     names = tree.names()
     assert "sparkring_sircl/vllm/serve/probe.py" in names and "sparkring_sircl/oneshot/_roce_proxy.c" in names
+    assert "sparkring_fabric/routes.py" in names
     assert not any("__pycache__" in name for name in names)
     assert tree.digest == staging.staged_tree().digest
     with tarfile.open(fileobj=io.BytesIO(tree.tar())) as archive:
         archive.extractall(tmp_path / "src", filter="data")
     folder = tmp_path / "src"
     assert (folder / "sparkring_sircl/vllm/plugin.py").read_bytes() == (staging.PACKAGE / "vllm/plugin.py").read_bytes()
+    import subprocess
+    import sys
+
+    check = subprocess.run(
+        [sys.executable, "-I", "-c",
+         "import sys; sys.path.insert(0, sys.argv[1]); import sparkring_sircl.routes, sparkring_sircl.vllm.fabric",
+         str(folder)],
+        capture_output=True, text=True, cwd=tmp_path, check=True,
+    )
+    assert check.returncode == 0
     points = probe.entry_points([str(folder)])
     assert ["sircl", "sparkring_sircl.vllm.plugin:register", "sparkring-sircl"] in points["vllm.general_plugins"]
     assert ["sircl", "sparkring_sircl.vllm.platform:activate", "sparkring-sircl"] in points["vllm.platform_plugins"]

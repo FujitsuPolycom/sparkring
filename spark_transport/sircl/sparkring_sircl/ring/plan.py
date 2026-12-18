@@ -770,12 +770,23 @@ def source_digest() -> str:
 
 def staged_files() -> list[tuple[str, Path]]:
     """``(name in the staged tree, source)`` of every file the harness ships to the Sparks:
-    :func:`package_files` under ``sparkring_sircl/``, and SparkRing's RoCE GID resolver at the top of
-    the tree, where :mod:`sparkring_sircl.roce_gid` imports it."""
+    :func:`package_files` under ``sparkring_sircl/``, ``sparkring_fabric/``, and SparkRing's
+    RoCE GID resolver at the top of the tree, where :mod:`sparkring_sircl.roce_gid` imports it."""
+    import sparkring_fabric
+
     from .. import roce_gid
 
+    fabric_origin = getattr(sparkring_fabric, "__file__", None)
+    if not fabric_origin:
+        raise FileNotFoundError("sparkring_fabric package __file__ is missing")
+    fabric_dir = Path(fabric_origin).resolve().parent
     resolver = roce_gid.source_file()
     files = [(path.relative_to(PACKAGE.parent).as_posix(), path) for path in package_files()]
+    for path in sorted(fabric_dir.rglob("*")):
+        relative = path.relative_to(fabric_dir).parts
+        if not path.is_file() or "__pycache__" in relative or path.suffix not in (".py", ".c", ".h", ".json"):
+            continue
+        files.append((f"sparkring_fabric/{path.relative_to(fabric_dir).as_posix()}", path))
     return files + [(resolver.name, resolver)]
 
 

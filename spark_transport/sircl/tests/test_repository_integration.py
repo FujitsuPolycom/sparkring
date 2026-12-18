@@ -54,11 +54,14 @@ def test_both_staging_paths_ship_the_resolver_beside_the_package():
 
     staged = dict(staging.staged_tree().files)
     assert staged["spark_roce_gid.py"] == RESOLVER.read_bytes()
+    assert "sparkring_fabric/routes.py" in staged
     assert not any(name.startswith("sparkring_sircl/") and name.endswith("roce_gid.py") and name !=
                    "sparkring_sircl/roce_gid.py" for name in staged)
     harness = dict(ring_plan.staged_files())
     assert harness["spark_roce_gid.py"] == RESOLVER.resolve()
-    assert all(name.startswith("sparkring_sircl/") for name in harness if name != "spark_roce_gid.py")
+    assert "sparkring_fabric/routes.py" in harness
+    assert all(name.startswith(("sparkring_sircl/", "sparkring_fabric/")) for name in harness
+               if name != "spark_roce_gid.py")
 
 
 def test_the_adapter_finds_sessions_under_the_full_package_name_only():
