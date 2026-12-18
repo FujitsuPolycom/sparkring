@@ -215,7 +215,7 @@ def test_the_v3_lock_adds_the_libsircl_transport_and_layer_to_the_parents(tmp_pa
 
 @pytest.mark.parametrize("change, message", [
     ("v2", "derives from a v3 image lock"),
-    ("libsircl", "without a libsircl layer"),
+    ("libsircl_receipt", "Parent libsircl receipt differs from its lock"),
     ("recorded", "already records"),
     ("natives", "another libsircl source tree"),
 ])
@@ -225,9 +225,24 @@ def test_a_parent_or_natives_that_do_not_fit_are_refused(tmp_path, change, messa
     directory, _, _ = natives(tmp_path, lock, tree)
     if change == "v2":
         lock = installer_image.default_lock()
-    elif change == "libsircl":
+    elif change == "libsircl_receipt":
         from runtime.common.test_image_lock import libsircl_lock
         lock = libsircl_lock()
+        bad_receipt = b"{}"
+        base_doc = dict(base, files={**base["files"], image_lock.LIBSIRCL_RECEIPT: hashlib.sha256(bad_receipt).hexdigest()})
+        base_raw = derived_layer.canonical_json(base_doc)
+        tc_raw = derived_layer.canonical_json(
+            {"variant": "combined", "parent_receipt_sha256": hashlib.sha256(base_raw).hexdigest()},
+            sort_keys=False,
+        )
+        lock["parent_receipt_sha256"] = hashlib.sha256(base_raw).hexdigest()
+        lock["toolchain_receipt_sha256"] = hashlib.sha256(tc_raw).hexdigest()
+        files = {
+            derived_layer.BASE_RECEIPT: base_raw,
+            derived_layer.TOOLCHAIN_RECEIPT: tc_raw,
+            image_lock.LIBSIRCL_RECEIPT: bad_receipt,
+        }
+        read = files.__getitem__
     elif change == "recorded":
         lock, read, _ = parent(files={SITE + "vllm/__init__.py": "a" * 64,
                                       "/opt/sparkring/libsircl/lib/libsircl.so.0.6.0": "b" * 64})
@@ -380,3 +395,113 @@ def test_the_committed_source_holds_the_pack_sources_and_architectures_the_layer
     # The fail-stop mode the transport requires: the engine reads LIBSIRCL_FAIL_STOP, so a library built from
     # the tree names it, NUL-terminated, among its strings (libsircl.has_fail_stop).
     assert b'sccl_env("LIBSIRCL_FAIL_STOP")' in files["src/engine_env.c"]
+
+
+def test_prepare_and_record_upgrade_existing_libsircl_layer_and_remove_obsolete_files(tmp_path, monkeypatch):
+    from runtime.common.test_image_lock import libsircl_lock
+
+    tree, digest = fixture_tree(tmp_path)
+    old_so = "/opt/sparkring/libsircl/lib/libsircl.so.0.5.0"
+    old_meta = SITE + "sparkring_libsircl-0.5.0.dist-info/METADATA"
+    shared_notice = "/opt/sparkring/libsircl/NOTICE"
+    shared_plugin = SITE + "sparkring_libsircl.py"
+    old_files = {
+        old_so: b"old lib 0.5.0",
+        old_meta: b"Metadata-Version: 2.4\nName: sparkring-libsircl\nVersion: 0.5.0\n",
+        shared_notice: b"old notice\n",
+        shared_plugin: b"# old plugin\n",
+    }
+    old_layer_doc = {
+        "schema": libsircl.LAYER_SCHEMA,
+        "version": "0.5.0",
+        "source_tree": "1" * 40,
+        "site_packages": SITE,
+        "files": {path: hashlib.sha256(data).hexdigest() for path, data in sorted(old_files.items())},
+    }
+    old_layer_raw = derived_layer.canonical_json(old_layer_doc)
+    old_layer_sha = hashlib.sha256(old_layer_raw).hexdigest()
+
+    base = {
+        "schema": "sparkring-external-installed/v1",
+        "files": {
+            SITE + "vllm/__init__.py": "a" * 64,
+            **old_layer_doc["files"],
+            image_lock.LIBSIRCL_RECEIPT: old_layer_sha,
+        },
+        "capabilities": {
+            "runtime_status": {"version": "0.3.8"},
+            "sircl": {"version": "0.3.2"},
+            "libsircl": {
+                "version": "0.5.0",
+                "source_tree": "1" * 40,
+                "receipt": image_lock.LIBSIRCL_RECEIPT,
+                "receipt_sha256": old_layer_sha,
+            },
+        },
+    }
+    base_raw = derived_layer.canonical_json(base)
+    base_sha = hashlib.sha256(base_raw).hexdigest()
+    toolchain_raw = derived_layer.canonical_json(
+        {"variant": "combined", "parent_receipt_sha256": base_sha},
+        sort_keys=False,
+    )
+    toolchain_sha = hashlib.sha256(toolchain_raw).hexdigest()
+
+    lock = libsircl_lock(
+        image_id="sha256:" + "5" * 64,
+        image_reference="sha256:" + "5" * 64,
+        parent_receipt_sha256=base_sha,
+        toolchain_receipt_sha256=toolchain_sha,
+    )
+    lock["libsircl"]["version"] = "0.5.0"
+    lock["libsircl"]["source_tree"] = "1" * 40
+    lock["libsircl"]["library"] = {"path": old_so, "sha256": old_layer_doc["files"][old_so]}
+    lock["libsircl"]["receipt"] = {"path": image_lock.LIBSIRCL_RECEIPT, "sha256": old_layer_sha}
+
+    vfs = {
+        derived_layer.BASE_RECEIPT: base_raw,
+        derived_layer.TOOLCHAIN_RECEIPT: toolchain_raw,
+        image_lock.LIBSIRCL_RECEIPT: old_layer_raw,
+        **old_files,
+    }
+    lock_file = tmp_path / "parent-lock.json"
+    lock_file.write_text(json.dumps(lock, indent=2) + "\n")
+    assert libsircl_layer.load_lock(lock_file)["libsircl"]["version"] == "0.5.0"
+
+    directory, _, _ = natives(tmp_path, lock, tree)
+    context = tmp_path / "context"
+    result = libsircl_layer.prepare(lock, vfs.__getitem__, directory, context, repository=tree)
+    assert result["library"]["path"] == "/opt/sparkring/libsircl/lib/libsircl.so.0.6.0"
+
+    plan = json.loads((context / "plan.json").read_text())
+    derived = json.loads((context / "files" / derived_layer.BASE_RECEIPT.lstrip("/")).read_text())
+    layer = json.loads((context / "files" / image_lock.LIBSIRCL_RECEIPT.lstrip("/")).read_text())
+    dockerfile_text = (context / "Dockerfile").read_text()
+
+    ep_path = "/opt/sparkring/libsircl/lib/libsircl_ep.so.0.6.0"
+    assert ep_path in plan["added"]
+    assert "/opt/sparkring/libsircl/lib/libsircl.so.0.6.0" in plan["added"]
+    assert {shared_notice, shared_plugin, image_lock.LIBSIRCL_RECEIPT} <= set(plan["replaced"])
+    assert "RUN rm -f -- " in dockerfile_text and old_so in dockerfile_text and old_meta in dockerfile_text
+    assert set(derived["removed_files"]) == {old_so, old_meta}
+    assert old_so not in derived["files"] and old_meta not in derived["files"]
+    assert layer["ep_library"] == {
+        "path": ep_path,
+        "sha256": hashlib.sha256(b"\x7fELF libsircl_ep 0.6.0").hexdigest(),
+    }
+
+    image_id = "sha256:" + "9" * 64
+    run = BuiltImage(context, image_id, probe_record(plan))
+    admitted = []
+    monkeypatch.setattr(installer_image, "admit", lambda view, *, run, profile: admitted.append(profile))
+    out_lock = tmp_path / "upgraded-lock.json"
+    summary = libsircl_layer.record(
+        context, image_id, "dev-20261218-ds41-prefill-sircl-libsircl-status038", out_lock, run=run
+    )
+    upgraded = json.loads(out_lock.read_text())
+    assert summary["image_id"] == image_id
+    assert upgraded["transports"] == ["libsircl", "prepared", "sircl"]
+    assert upgraded["sircl"] == lock["sircl"]
+    assert upgraded["libsircl"]["source_tree"] == digest and upgraded["libsircl"]["version"] == "0.6.0"
+    assert admitted == list(image_lock.profiles_of(upgraded))
+
