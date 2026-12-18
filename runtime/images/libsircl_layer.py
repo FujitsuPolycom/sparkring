@@ -2,7 +2,10 @@
 
 libsircl (``spark_transport/libsircl``) is SIRCL's NCCL-compatible C library;
 this repository is its source of record. The layer stacks on a parent with a
-``sparkring-installer-image/v3`` lock, normally the SIRCL image, and adds:
+``sparkring-installer-image/v3`` lock, normally the SIRCL image, or replaces a
+recorded libsircl layer on a v3 image after verifying every inherited libsircl
+file against its pinned receipt, preserving other transport layers and removing
+obsolete libsircl files. It adds:
 
 - ``/opt/sparkring/libsircl/lib/libsircl.so.<version>`` and its companion
   ``/opt/sparkring/libsircl/lib/libsircl_ep.so.<version>``, built from the
@@ -57,7 +60,7 @@ import copy
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shlex
 import subprocess
 import sys
@@ -339,13 +342,12 @@ def layer_files(lock, natives, site, *, repository=ROOT):
 
 
 def load_lock(path):
-    """A parent v3 lock after validating it for every profile it lists; it must not carry libsircl yet."""
+    """A parent v3 lock after validating it for every profile it lists."""
     lock = json.loads(Path(path).read_text(encoding="utf-8"))
     require(image_lock.schema(lock) == image_lock.SCHEMA_V3, "The libsircl layer derives from a v3 image lock")
     for profile in image_lock.profiles_of(lock):
         image_lock.validate(lock, profile)
     require(derived_layer.IMAGE_ID.fullmatch(lock["image_id"]), "The parent lock must name a local image ID")
-    require("libsircl" not in lock["transports"], "The parent image already carries a libsircl layer")
     return lock
 
 
@@ -353,8 +355,8 @@ def prepare(lock, read, natives, output, *, repository=ROOT):
     """Write the build context: the layer's files and the re-recorded external-base and toolchain receipts."""
     output = Path(output).resolve()
     require(not output.exists(), "Build context must not exist")
-    require(image_lock.schema(lock) == image_lock.SCHEMA_V3 and "libsircl" not in lock["transports"],
-            "The libsircl layer derives from a v3 image lock without a libsircl layer")
+    require(image_lock.schema(lock) == image_lock.SCHEMA_V3,
+            "The libsircl layer derives from a v3 image lock")
     base_raw, toolchain_raw = read(derived_layer.BASE_RECEIPT), read(derived_layer.TOOLCHAIN_RECEIPT)
     require(digest(base_raw) == lock["parent_receipt_sha256"], "External-base receipt differs from the parent lock")
     require(digest(toolchain_raw) == lock["toolchain_receipt_sha256"], "Toolchain receipt differs from the parent lock")
@@ -363,9 +365,44 @@ def prepare(lock, read, natives, output, *, repository=ROOT):
             "Toolchain receipt does not record the external-base receipt")
     site = sircl_layer.site_packages(base)
     payloads, receipt = layer_files(lock, natives, site, repository=repository)
+    inherited = {}
+    if image_lock.libsircl(lock):
+        previous_raw = read(image_lock.LIBSIRCL_RECEIPT)
+        require(
+            digest(previous_raw) == lock["libsircl"]["receipt"]["sha256"]
+            == base["files"].get(image_lock.LIBSIRCL_RECEIPT),
+            "Parent libsircl receipt differs from its lock",
+        )
+        previous = json.loads(previous_raw)
+        require(
+            previous.get("schema") == libsircl.LAYER_SCHEMA and previous.get("site_packages") == site,
+            "Parent libsircl receipt has another schema or Python root",
+        )
+        inherited = previous["files"]
+        for path, sha256 in inherited.items():
+            require(
+                base["files"].get(path) == sha256 and digest(read(path)) == sha256,
+                "Parent libsircl file differs from its receipt: " + path,
+            )
+        allowed = (libsircl.INSTALL_ROOT + "/", site + libsircl.PLUGIN_MODULE + "-")
+        require(
+            all(
+                str(PurePosixPath(path)) == path
+                and ".." not in PurePosixPath(path).parts
+                and (path == site + libsircl.PLUGIN_MODULE + ".py" or path.startswith(allowed))
+                for path in inherited
+            ),
+            "Parent libsircl receipt claims a file outside its owners",
+        )
     recorded = sorted(path for path in payloads if path in base["files"])
-    require(not recorded, "The parent image already records " + ", ".join(recorded[:5]))
+    unexpected = set(recorded) - set(inherited) - ({image_lock.LIBSIRCL_RECEIPT} if inherited else set())
+    require(not unexpected, "The parent image already records " + ", ".join(sorted(unexpected)[:5]))
     derived = copy.deepcopy(base)
+    removed = sorted(set(inherited) - set(payloads))
+    for path in removed:
+        del derived["files"][path]
+    if removed:
+        derived["removed_files"] = sorted(set(derived.get("removed_files", [])) | set(removed))
     for path, data in payloads.items():
         derived["files"][path] = digest(data)
     derived.setdefault("capabilities", {})["libsircl"] = {
@@ -380,8 +417,10 @@ def prepare(lock, read, natives, output, *, repository=ROOT):
         path = output / "files" / target.lstrip("/")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)
-    (output / "Dockerfile").write_text(derived_layer.dockerfile())
-    plan = {"schema": PLAN_SCHEMA, "parent_lock": lock, "added": sorted(payloads),
+    (output / "Dockerfile").write_text(derived_layer.dockerfile(removed))
+    plan = {"schema": PLAN_SCHEMA, "parent_lock": lock,
+            "added": sorted(set(payloads) - set(base["files"])),
+            "replaced": sorted(set(payloads) & set(base["files"])),
             "receipts": {derived_layer.BASE_RECEIPT: digest(base_out),
                          derived_layer.TOOLCHAIN_RECEIPT: digest(toolchain_out)},
             "layer": receipt, "layer_sha256": digest(payloads[image_lock.LIBSIRCL_RECEIPT]),
