@@ -2,6 +2,6 @@
   "schema": "sparkring-compose-selection/v1",
   "profile": "deepseek-v41-flash-tp4",
   "checkpoint": "original",
-  "image_lock": "runtime/releases/dev-20261016-sparkcache-4a17f1f5198e-status038/installer-image.json",
-  "deployment": "a7da6c98fd7577fdff9fcf309150782c64b781233ddd80ede1d0d75b3fb4a6b6"
+  "image_lock": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/installer-image.json",
+  "deployment": "5879b018f7c6504911acd0015de039660ab1774fbf9dd635640565f62e5584bb"
 }

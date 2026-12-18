@@ -3,7 +3,7 @@ name: sr-qwen-qad-example-r0
 services:
   model:
     container_name: sr-qwen-qad-example-r0
-    image: ghcr.io/fujitsupolycom/sparkring@sha256:ac313f040fe3e04238ad8ff152cf7fb427a050f40e0848c2e326c5b6b8717dfd
+    image: ghcr.io/fujitsupolycom/sparkring@sha256:4ef2ece8cf3d8671ed977998584bad792bec664e62ebd46e05a7c07e36f22df4
     platform: linux/arm64
     pull_policy: never
     restart: 'no'
@@ -99,8 +99,8 @@ services:
       CUDA_HOME: /usr/local/cuda-13.4
       CUDA_PATH: /usr/local/cuda-13.4
       CUDA_VERSION: 13.4.2
-      CUTE_DSL_CACHE_DIR: /cache/qwen-flash-next-f625053225d4-60215d26cf5e/cute
-      FLASHINFER_WORKSPACE_BASE: /cache/qwen-flash-next-f625053225d4-60215d26cf5e/flashinfer
+      CUTE_DSL_CACHE_DIR: /cache/qwen-flash-next-68bb90e5f871-60215d26cf5e/cute
+      FLASHINFER_WORKSPACE_BASE: /cache/qwen-flash-next-68bb90e5f871-60215d26cf5e/flashinfer
       GLOO_SOCKET_IFNAME: eth0
       HF_HUB_OFFLINE: '1'
       NCCL_ALGO: Ring
@@ -142,13 +142,13 @@ services:
       SPARKRING_TOOL_CHOICE_CONTRACT: '1'
       SPARKRING_TRANSPORT_MANIFEST_SHA256: fee0680b6dc62a6826ee0e4b0ae35af6fb82e5f4404dd3c76428c13997712da4
       SPARKRING_TRANSPORT_PROFILE: tp2-rocenante-adaptive-prepared
-      TILELANG_CACHE_DIR: /cache/qwen-flash-next-f625053225d4-60215d26cf5e/tilelang
-      TORCHINDUCTOR_CACHE_DIR: /cache/qwen-flash-next-f625053225d4-60215d26cf5e/inductor
+      TILELANG_CACHE_DIR: /cache/qwen-flash-next-68bb90e5f871-60215d26cf5e/tilelang
+      TORCHINDUCTOR_CACHE_DIR: /cache/qwen-flash-next-68bb90e5f871-60215d26cf5e/inductor
       TRANSFORMERS_OFFLINE: '1'
-      TRITON_CACHE_DIR: /cache/qwen-flash-next-f625053225d4-60215d26cf5e/triton
-      TVM_FFI_CACHE_DIR: /cache/qwen-flash-next-f625053225d4-60215d26cf5e/tvm-ffi
+      TRITON_CACHE_DIR: /cache/qwen-flash-next-68bb90e5f871-60215d26cf5e/triton
+      TVM_FFI_CACHE_DIR: /cache/qwen-flash-next-68bb90e5f871-60215d26cf5e/tvm-ffi
       VLLM_B12X_KDA_PREFILL_COALESCING: '0'
-      VLLM_CACHE_ROOT: /cache/qwen-flash-next-f625053225d4-60215d26cf5e/vllm
+      VLLM_CACHE_ROOT: /cache/qwen-flash-next-68bb90e5f871-60215d26cf5e/vllm
       VLLM_ENABLE_PCIE_ALLREDUCE: '0'
       VLLM_ENABLE_ROCE_ALLREDUCE: '1'
       VLLM_GLM53_KDA_GATE_SIDE_STREAM: '0'
@@ -174,9 +174,9 @@ services:
       VLLM_SSM_CONV_STATE_LAYOUT: DS
       VLLM_USE_V2_MODEL_RUNNER: '1'
       VLLM_WORKER_MULTIPROC_METHOD: spawn
-      XDG_CACHE_HOME: /cache/qwen-flash-next-f625053225d4-60215d26cf5e
+      XDG_CACHE_HOME: /cache/qwen-flash-next-68bb90e5f871-60215d26cf5e
     labels:
-      io.sparkring.deployment: bab260e75cd4650eb222d12218148e6d2fc65afe367a3b5785efa3a464238c83
+      io.sparkring.deployment: 3f969b31cb1794569c52970c551854d2c8510cb378af7104491642daa9e9387b
       io.sparkring.rank: '0'
     network_mode: host
     ipc: host

@@ -295,9 +295,9 @@ console.log(JSON.stringify(profiles.map(profile => {
 })));""", {"profiles": profiles, "meta": meta_of(data)})
     install, render = f"sudo sparkring install --profile {mimo}", f"sparkring compose render {mimo} --site ring.site.yaml --output ring"
     assert data["images"][0]["name"] == image_lock.default_row()["name"]
-    assert rollback["option"] == "2026.10.4"
+    assert rollback["option"] == "2026.10.5"
     assert found == [[install, render],
-                     [install + " --image 2026.10.4", render + " --image 2026.10.4"],
+                     [install + " --image 2026.10.5", render + " --image 2026.10.5"],
                      [install + " --image 2026.10.1", render + " --image 2026.10.1"]]
 
 
@@ -976,8 +976,9 @@ def test_sparkcache_profiles_are_install_only_cards_with_size_and_payload_check_
         assert check["choice"] and check["option"] == "--sparkcache-integrity"
         assert check["values"] == ["fast", "sha256", "none"] and check["profile"] == "fast"
         assert "sparkcache_debug" not in rows
-    rollback = next(row for row in data["images"] if not row["default"])
-    assert not set(rollback["profiles"]) & variants and variants <= set(data["images"][0]["profiles"])
+    older = next(row for row in image_lock.catalog() if "2026.10.4" in row["tags"])
+    assert not set(image_lock.profiles_of(older["lock"])) & variants
+    assert variants <= set(data["images"][0]["profiles"]) and variants <= set(data["images"][1]["profiles"])
     for profile in data["profiles"]:
         if profile["id"] not in variants:
             assert not any(row["name"].startswith("sparkcache") for row in profile["checkpoints"][0]["settings"])

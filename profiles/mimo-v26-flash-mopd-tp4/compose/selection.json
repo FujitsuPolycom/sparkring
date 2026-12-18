@@ -2,6 +2,6 @@
   "schema": "sparkring-compose-selection/v1",
   "profile": "mimo-v26-flash-mopd-tp4",
   "checkpoint": null,
-  "image_lock": "runtime/releases/dev-20261016-sparkcache-4a17f1f5198e-status038/installer-image.json",
-  "deployment": "9af98cab4b34ac5b288463afc1d128bd52b87d109ef8ac901e3f0328bdd5f1ba"
+  "image_lock": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/installer-image.json",
+  "deployment": "ab7e0d08e3197c0258c3fabee7632234d848737145e31c7954e0936ce6549004"
 }
