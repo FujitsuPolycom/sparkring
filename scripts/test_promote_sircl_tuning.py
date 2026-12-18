@@ -30,6 +30,7 @@ def without_cycle4(table):
     value = json.loads(json.dumps(table))
     value["layouts"].pop("cycle-4", None)
     value["tables"] = [entry for entry in value["tables"] if entry["path"] != "runtime/common/sircl-tuning/cycle-4.json"]
+    value["measured_at"] = "2026-10-09"
     return value
 
 
@@ -156,7 +157,7 @@ def rings(tmp_path):
 
 def test_two_rings_merge_into_one_cycle4_row_judged_by_the_slower_ring(tmp_path, rings):
     image, a, b, directories = rings
-    defaults = transport.load_tuning()
+    defaults = dict(transport.load_tuning(), measured_at="2026-10-09")
     promoted, data, relative, lines = promote.promote_rings(defaults, directories, "cycle-4", image)
     table = json.loads(data)
     merged = tuning.Table(table)

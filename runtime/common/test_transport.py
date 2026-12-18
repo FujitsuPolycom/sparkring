@@ -1084,3 +1084,25 @@ def test_the_sircl_switches_a_profile_pins_reach_every_rank_beside_the_tuning_ro
                            ({"SIRCL_FUSED_NORM": "on"}, "SIRCL_FUSED_NORM='on'; it takes 0 or 1")):
         with pytest.raises(transport.TransportError, match=message):
             transport.environment(section, {**plain.environment, **extra}, plain.command)
+
+
+def test_cycle4_default_tables_select_by_native_hash():
+    cycle = document("cycle", 4)
+    defaults = transport.load_tuning()
+    for native, expected_path, expected_hash in (
+        ("09db871538819191", "runtime/common/sircl-tuning/cycle-4.json", "df333d97acb1a4b2"),
+        ("6b367e194b9f6b58", "runtime/common/sircl-tuning/cycle-4-6b367e19.json", "0faab74bd96d73d2"),
+    ):
+        image = sircl_lock()
+        image["sircl"] = dict(
+            image["sircl"],
+            native=dict(image["sircl"]["native"], source_digest=native,
+                        path=f"{image_lock.LIBRARY_DIRECTORY}/roce_proxy-{native}.so"),
+            tuning_key=dict(image["sircl"]["tuning_key"], native=native, kernels="00f8d50c2cc5d98c",
+                            sircl="0.3.2/abi9"),
+        )
+        section = transport.section(image, cycle, [0, 1, 2, 3], nccl="never", tuning=defaults)
+        tables = section["tuning"]["tables"]
+        assert [(entry["path"], entry["hash"], entry["sessions"]) for entry in tables] == [
+            (expected_path, expected_hash, ["tp"])
+        ]

@@ -1,5 +1,5 @@
 {
- "generated_at": "d1457a2b",
+ "generated_at": "f0177b08",
  "plans": {
   "prepared": {
    "printed": [
@@ -120,7 +120,7 @@
      "reviewed": true,
      "revision": "60215d26cf5e42c2db6128774032d57fc62678da"
     },
-    "deployment": "<tmp>/state/deployments/qwen38-flash-next-tp2-i37a9a8a82c5f",
+    "deployment": "<tmp>/state/deployments/qwen38-flash-next-tp2-ia72bd6a8d9b5",
     "group": {
      "api_position": 0,
      "positions": [
@@ -305,7 +305,7 @@
      "reviewed": true,
      "revision": "60215d26cf5e42c2db6128774032d57fc62678da"
     },
-    "deployment": "<tmp>/state/deployments/qwen38-flash-next-tp2-id685c01b5f80",
+    "deployment": "<tmp>/state/deployments/qwen38-flash-next-tp2-ifd82019fda13",
     "group": {
      "api_position": 0,
      "positions": [
@@ -375,7 +375,7 @@
      "tuning": {
       "row": "pair",
       "row_source": "measured",
-      "sha256": "92bd95e66a4093deb1a58a9af5930fa7c46fc4caeac1e16e03ab3c9c8c304f52",
+      "sha256": "fe9b6471135dbe7bf5d95ed9a6a803066cc375d1a5e0397b460fb5bc409435f3",
       "source": "defaults"
      }
     }
