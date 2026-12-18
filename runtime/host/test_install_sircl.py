@@ -204,11 +204,12 @@ def test_row_owned_prefill_is_a_locked_deepseek_sircl_experiment(machine, sparks
             "DS41_ROW_SHARD_LOCAL_INDEXER",
             "DS41_ROW_SHARD_BOUNDARY_LATENTS",
             "DS41_ROW_SHARD_ENCODER_ONLY",
+            "DS41_ROW_SHARD_FFN_MXFP8",
+            "DS41_ROW_SHARD_MTP_SHARD",
         ):
             assert flag not in plain_spec.environment
             assert spec.environment[flag] == "1"
-        for opt_in_flag in ("DS41_ROW_SHARD_FFN_MXFP8", "DS41_ROW_SHARD_MTP_SHARD"):
-            assert spec.environment.get(opt_in_flag, "0") == "0"
+        assert spec.environment["SIRCL_ALLGATHER_MAX_BYTES"] == "262144"
         assert spec.environment["VLLM_PLUGINS"].split(",") == [
             *plain_spec.environment["VLLM_PLUGINS"].split(","), "ds41_row_shard"]
         assert spec.environment["PYTHONPATH"].split(":") == [
@@ -332,8 +333,9 @@ def test_expert_parallel_is_a_locked_deepseek_libsircl_experiment(machine, spark
         for flag in ("DS41_ROW_SHARD_PREFILL", "DS41_ROW_SHARD_INDEXER", "DS41_ROW_SHARD_COMPACT_ROUTES",
                      "DS41_ROW_SHARD_LOCAL_QUERIES", "DS41_ROW_SHARD_KV_LATENTS", "DS41_ROW_SHARD_COMPRESSOR_LATENTS",
                      "DS41_ROW_SHARD_LOCAL_INDEXER", "DS41_ROW_SHARD_BOUNDARY_LATENTS",
-                     "DS41_ROW_SHARD_ENCODER_ONLY"):
+                     "DS41_ROW_SHARD_ENCODER_ONLY", "DS41_ROW_SHARD_FFN_MXFP8", "DS41_ROW_SHARD_MTP_SHARD"):
             assert spec.environment[flag] == "1"
+        assert spec.environment["SIRCL_ALLGATHER_MAX_BYTES"] == "262144"
         # The link geometry the transport sweep measured on this deployment.
         assert {name: spec.environment[name] for name in serving.EXPERT_PARALLEL_LINK} == serving.EXPERT_PARALLEL_LINK
         assert (spec.mounts[-2].target, spec.mounts[-2].read_only) == ("/opt/ds41_row_shard", True)

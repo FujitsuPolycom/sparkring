@@ -556,6 +556,7 @@ class GroupAdapter:
             self.prepared_extra = ("float16", "float32")
         scatter = self._prepare_tp_scatter(environ)
         self.limits = SessionLimits.of(self.session, reduce_dtypes=reduce, scatter_dtypes=scatter,
+                                       all_to_all=bool(scatter),
                                        per_peer_op_bytes=self.per_peer[0],
                                        gather=slot.size_limits.gather_bytes)
 

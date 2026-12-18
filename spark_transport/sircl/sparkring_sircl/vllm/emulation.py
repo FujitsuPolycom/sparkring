@@ -566,7 +566,8 @@ def session_module(name: str = "sircl_emulated", **defaults: Any):
     class AllReduce(EmulatedRingSession):
         def __init__(self, *, exchange_group: EmulatedGroup, device: Any = "cpu",
                      max_size: int = 2 * 1024 * 1024, max_gather_bytes: int = 2 * 1024 * 1024,
-                     peer_routes: Any = None, algorithm: str | None = None, **ignored: Any) -> None:
+                     peer_routes: Any = None, algorithm: str | None = None,
+                     progress_cpu: str | None = None, **ignored: Any) -> None:
             options = dict(defaults)
             raw_dispatch = os.environ.get("SIRCL_ALLREDUCE_DISPATCH_LIMIT_BYTES", "").strip()
             dispatch = int(raw_dispatch) if raw_dispatch else max_size
@@ -580,6 +581,7 @@ def session_module(name: str = "sircl_emulated", **defaults: Any):
                 peer_routes = fabric_module.parse_routes(text, world=world, rank=rank)
             self.peer_routes = {int(peer): tuple(devices) for peer, devices in dict(peer_routes).items()}
             self.algorithm = algorithm or "auto"
+            self.progress_cpu = progress_cpu
             self.exchange_group = exchange_group
             lanes = {len(devices) for devices in self.peer_routes.values()}
             hcas = tuple(dict.fromkeys(d for devices in self.peer_routes.values() for d in devices))
@@ -595,10 +597,12 @@ def session_module(name: str = "sircl_emulated", **defaults: Any):
         @classmethod
         def from_exchange_group(cls, *, exchange_group: EmulatedGroup, device: Any,
                                 max_size: int = 2 * 1024 * 1024, eager_buffer_bytes: int | None = None,
-                                max_gather_bytes: int = 2 * 1024 * 1024, **ignored: Any) -> "AllReduce":
+                                max_gather_bytes: int = 2 * 1024 * 1024,
+                                progress_cpu: str | None = None, **ignored: Any) -> "AllReduce":
             return cls(exchange_group=exchange_group, device=device,
                        max_size=max(max_size, eager_buffer_bytes or 0),
-                       max_gather_bytes=max_gather_bytes)
+                       max_gather_bytes=max_gather_bytes,
+                       progress_cpu=progress_cpu)
 
     module.AllReduce = AllReduce
     return module

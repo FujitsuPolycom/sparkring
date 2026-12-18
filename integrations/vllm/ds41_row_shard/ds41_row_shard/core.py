@@ -142,6 +142,7 @@ class Ownership:
     deferred_attention: int = 0
     engram_layers: int = 0
     engram_reduce_scatters: int = 0
+    engram_a2a: int = 0
     indexer_gathers: int = 0
     compact_routes: bool = False
     route_gathers: int = 0
@@ -196,6 +197,23 @@ class Ownership:
         out = self.group.all_gather(source, dim=0)
         self.all_gathers += 1
         return out
+
+    def can_all_to_all_single(self) -> bool:
+        """Whether the TP group or its device communicator exposes ``all_to_all_single``."""
+        dev_comm = getattr(self.group, "device_communicator", None)
+        return callable(getattr(dev_comm, "all_to_all_single", None)) or callable(
+            getattr(self.group, "all_to_all_single", None)
+        )
+
+    def all_to_all_single(self, output: Any, input_: Any) -> Any:
+        """Run equal-split ``all_to_all_single(output, input_)`` over the TP group."""
+        dev_comm = getattr(self.group, "device_communicator", None)
+        fn = getattr(dev_comm, "all_to_all_single", None)
+        if not callable(fn):
+            fn = getattr(self.group, "all_to_all_single", None)
+        if not callable(fn):
+            raise RuntimeError("TP group does not expose all_to_all_single")
+        return fn(output, input_)
 
     def compact(self, owned: Any, indices: Any) -> Any:
         """Gather global rows ``indices`` of an owned tensor onto every rank.
@@ -499,6 +517,57 @@ def reduce_engram_lookup(own: Ownership, partial: Any, max_band_bytes: int) -> A
     return torch.cat(bands, dim=-1)
 
 
+def _owned_column_parallel_wkv(wkv: Any, rows: Any, own: Ownership) -> Any:
+    """Compute ``wkv`` without full-row ``all_gather``, exchanging shards via ``all_to_all_single``.
+
+    With ``ColumnParallelLinear(gather_output=True)``, calling ``wkv(rows)``
+    all-gathers ``[rows, world * out_shard]`` across ranks only for
+    ``own.local(...)`` to discard ``(world - 1) / world`` of it. Computing the
+    rank-local projection ``[rows, out_shard]`` and running an equal-split
+    ``all_to_all_single`` moves ``1 / (world - 1)`` as many bytes for 4 ranks
+    while producing a bit-exact owned slice.
+    """
+    world = own.geometry.world
+    owned = own.geometry.owned
+    quant_method = getattr(wkv, "quant_method", None)
+    if (
+        not getattr(wkv, "gather_output", False)
+        or getattr(wkv, "return_bias", False)
+        or not callable(getattr(quant_method, "apply", None))
+        or getattr(wkv, "tp_size", world) != world
+        or rows.ndim != 2
+        or rows.shape[0] != own.geometry.rows
+        or not own.can_all_to_all_single()
+    ):
+        return own.local(wkv(rows))
+
+    import torch
+
+    bias = wkv.bias if not getattr(wkv, "skip_bias_add", False) else None
+    local_proj = quant_method.apply(wkv, rows, bias)
+    if isinstance(local_proj, tuple):
+        local_proj = local_proj[0]
+    if not local_proj.is_contiguous():
+        local_proj = local_proj.contiguous()
+    if (
+        local_proj.ndim != 2
+        or local_proj.shape[0] != own.geometry.rows
+        or (local_proj.numel() * local_proj.element_size()) % (world * 16) != 0
+    ):
+        return own.local(wkv(rows))
+
+    recv = torch.empty_like(local_proj)
+    own.all_to_all_single(recv, local_proj)
+    own.engram_a2a += 1
+    out_shard = local_proj.shape[1]
+    return (
+        recv.view(world, owned, out_shard)
+        .permute(1, 0, 2)
+        .reshape(owned, world * out_shard)
+        .contiguous()
+    )
+
+
 def owned_engram(
     engram: Any, residual: Any, hash_ids: Any, token_mask: Any, own: Ownership
 ) -> Any:
@@ -506,8 +575,9 @@ def owned_engram(
 
     Each staged lookup element has one table owner. With a replicated projection,
     reduce-scatter assembles the embedding rows directly on their token owners.
-    A column-parallel projection gathers its output columns across ranks, so
-    every rank supplies the same full rows and keeps its slice after projection.
+    A column-parallel projection computes each rank's output shard over all rows
+    and exchanges owned row slices via ``all_to_all_single`` (falling back to
+    ``own.local(engram.wkv(rows))`` when unavailable).
     """
     module = sys.modules[type(engram).__module__]
     if (
@@ -524,7 +594,7 @@ def owned_engram(
         kv = engram.wkv(rows)
     else:
         rows = module.tensor_model_parallel_all_reduce(partial)
-        kv = own.local(engram.wkv(rows))
+        kv = _owned_column_parallel_wkv(engram.wkv, rows, own)
     state = residual.flatten(1)
     out = state.new_empty(state.shape)
     mask = None if token_mask is None else own.local(token_mask)

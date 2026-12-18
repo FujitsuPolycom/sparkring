@@ -56,6 +56,7 @@ from dataclasses import dataclass
 
 import torch
 
+from .. import cpus
 from . import fabric, groupops, sessionapi
 
 logger = logging.getLogger("sircl.vllm.tp_slot")
@@ -117,6 +118,16 @@ def gather_tiers() -> tuple[str, int | None, int | None]:
     if swing_max > 0 and swing_max % PACK_BYTES:
         raise ValueError(f"{ENV_GATHER_SWING}={swing_max} must be a multiple of {PACK_BYTES}")
     return algorithm, None if oneshot_max < 0 else oneshot_max, None if swing_max < 0 else swing_max
+
+
+def _default_progress_cpu() -> str | None:
+    """Pick a dedicated fastest-class CPU for the native progress thread when SIRCL_PROGRESS_CPU is unset."""
+    if "SIRCL_PROGRESS_CPU" in os.environ:
+        return None
+    placement = cpus.plan("performance")
+    if placement.source == "uniform" or not placement.progress_cpu_list:
+        return None
+    return placement.progress_cpu_list
 
 
 @dataclass(frozen=True)
@@ -250,12 +261,18 @@ class SirclRingAllReduce:
             # would add a communicator that vLLM otherwise never creates. The
             # session refuses differing protocol configurations on every rank
             # inside this call.
+            progress_cpu = _default_progress_cpu()
+            extra: dict[str, object] = {}
+            if progress_cpu is not None:
+                extra["progress_cpu"] = progress_cpu
             if self._routes is None:
                 runtime = oneshot.AllReduce.from_exchange_group(
                     exchange_group=group, device=device, max_size=capacity, max_gather_bytes=gather,
+                    **extra,
                 )
             else:
-                extra = {} if layout is None else {"layout": layout}
+                if layout is not None:
+                    extra["layout"] = layout
                 runtime = oneshot.AllReduce(
                     exchange_group=group, device=device, max_size=capacity,
                     max_gather_bytes=gather, peer_routes=self._routes, **extra,

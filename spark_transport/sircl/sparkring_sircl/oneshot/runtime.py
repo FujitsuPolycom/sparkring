@@ -1527,10 +1527,11 @@ class RoceOneshotAllReduce:
     @classmethod
     def from_exchange_group(cls, *, exchange_group: ProcessGroup, device, max_size: int = DEFAULT_MAX_SIZE,
                             eager_buffer_bytes: Optional[int] = None,
-                            max_gather_bytes: int = DEFAULT_MAX_GATHER_BYTES, **_ignored: Any):
+                            max_gather_bytes: int = DEFAULT_MAX_GATHER_BYTES,
+                            progress_cpu: Optional[str] = None, **_ignored: Any):
         capacity = max(int(max_size), int(eager_buffer_bytes or 0))
         return cls(exchange_group=exchange_group, device=device, max_size=capacity,
-                   max_gather_bytes=max_gather_bytes)
+                   max_gather_bytes=max_gather_bytes, progress_cpu=progress_cpu)
 
     @classmethod
     def from_process_group(cls, *, process_group: ProcessGroup, device, max_size: int = DEFAULT_MAX_SIZE,

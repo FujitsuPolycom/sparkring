@@ -21,8 +21,9 @@ Engram tables contribute each lookup element from one vocabulary shard. With
 a replicated Engram projection, reduce-scatter assembles the lookup rows
 directly on their token owners. Each owner projects and mixes just its rows.
 With a column-parallel projection, the input rows still need to match on all
-ranks for the output gather. The plugin preserves the full-row Engram
-reduction and projection for that configuration.
+ranks, and the plugin exchanges each rank's output shard via
+`all_to_all_single` when available rather than gathering the full output on
+every rank.
 
 ## Install on a four-Spark SIRCL path
 
@@ -88,21 +89,25 @@ non-terminal prefill chunks where every request has more than `CED_WINDOW`
 later chunks never read unpopulated decoder SWA slots.
 Set `DS41_ROW_SHARD_ENGRAM_BANDS=1` to test feature-banded Engram lookups.
 The unbanded build had the highest medians on the measured NCCL cycle.
-Set `DS41_ROW_SHARD_FFN_MXFP8=1` (opt-in, default off) to replace the separate
-BF16 FFN activation and compact-route all-gathers on encoder layers `0..19`
-with a single fused MXFP8 row-quantization plus `RouteRecord` all-gather
-(`[q, 2664]` BF16-equivalent rows for `hidden=5120, top_k=6`), dispatching
-pre-quantized activations into `B12xExperts` (`ExecutionCapacity(input_format="mxfp8")`)
-and reusing pre-quantized inputs (plus `swiglu_quantize_rows` where supported)
-on shared experts. The plugin probes installed `b12x` capabilities at runtime
-and agrees across TP ranks; on unmodified `b12x` images lacking those
-extensions it falls back transparently to the Phase 1 BF16 FFN all-gather.
-Set `DS41_ROW_SHARD_MTP_SHARD=1` (opt-in, default off; works with
+Set `DS41_ROW_SHARD_FFN_MXFP8=1` (enabled by `--row-owned-prefill` in
+`runtime/common/experimental-overrides.json`) to replace the separate BF16 FFN
+activation and compact-route all-gathers on encoder layers `0..19` with a
+single fused MXFP8 row-quantization plus `RouteRecord` all-gather (`[q, 2664]`
+BF16-equivalent rows for `hidden=5120, top_k=6`), dispatching pre-quantized
+activations into `B12xExperts` (`ExecutionCapacity(input_format="mxfp8")`) and
+reusing pre-quantized inputs (plus `swiglu_quantize_rows` where supported) as
+well as cached FFN capabilities and per-forward scratch buffers on shared
+experts. The plugin probes installed `b12x` capabilities once per forward and
+agrees across TP ranks; on unmodified `b12x` images lacking those extensions it
+falls back transparently to the Phase 1 BF16 FFN all-gather.
+Set `DS41_ROW_SHARD_MTP_SHARD=1` (enabled by `--row-owned-prefill`; works with
 `DS41_ROW_SHARD_PREFILL=1` or standalone) to output-shard `mtp.0.main_proj`
 along `dim=0` (`[5120 // world_size, 15360]`) on TP2, TP4, and TP8 with a
-bit-exact column all-gather; it is a no-op on TP1, TP3, TP6, or unaligned
-widths. Both opt-in Phase 2 flags remain off by default in
-`runtime/common/experimental-overrides.json` until hardware-qualified.
+bit-exact column all-gather (paired with `SIRCL_ALLGATHER_MAX_BYTES=262144` in
+`runtime/common/experimental-overrides.json` so C=8/C=16 gathers stay within
+the direct-gather limit); it is a no-op on TP1, TP3, TP6, or unaligned widths.
+For `_finish_encoder_only`, the plugin reuses a cached zero buffer across
+chunks instead of re-allocating it on every pass.
 
 The TP4 profile normally uses a column-parallel Engram projection. To test
 the reduce-scatter path, set `"projection_tp": false` in the profile's
@@ -118,9 +123,12 @@ have an unpadded token count divisible by the TP size, and include a prefill
 request. Pure decode, captured graphs, and smaller or padded tails use the
 image's full-row path.
 
-The first eight eligible forwards log `DS41_ROW_SHARD` with the rank, owned
+The first eight eligible forwards (plus the first non-terminal
+`encoder_only=1` pass beyond warmup) log `DS41_ROW_SHARD` with the rank, owned
 rows and collective counts. With replicated Engram projection, `engram_rs=2`
-reports that both Engram layers delivered lookup rows to their owners.
+reports that both Engram layers delivered lookup rows to their owners; with
+column-parallel Engram projection using `all_to_all_single`, `engram_a2a=2`
+reports the sharded exchange.
 The `indexer_gathers` counter reports how many indexers distributed scoring.
 
 ## Verify the source pins and tensor layout

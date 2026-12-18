@@ -1088,3 +1088,68 @@ def test_run_prequant_shared_experts_prefers_prepared_swiglu_plan_and_warns_once
     warnings = [r for r in caplog.records if "swiglu_quantize_rows unavailable" in r.message]
     assert len(warnings) == 1
 
+
+def test_ffn_mxfp8_hotpath_caches_caps_skips_smma_and_reuses_scratch(monkeypatch):
+    _install_fake_b12x(monkeypatch, with_w37=True)
+    probe_calls = [0]
+    orig_probe = ffn_mxfp8.probe_b12x_ffn_capabilities
+
+    def _counting_probe():
+        probe_calls[0] += 1
+        return orig_probe()
+
+    monkeypatch.setattr(ffn_mxfp8, "probe_b12x_ffn_capabilities", _counting_probe)
+
+    hidden, shared_inter, num_experts, top_k = 256, 128, 16, 6
+    rows, world = 32, 4
+    seed = 73
+    g = torch.Generator().manual_seed(seed)
+    x_full = torch.randn((rows, hidden), generator=g, dtype=torch.bfloat16)
+
+    # 1. quantize_owned_ffn_rows(..., need_scale_mma=False) matches full quantization bit-for-bit.
+    vals_full, srows_full, smma_full = ffn_mxfp8.quantize_owned_ffn_rows(x_full)
+    vals_no_mma, srows_no_mma, smma_none = ffn_mxfp8.quantize_owned_ffn_rows(
+        x_full, need_scale_mma=False
+    )
+    assert smma_full is not None and smma_none is None
+    assert torch.equal(vals_full.view(torch.uint8), vals_no_mma.view(torch.uint8))
+    assert torch.equal(srows_full, srows_no_mma)
+
+    # 2. _FFNScratch reuses exact buffer storage when shape/dtype/device match, reallocates otherwise.
+    scratch = ffn_mxfp8._FFNScratch()
+    t1 = scratch.borrow("routed_out", (rows, hidden), torch.bfloat16, torch.device("cpu"))
+    t2 = scratch.borrow("routed_out", (rows, hidden), torch.bfloat16, torch.device("cpu"))
+    t3 = scratch.borrow("routed_out", (rows * 2, hidden), torch.bfloat16, torch.device("cpu"))
+    assert t2 is t1 and t2.data_ptr() == t1.data_ptr()
+    assert t3 is not t1 and t3.shape == (rows * 2, hidden)
+
+    # 3. Across 4 layers sharing one Ownership, probe_b12x_ffn_capabilities runs only once
+    #    and outputs match the baseline path bit-for-bit (including routed_scaling_factor != 1.0).
+    def run_rank(rank):
+        g_rank = torch.Generator().manual_seed(seed)
+        x_in = torch.randn((rows, hidden), generator=g_rank, dtype=torch.bfloat16)
+        ffn, _, _, _ = _make_prequant_ffn(hidden, shared_inter, num_experts, top_k, seed, rank)
+        ffn.experts.routed_scaling_factor = 1.5
+        geom = core.row_geometry(rows, world, rank, min_owned=1)
+        own = core.Ownership(geom, tp_world.group(), fakes.gather_rows, {}, boundary=4, ffn_mxfp8=True)
+        x_owned = own.local(x_in).contiguous()
+
+        ref_partial = ffn(x_in, None)
+        ref_owned = own.local(ref_partial).contiguous()
+
+        outs = [
+            own.reduce_scatter(ffn_mxfp8.run_prequant_ffn_unreduced(ffn, x_owned, None, own)).to(x_owned.dtype)
+            for _ in range(4)
+        ]
+        for out in outs:
+            assert torch.equal(out.view(torch.uint16), ref_owned.view(torch.uint16))
+        assert hasattr(own, "_ffn_mxfp8_caps")
+        assert hasattr(own, "_ffn_scratch")
+        return True
+
+    results, _ = tp_world.run(world, run_rank)
+    assert all(results)
+    # 1 probe per rank (NOT 4 layers * 4 ranks = 16).
+    assert probe_calls[0] == world
+
+

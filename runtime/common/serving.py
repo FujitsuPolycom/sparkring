@@ -490,7 +490,18 @@ def _image_admits_override(image, entry, *, require_libsircl=False):
 
 def _model_admits_override(model, entry):
     allowed_profiles = tuple(entry.get("profiles") or (entry["profile"],))
-    return isinstance(model, tuple) and len(model) == 2 and model[0] in allowed_profiles and model[1] == entry["checkpoint"]
+    allowed_checkpoints = tuple(entry.get("checkpoints") or (entry["checkpoint"],))
+    return (
+        isinstance(model, tuple)
+        and len(model) == 2
+        and model[0] in allowed_profiles
+        and model[1] in allowed_checkpoints
+    )
+
+
+def _override_model_requirement(entry):
+    checkpoints = tuple(entry.get("checkpoints") or (entry["checkpoint"],))
+    return f"--profile {entry['profile']} --checkpoint {' or '.join(checkpoints)}"
 
 
 def check_experimental_overrides(settings, model, image, transport):
@@ -504,7 +515,7 @@ def check_experimental_overrides(settings, model, image, transport):
             continue
         flag = option(name)
         if not _model_admits_override(model, entry):
-            raise ValueError(f"{flag} requires --profile {entry['profile']} --checkpoint {entry['checkpoint']}")
+            raise ValueError(f"{flag} requires {_override_model_requirement(entry)}")
         require_libsircl = name == ROW_OWNED_PREFILL and bool(settings.get(EXPERT_PARALLEL))
         if not _image_admits_override(image, entry, require_libsircl=require_libsircl):
             raise ValueError(f"{flag} requires --image {entry['image_name']} or a compatible derived image")
@@ -550,8 +561,7 @@ def check_expert_parallel(settings, model, image, transport):
     if override is None:
         raise ValueError(f"{flag} requires {ROW_OWNED_PREFILL} experimental override metadata")
     if not _model_admits_override(model, override):
-        raise ValueError(f"{flag} requires --profile {override['profile']} "
-                         f"--checkpoint {override['checkpoint']}")
+        raise ValueError(f"{flag} requires {_override_model_requirement(override)}")
     if not _image_admits_override(image, override, require_libsircl=True):
         raise ValueError(f"{flag} requires --image {override['image_name']} or a compatible derived image")
     if (transport or {}).get("backend") != "libsircl":

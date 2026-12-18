@@ -319,3 +319,38 @@ def test_capture_fan_out_enters_every_live_session(sessions, monkeypatch):
         assert all(session.capturing() for session in sessions.created)
     assert all(not session.capturing() for session in sessions.created)
     adapter_module.check_all_health()
+
+
+def test_tp4_with_row_owned_prefill_enables_scatter_all_to_all(sessions, tmp_path):
+    config = config_for("ring:8", range(4), receipt_dir=str(tmp_path))
+    plain, _ = build("tp", [0, 1, 2, 3], config, environ={})
+    try:
+        assert plain[0].limits.scatter_dtypes == () and not plain[0].limits.all_to_all
+    finally:
+        for a in plain:
+            a.close()
+
+    adapters, recorders = build("tp", [0, 1, 2, 3], config, environ={"DS41_ROW_SHARD_PREFILL": "1"})
+    a0 = adapters[0]
+    assert a0.limits.scatter_dtypes == ("bfloat16", "float32")
+    assert a0.limits.all_to_all is True
+
+    send = [
+        torch.arange(4 * 16 * 32, dtype=torch.bfloat16).reshape(4, 16, 32) + rank
+        for rank in range(4)
+    ]
+
+    def run_a2a(rank):
+        out = torch.empty_like(send[rank])
+        return adapters[rank].all_to_all_single(out, send[rank])
+
+    results = run_ranks(4, run_a2a)
+    for rank, exchanged in enumerate(results):
+        expected = torch.cat([send[src][rank : rank + 1] for src in range(4)], dim=0)
+        assert torch.equal(exchanged, expected)
+    assert all(r.calls == [] for r in recorders)
+    record = a0.report()
+    assert [(row["collective"], row["backend"], row["method"]) for row in record["decisions"]] == [
+        ("all_to_all", "sircl", "scatter")
+    ]
+

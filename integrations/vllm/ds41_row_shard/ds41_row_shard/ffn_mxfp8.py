@@ -164,6 +164,74 @@ def probe_b12x_ffn_capabilities() -> B12xFFNCapabilities:
     )
 
 
+class _FFNScratch:
+    """Per-forward-pass reusable FFN tensor scratch keyed by role."""
+
+    def __init__(self) -> None:
+        self.buffers: dict[str, torch.Tensor] = {}
+
+    def borrow(
+        self,
+        slot: str,
+        shape: tuple[int, ...],
+        dtype: torch.dtype,
+        device: Any,
+    ) -> torch.Tensor:
+        buf = self.buffers.get(slot)
+        if (
+            buf is None
+            or tuple(buf.shape) != tuple(shape)
+            or buf.dtype != dtype
+            or buf.device != device
+        ):
+            buf = torch.empty(shape, dtype=dtype, device=device)
+            self.buffers[slot] = buf
+        return buf
+
+
+def _get_ffn_scratch(own: Any) -> _FFNScratch | None:
+    if own is None:
+        return None
+    scratch = getattr(own, "_ffn_scratch", None)
+    if scratch is None:
+        scratch = _FFNScratch()
+        try:
+            own._ffn_scratch = scratch
+        except Exception:
+            return None
+    return scratch
+
+
+def _borrow_slot(
+    scratch: _FFNScratch | None,
+    slot: str,
+    shape: tuple[int, ...],
+    dtype: torch.dtype,
+    device: Any,
+) -> torch.Tensor:
+    if scratch is None:
+        return torch.empty(shape, dtype=dtype, device=device)
+    return scratch.borrow(slot, shape, dtype, device)
+
+
+def _get_ffn_caps(
+    own: Any, caps: B12xFFNCapabilities | None
+) -> B12xFFNCapabilities:
+    """Resolve and cache ``B12xFFNCapabilities`` once per forward ``own``."""
+    if caps is not None:
+        return caps
+    cached = getattr(own, "_ffn_mxfp8_caps", None) if own is not None else None
+    if cached is not None:
+        return cached
+    cached = probe_b12x_ffn_capabilities()
+    if own is not None:
+        try:
+            own._ffn_mxfp8_caps = cached
+        except Exception:
+            pass
+    return cached
+
+
 @dataclass(frozen=True)
 class RouteRecord:
     """Row-interleaved expert IDs (int32) and FP32 route-weight bits (int32)."""
@@ -278,7 +346,8 @@ def quantize_mxfp8_rows_ref(
     source: torch.Tensor,
     *,
     min_amax: float = 0.0,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    need_scale_mma: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     """Reference MXFP8 E4M3 + UE8M0 row quantizer matching b12x CuTe math."""
     if source.ndim != 2 or not source.is_contiguous():
         raise ValueError("MXFP8 row quantizer requires contiguous [M, K] input")
@@ -308,7 +377,7 @@ def quantize_mxfp8_rows_ref(
     )
     scale_rows_2d = scale_byte.contiguous()
     scale_rows = scale_rows_2d.view(1, rows, groups)
-    scale_mma = pack_mxfp8_scale_mma(scale_rows_2d, hidden)
+    scale_mma = pack_mxfp8_scale_mma(scale_rows_2d, hidden) if need_scale_mma else None
     return vals, scale_rows, scale_mma
 
 
@@ -335,38 +404,54 @@ def quantize_owned_ffn_rows(
     *,
     expected_m: int | None = None,
     mxfp8_plan: Any = None,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Quantize owned BF16 rows into MXFP8 values, compact scales, and MMA scales."""
+    need_scale_mma: bool = True,
+    out: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    scratch: _FFNScratch | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    """Quantize owned BF16 rows into MXFP8 values, compact scales, and optional MMA scales."""
     src = source if source.is_contiguous() else source.contiguous()
     rows, hidden = int(src.shape[0]), int(src.shape[1])
     if not src.is_cuda or rows == 0:
-        return quantize_mxfp8_rows_ref(src)
-    m_tiles = (rows + 127) // 128
-    k_tiles = (hidden // 32 + 3) // 4
-    vals = torch.empty((rows, hidden), dtype=torch.float8_e4m3fn, device=src.device)
-    srows = torch.empty((1, rows, hidden // 32), dtype=torch.uint8, device=src.device)
-    smma = torch.empty(
-        (1, m_tiles, k_tiles, 32, 4, 4), dtype=torch.uint8, device=src.device
-    )
+        return quantize_mxfp8_rows_ref(src, need_scale_mma=need_scale_mma)
+    quantize_mxfp8_rows_cute = None
+    if mxfp8_plan is None:
+        try:
+            from b12x._lib.quant.mxfp8_rows import quantize_mxfp8_rows_cute
+        except Exception:
+            return quantize_mxfp8_rows_ref(src, need_scale_mma=need_scale_mma)
+    if out is not None:
+        vals, srows, smma = out
+    else:
+        m_tiles = (rows + 127) // 128
+        k_tiles = (hidden // 32 + 3) // 4
+        vals = _borrow_slot(
+            scratch, "local_vals", (rows, hidden), torch.float8_e4m3fn, src.device
+        )
+        srows = _borrow_slot(
+            scratch, "local_srows", (1, rows, hidden // 32), torch.uint8, src.device
+        )
+        smma = _borrow_slot(
+            scratch,
+            "local_smma",
+            (1, m_tiles, k_tiles, 32, 4, 4),
+            torch.uint8,
+            src.device,
+        )
     if mxfp8_plan is not None:
         from b12x.quantization import mxfp8
 
         mxfp8.quantize_rows(src, vals, srows, smma.view(-1), plan=mxfp8_plan)
-        return vals, srows, smma
-    try:
-        from b12x._lib.quant.mxfp8_rows import quantize_mxfp8_rows_cute
-    except Exception:
-        return quantize_mxfp8_rows_ref(src)
-    quantize_mxfp8_rows_cute(
-        src,
-        vals,
-        srows,
-        smma.view(-1),
-        value_order="linear",
-        expected_m=rows if expected_m is None else int(expected_m),
-        min_amax=0.0,
-    )
-    return vals, srows, smma
+    else:
+        quantize_mxfp8_rows_cute(
+            src,
+            vals,
+            srows,
+            smma.view(-1),
+            value_order="linear",
+            expected_m=rows if expected_m is None else int(expected_m),
+            min_amax=0.0,
+        )
+    return vals, srows, smma if need_scale_mma else None
 
 
 def _get_triton_kernels():
@@ -474,6 +559,9 @@ def pack_ffn_shard(
     local_srows: torch.Tensor,
     route_ids: torch.Tensor,
     route_weights: torch.Tensor,
+    *,
+    out: torch.Tensor | None = None,
+    scratch: _FFNScratch | None = None,
 ) -> torch.Tensor:
     """Pack MXFP8 values, UE8M0 row scales, and routes into contiguous BF16 rows."""
     if local_vals.ndim != 2 or local_vals.dtype != torch.float8_e4m3fn:
@@ -497,7 +585,7 @@ def pack_ffn_shard(
 
     kernels = _get_triton_kernels() if (local_vals.is_cuda and rows > 0) else None
     if kernels is None:
-        out = torch.cat(
+        packed_out = torch.cat(
             (
                 vals_u8.view(torch.bfloat16),
                 srows_u8.view(torch.bfloat16),
@@ -506,14 +594,28 @@ def pack_ffn_shard(
             ),
             dim=1,
         ).contiguous()
-        assert out.shape == (rows, expected_cols)
-        return out
+        assert packed_out.shape == (rows, expected_cols)
+        return packed_out
 
     triton, pack_kernel, _ = kernels
     v_i32 = hidden // 4
     s_i32 = hidden // 128
     total_i32 = v_i32 + s_i32 + 2 * top_k
-    out = torch.empty((rows, expected_cols), dtype=torch.bfloat16, device=local_vals.device)
+    if out is None:
+        out = _borrow_slot(
+            scratch,
+            "packed_local",
+            (rows, expected_cols),
+            torch.bfloat16,
+            local_vals.device,
+        )
+    elif (
+        out.shape != (rows, expected_cols)
+        or out.dtype != torch.bfloat16
+        or out.device != local_vals.device
+        or not out.is_contiguous()
+    ):
+        raise ValueError("pack_ffn_shard out buffer has incompatible shape/dtype/device")
     pack_kernel[(rows,)](
         vals_u8.view(torch.int32),
         srows_u8.view(torch.int32),
@@ -536,6 +638,7 @@ def unpack_ffn_gathered(
     *,
     hidden: int,
     top_k: int,
+    scratch: _FFNScratch | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Unpack gathered BF16 rows into MXFP8 values, row/MMA scales, and routes."""
     if packed_full.ndim != 2 or packed_full.dtype != torch.bfloat16:
@@ -580,13 +683,21 @@ def unpack_ffn_gathered(
     dev = packed.device
     v_i32 = hidden // 4
     total_i32 = v_i32 + s_i32 + 2 * top_k
-    full_vals = torch.empty((rows, hidden), dtype=torch.float8_e4m3fn, device=dev)
-    full_srows = torch.empty((1, rows, hidden // 32), dtype=torch.uint8, device=dev)
-    full_smma = torch.empty((1, m_tiles, s_i32, 32, 4, 4), dtype=torch.uint8, device=dev)
+    full_vals = _borrow_slot(
+        scratch, "full_vals", (rows, hidden), torch.float8_e4m3fn, dev
+    )
+    full_srows = _borrow_slot(
+        scratch, "full_srows", (1, rows, hidden // 32), torch.uint8, dev
+    )
+    full_smma = _borrow_slot(
+        scratch, "full_smma", (1, m_tiles, s_i32, 32, 4, 4), torch.uint8, dev
+    )
     if rows % 128 != 0:
         full_smma.fill_(_UE8M0_BIAS)
-    route_ids = torch.empty((rows, top_k), dtype=torch.int32, device=dev)
-    route_weights = torch.empty((rows, top_k), dtype=torch.float32, device=dev)
+    route_ids = _borrow_slot(scratch, "route_ids", (rows, top_k), torch.int32, dev)
+    route_weights = _borrow_slot(
+        scratch, "route_weights", (rows, top_k), torch.float32, dev
+    )
     unpack_kernel[(rows,)](
         packed.view(torch.int32),
         full_vals.view(torch.uint8).view(rows, hidden).view(torch.int32),
@@ -702,6 +813,8 @@ def run_prequant_block_fp8_linear(
     scale_mma_base: torch.Tensor,
     *,
     out_dtype: torch.dtype = torch.bfloat16,
+    scratch: _FFNScratch | None = None,
+    slot_prefix: str = "block_fp8",
 ) -> torch.Tensor:
     """Run a ``B12xFP8LinearMethod`` linear directly on pre-quantized MXFP8 rows."""
     apply_prequant = getattr(linear, "apply_prequantized", None)
@@ -721,11 +834,23 @@ def run_prequant_block_fp8_linear(
         raise ValueError(
             f"prequantized linear K={int(values.shape[1])} differs from weight K={physical_k}"
         )
-    output = torch.empty((rows, out_features, 1), dtype=out_dtype, device=values.device)
+    output = _borrow_slot(
+        scratch,
+        f"{slot_prefix}_out",
+        (rows, out_features, 1),
+        out_dtype,
+        values.device,
+    )
     workspace = None
     ws_bytes = int(getattr(getattr(state, "scratch", None), "workspace_nbytes", 0) or 0)
     if ws_bytes > 0:
-        workspace = torch.empty(ws_bytes // 4, dtype=torch.float32, device=values.device)
+        workspace = _borrow_slot(
+            scratch,
+            f"{slot_prefix}_ws",
+            (ws_bytes // 4,),
+            torch.float32,
+            values.device,
+        )
     state.dense.run(
         (values.view(rows, physical_k, 1), scale_mma_view(scale_mma_base)),
         (weight.values.view(out_features, physical_k, 1), weight.scale_mma),
@@ -768,13 +893,16 @@ def run_prequant_shared_experts(
     caps: B12xFFNCapabilities | None = None,
 ) -> torch.Tensor:
     """Run ``DeepseekV4MLP`` shared experts reusing pre-quantized MXFP8 input."""
-    caps = probe_b12x_ffn_capabilities() if caps is None else caps
+    caps = _get_ffn_caps(own, caps)
+    scratch = _get_ffn_scratch(own)
     gate_up = run_prequant_block_fp8_linear(
         shared_mlp.gate_up_proj,
         prequant.values,
         prequant.scale_rows,
         prequant.scale_mma,
         out_dtype=prequant.output_dtype,
+        scratch=scratch,
+        slot_prefix="shared_gate_up",
     )
     own.shared_expert_mxfp8_layers += 1
 
@@ -810,9 +938,27 @@ def run_prequant_shared_experts(
             val_shape = (rows, phys_k)
             srow_shape = (1, rows, phys_k // 32)
             smma_shape = (1, (rows + 127) // 128, (phys_k + 127) // 128, 32, 4, 4)
-        inter_vals = torch.empty(val_shape, dtype=torch.float8_e4m3fn, device=gate_up.device)
-        inter_srows = torch.empty(srow_shape, dtype=torch.uint8, device=gate_up.device)
-        inter_smma = torch.empty(smma_shape, dtype=torch.uint8, device=gate_up.device)
+        inter_vals = _borrow_slot(
+            scratch,
+            "shared_inter_vals",
+            val_shape,
+            torch.float8_e4m3fn,
+            gate_up.device,
+        )
+        inter_srows = _borrow_slot(
+            scratch,
+            "shared_inter_srows",
+            srow_shape,
+            torch.uint8,
+            gate_up.device,
+        )
+        inter_smma = _borrow_slot(
+            scratch,
+            "shared_inter_smma",
+            smma_shape,
+            torch.uint8,
+            gate_up.device,
+        )
         if rows % 128 != 0:
             inter_smma.fill_(_UE8M0_BIAS)
         block_size = getattr(getattr(down_proj, "b12x_weight", None), "block_size", (32, 32))
@@ -855,6 +1001,8 @@ def run_prequant_shared_experts(
                 inter_srows,
                 inter_smma,
                 out_dtype=prequant.output_dtype,
+                scratch=scratch,
+                slot_prefix="shared_down",
             )
 
     act = act_fn(gate_up)
@@ -918,18 +1066,33 @@ def run_prequant_ffn_unreduced(
     top_k = int(topk_ids.shape[1])
 
     # 2. Rank-local MXFP8 quantization + compact RouteRecord pack + 1 all-gather.
+    caps = _get_ffn_caps(own, caps)
+    scratch_pool = _get_ffn_scratch(own)
     backend = _get_fused_experts_backend(runner)
     mxfp8_plan = getattr(backend, "_ds41_mxfp8_quant_plan", None)
     local_vals, local_srows, _ = quantize_owned_ffn_rows(
-        x_owned, expected_m=rows_owned, mxfp8_plan=mxfp8_plan
+        x_owned,
+        expected_m=rows_owned,
+        mxfp8_plan=mxfp8_plan,
+        need_scale_mma=False,
+        scratch=scratch_pool,
     )
-    packed_local = pack_ffn_shard(local_vals, local_srows, topk_ids, topk_weights)
+    packed_local = pack_ffn_shard(
+        local_vals,
+        local_srows,
+        topk_ids,
+        topk_weights,
+        scratch=scratch_pool,
+    )
     packed_full = own.all_gather(packed_local)
     own.ffn_mxfp8_gathers += 1
 
     # 3. Unpack full-batch MXFP8 activations, MMA scales, and routes.
     full_vals, full_srows, full_smma, route_ids_i32, route_weights = unpack_ffn_gathered(
-        packed_full, hidden=hidden, top_k=top_k
+        packed_full,
+        hidden=hidden,
+        top_k=top_k,
+        scratch=scratch_pool,
     )
     route_ids = (
         route_ids_i32
@@ -946,8 +1109,8 @@ def run_prequant_ffn_unreduced(
     )
 
     # 4. Dispatch pre-quantized routed experts.
-    routed_out = torch.empty(
-        (rows_full, hidden), dtype=output_dtype, device=full_vals.device
+    routed_out = _borrow_slot(
+        scratch_pool, "routed_out", (rows_full, hidden), output_dtype, full_vals.device
     )
     routed_layer = runner.routed_experts
     prev_prequant = STATE.prequant_ffn
@@ -1002,10 +1165,19 @@ def run_prequant_ffn_unreduced(
     routed_scale = getattr(runner, "routed_scaling_factor", 1.0)
     if routed_scale != 1.0:
         if routed_out.dtype != torch.float16 or shared_out is None:
-            routed_out = routed_out * routed_scale
+            routed_out.mul_(routed_scale)
         else:
             shared_out = shared_out * (1.0 / routed_scale)
-    partial = routed_out if shared_out is None else shared_out + routed_out
+    if shared_out is None:
+        partial = routed_out
+    elif (
+        routed_out.data_ptr() != shared_out.data_ptr()
+        and routed_out.shape == shared_out.shape
+    ):
+        routed_out.add_(shared_out)
+        partial = routed_out
+    else:
+        partial = shared_out + routed_out
 
     post_hook = getattr(runner, "_l2_prefetch_post_experts_hook", None)
     if callable(post_hook):

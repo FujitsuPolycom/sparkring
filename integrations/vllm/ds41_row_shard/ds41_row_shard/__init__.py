@@ -193,6 +193,7 @@ _INDEXER_SCORE_EDITS = (
 _LOG = logging.getLogger("vllm." + PLUGIN_NAME)
 _LOCK = threading.Lock()
 _REPORTS = 0
+_ENCODER_ONLY_REPORTED = False
 
 
 def _enabled_flag(flag: str) -> bool:
@@ -578,25 +579,29 @@ def _finish_encoder_only(
     mtp_buf = getattr(model, "_mtp_hidden_buffer", None)
     if mtp_buf is not None:
         mtp_buf[:full_num_tokens].zero_()
-    hidden = torch.zeros(
-        (full_num_tokens, model.config.hidden_size),
-        dtype=done.dtype,
-        device=done.device,
-    )
+    hidden_size = int(model.config.hidden_size)
+    zero_buf = getattr(model, "_ds41_encoder_only_zeros", None)
+    if (
+        zero_buf is None
+        or zero_buf.dtype != done.dtype
+        or zero_buf.device != done.device
+        or zero_buf.ndim != 2
+        or zero_buf.shape[1] != hidden_size
+        or zero_buf.shape[0] < full_num_tokens
+    ):
+        zero_buf = torch.zeros(
+            (full_num_tokens, hidden_size),
+            dtype=done.dtype,
+            device=done.device,
+        )
+        model._ds41_encoder_only_zeros = zero_buf
+    hidden = zero_buf[:full_num_tokens]
     aux_layers = getattr(model, "aux_hidden_state_layers", ())
     start_layer = getattr(model, "start_layer", 0)
     end_layer = getattr(model, "end_layer", len(model.layers))
     num_aux = sum(1 for layer_id in aux_layers if start_layer < layer_id <= end_layer)
     if num_aux > 0:
-        aux = [
-            torch.zeros(
-                (full_num_tokens, model.config.hidden_size),
-                dtype=done.dtype,
-                device=done.device,
-            )
-            for _ in range(num_aux)
-        ]
-        return hidden, aux
+        return hidden, [hidden] * num_aux
     return hidden
 
 
@@ -611,7 +616,7 @@ def _model_forward(original):
         lookback_token_ids=None,
         ced_indices=None,
     ):
-        global _REPORTS
+        global _REPORTS, _ENCODER_ONLY_REPORTED
         call = functools.partial(
             original,
             self,
@@ -735,11 +740,18 @@ def _model_forward(original):
             STATE.compressor_inputs = None
             STATE.route_owner = None
             STATE.prequant_ffn = None
-        if _REPORTS < 8:
-            _REPORTS += 1
+        should_report = False
+        with _LOCK:
+            if _REPORTS < 8 or (ownership.encoder_only and not _ENCODER_ONLY_REPORTED):
+                if _REPORTS < 8:
+                    _REPORTS += 1
+                if ownership.encoder_only:
+                    _ENCODER_ONLY_REPORTED = True
+                should_report = True
+        if should_report:
             _LOG.info(
                 "DS41_ROW_SHARD rank=%d rows=%d owned=%d rs=%d ag=%d compact=%d "
-                "compact_reduces=%d engram=%d engram_rs=%d indexer_gathers=%d "
+                "compact_reduces=%d engram=%d engram_rs=%d engram_a2a=%d indexer_gathers=%d "
                 "local_indexer=%d route_gathers=%d local_attention=%d "
                 "kv_latent_gathers=%d compressor_latent_gathers=%d "
                 "boundary_latent_gathers=%d encoder_only=%d "
@@ -753,6 +765,7 @@ def _model_forward(original):
                 ownership.compaction_reduces,
                 ownership.engram_layers,
                 ownership.engram_reduce_scatters,
+                ownership.engram_a2a,
                 ownership.indexer_gathers,
                 ownership.local_indexer_layers,
                 ownership.route_gathers,

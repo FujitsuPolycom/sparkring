@@ -505,6 +505,14 @@ def test_expert_parallel_and_row_owned_prefill_admit_derived_and_capable_v3_imag
     # DeepSeek SparkCache TP4 profile on checkpoint 1017 is also admitted on dev-20261016.
     serving.check_expert_parallel({"expert_parallel": True}, ("deepseek-v41-flash-sparkcache-tp4", "1017"),
                                   newer_v2_view, {"backend": "libsircl"})
+    # Checkpoint 1214 is admitted on both DeepSeek V4.1-Flash TP4 profiles.
+    for profile_name in ("deepseek-v41-flash-tp4", "deepseek-v41-flash-sparkcache-tp4"):
+        model_1214 = (profile_name, "1214")
+        serving.check_row_owned_prefill({"row_owned_prefill": True}, model_1214, newer_v3, path)
+        serving.check_expert_parallel({"expert_parallel": True}, model_1214, newer_v3, {"backend": "libsircl"})
+    with pytest.raises(ValueError, match="requires --profile deepseek-v41-flash-tp4 --checkpoint 1017 or 1214"):
+        serving.check_row_owned_prefill({"row_owned_prefill": True}, ("deepseek-v41-flash-tp4", "original"),
+                                        newer_v3, path)
     # A custom/future v3 image outside runtime/releases/ is admitted by capability (libsircl + vllm pin).
     custom_v3 = {
         **newer_v3,
