@@ -1,8 +1,8 @@
 {
   "schema": "sparkring-recipe-pin/v1",
   "repository": "https://github.com/FujitsuPolycom/sparkring-recipes",
-  "tag": "v0.1.0-recipes.1",
-  "commit": "9f3f3b170f6e3d72651d68af261dbeea39f4c80c",
-  "tarball_url": "https://github.com/FujitsuPolycom/sparkring-recipes/releases/download/v0.1.0-recipes.1/sparkring-recipes-v0.1.0-recipes.1.tar.gz",
-  "tarball_sha256": "213dec23e42fbe8d9252bca198750c6d95135f4ae47169ab4b039e39c08b86ab"
+  "tag": "v0.1.0-recipes.2",
+  "commit": "37921adb9a94ec1cf19c6e8d3024afa937e6d21c",
+  "tarball_url": "https://github.com/FujitsuPolycom/sparkring-recipes/releases/download/v0.1.0-recipes.2/sparkring-recipes-v0.1.0-recipes.2.tar.gz",
+  "tarball_sha256": "99c8c246cde531444b99ea02e106845b18555323fea9f24b17ef1963a1f801bd"
 }
