@@ -335,7 +335,7 @@ def test_expert_parallel_is_a_locked_deepseek_libsircl_experiment(machine, spark
                      "DS41_ROW_SHARD_LOCAL_INDEXER", "DS41_ROW_SHARD_BOUNDARY_LATENTS",
                      "DS41_ROW_SHARD_ENCODER_ONLY", "DS41_ROW_SHARD_FFN_MXFP8", "DS41_ROW_SHARD_MTP_SHARD"):
             assert spec.environment[flag] == "1"
-        assert spec.environment["SIRCL_ALLGATHER_MAX_BYTES"] == "262144"
+        assert "SIRCL_ALLGATHER_MAX_BYTES" not in spec.environment
         # The link geometry the transport sweep measured on this deployment.
         assert {name: spec.environment[name] for name in serving.EXPERT_PARALLEL_LINK} == serving.EXPERT_PARALLEL_LINK
         assert (spec.mounts[-2].target, spec.mounts[-2].read_only) == ("/opt/ds41_row_shard", True)

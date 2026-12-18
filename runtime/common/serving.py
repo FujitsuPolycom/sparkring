@@ -785,6 +785,8 @@ def container(spec, settings, *, rank, model=None, source_root=None, recipe_root
         if source_root is None:
             raise ValueError(f"{option(name)} requires the deployment source directory")
         command = _apply_experimental_arguments(command, entry)
+        if "SIRCL_SESSION_MODULE" in env and entry.get("sircl_env"):
+            env.update(entry["sircl_env"])
         plugin = entry.get("plugin")
         if plugin:
             plugins = env.get("VLLM_PLUGINS")

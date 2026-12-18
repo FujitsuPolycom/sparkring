@@ -68,7 +68,9 @@
         "DS41_ROW_SHARD_BOUNDARY_LATENTS": "1",
         "DS41_ROW_SHARD_ENCODER_ONLY": "1",
         "DS41_ROW_SHARD_FFN_MXFP8": "1",
-        "DS41_ROW_SHARD_MTP_SHARD": "1",
+        "DS41_ROW_SHARD_MTP_SHARD": "1"
+      },
+      "sircl_env": {
         "SIRCL_ALLGATHER_MAX_BYTES": "262144"
       },
       "companion_switches": {

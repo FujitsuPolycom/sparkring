@@ -180,7 +180,7 @@ services:
       VLLM_WORKER_MULTIPROC_METHOD: spawn
       XDG_CACHE_HOME: /cache/glm53-flash-nvfp4-spark-f625053225d4-dec48abd33ef
     labels:
-      io.sparkring.deployment: 5fc5e9fb9dba0733664cd5ae7f0d1f9f61b916cc02ceceb4d84655d7bf5e01b6
+      io.sparkring.deployment: a707976c76fbd09a12340ee7077445d5323c1506881351fee269917f10a421de
       io.sparkring.rank: '1'
     network_mode: host
     ipc: host
