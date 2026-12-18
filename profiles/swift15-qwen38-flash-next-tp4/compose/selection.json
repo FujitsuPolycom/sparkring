@@ -3,5 +3,5 @@
   "profile": "swift15-qwen38-flash-next-tp4",
   "checkpoint": null,
   "image_lock": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/installer-image.json",
-  "deployment": "b6c8f9d0933ac8fa33a09532a64cce884d219b56b665bbab38408dd2a8b34dc8"
+  "deployment": "3925d13eea8efe99e15acabbd80d417d90a9835d1e7e546aa390e9860b7a5fbc"
 }

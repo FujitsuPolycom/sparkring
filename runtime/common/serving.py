@@ -530,12 +530,13 @@ def check_experimental_overrides(settings, model, image, transport):
                                  f"deployment does not run; leave it out with {option(EXPERT_PARALLEL)}")
         else:
             req_transport = entry["transport"]
+            allowed_groups = tuple(req_transport.get("group_names") or (req_transport["group_name"],))
             if (not transport or transport.get("backend") != req_transport["backend"]
                     or transport.get("nccl") != req_transport["nccl"]
-                    or transport["group"]["name"] != req_transport["group_name"]
+                    or transport["group"]["name"] not in allowed_groups
                     or transport["group"]["dcp"] != req_transport["dcp"]):
                 raise ValueError(f"{flag} requires --transport {req_transport['backend']} --nccl {req_transport['nccl']} "
-                                 "on a four-Spark path")
+                                 "on a four-Spark path or ring")
             for companion_name, companion in companions.items():
                 if settings.get(companion_name) and companion.get("forbid_tp_tuning_table"):
                     if any("tp" in row["sessions"] for row in transport["tuning"]["tables"]):

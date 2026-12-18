@@ -3,5 +3,5 @@
   "profile": "glm53-flash-nvfp4-spark-tp2",
   "checkpoint": "csf",
   "image_lock": "runtime/releases/dev-20261218-ds41-prefill-sircl-libsircl-status038/installer-image.json",
-  "deployment": "51d6289b243e854dcf59740a03268cc6d575d14d172a2066da31e72c139a8467"
+  "deployment": "85b2902e668ac6fdb8d1a7991ef04429769915d6de74ff06cfd0e86601210931"
 }

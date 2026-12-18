@@ -90,3 +90,92 @@ def test_saved_status_from_retained_source_has_no_per_deployment_header(archived
     for _ in range(2):
         assert retained_source.apply(archived_program, "saved-status", cache=tmp_path / "cache") == {"state": "saved"}
     assert capfd.readouterr().err == ""
+
+
+def test_slim_distribution_bundle_checkout_and_tamper_rejection(tmp_path, monkeypatch):
+    from runtime.common import distribution
+    source = tmp_path / "slim_pkg"
+    for name in ("runtime", "runtime/common", "runtime/host", "scripts"):
+        d = source / name
+        d.mkdir(parents=True)
+        (d / "__init__.py").write_text("")
+    (source / "runtime/common/installer.py").write_text("def status(directory): return {'state': 'slim'}\n")
+    (source / "runtime/host/progress.py").write_text("from contextlib import nullcontext\ndef run(name): print(name); return nullcontext()\n")
+    (source / "scripts/installer_runner.py").write_text("class Runner:\n def __init__(self, directory): pass\n")
+    files = {p.relative_to(source).as_posix(): distribution.digest(p) for p in sorted(source.rglob("*")) if p.is_file()}
+    rev = "d" * 40
+    (source / "distribution.json").write_text(json.dumps({
+        "schema": "sparkring-distribution/v1", "revision": rev, "files": files,
+    }))
+    deployment = tmp_path / "deployment"
+    deployment.mkdir()
+    bundle = deployment / "source.bundle"
+    distribution.bundle(source, bundle)
+    assert distribution.is_slim_archive(bundle)
+    (deployment / "deployment.lock.json").write_text(json.dumps({
+        "source_revision": rev, "bundle_sha256": distribution.digest(bundle),
+    }))
+    monkeypatch.setattr(retained_source.distribution, "identity", lambda _: "0" * 40)
+    assert retained_source.apply(deployment, "saved-status", cache=tmp_path / "cache") == {"state": "slim"}
+    root = retained_source.checkout(deployment, tmp_path / "cache")
+    (root / "extra.py").write_text("# injected\n")
+    with pytest.raises(ValueError, match="modified"):
+        retained_source.checkout(deployment, tmp_path / "cache")
+    (root / "extra.py").unlink()
+    (root / "runtime/common/installer.py").write_text("# tampered\n")
+    with pytest.raises(ValueError, match="modified"):
+        retained_source.checkout(deployment, tmp_path / "cache")
+
+
+def test_installer_runner_source_and_host_verify_slim_bundles(tmp_path):
+    import base64
+    import sys
+    from runtime.common import distribution
+    from scripts import installer_runner
+    source = tmp_path / "slim_pkg"
+    (source / "scripts").mkdir(parents=True)
+    (source / "scripts/__init__.py").write_text("")
+    (source / "scripts/installer_host.py").write_text(
+        "def perform(op, lock, rank): return {'op': op, 'rank': rank}\n"
+    )
+    files = {p.relative_to(source).as_posix(): distribution.digest(p) for p in sorted(source.rglob("*")) if p.is_file()}
+    rev = "e" * 40
+    (source / "distribution.json").write_text(json.dumps({
+        "schema": "sparkring-distribution/v1", "revision": rev, "files": files,
+    }))
+    bundle_path = tmp_path / "tmp.bundle"
+    distribution.bundle(source, bundle_path)
+    bundle_bytes = bundle_path.read_bytes()
+    bundle_sha = hashlib.sha256(bundle_bytes).hexdigest()
+    workspace = tmp_path / "ws"
+    repo = workspace / f"source-{rev[:12]}"
+    res = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", installer_runner.SOURCE,
+         str(workspace), str(repo), rev, "dep-1", bundle_sha, "install"],
+        input=bundle_bytes, capture_output=True, check=True,
+    )
+    assert res.stdout.decode().strip() == "ok"
+    chk = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", installer_runner.SOURCE,
+         str(workspace), str(repo), rev, "dep-1", bundle_sha, "check"],
+        capture_output=True, text=True, check=True,
+    )
+    assert chk.stdout.strip() == "ok"
+    payload = base64.b64encode(json.dumps({"source_revision": rev, "bundle_sha256": bundle_sha}).encode()).decode()
+    host = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", installer_runner.HOST, str(repo), payload, "owned", "0"],
+        capture_output=True, text=True, check=True,
+    )
+    assert json.loads(host.stdout) == {"op": "owned", "rank": 0}
+    (repo / "scripts/installer_host.py").write_text("def perform(*a): return {'tampered': True}\n")
+    bad_src = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", installer_runner.SOURCE,
+         str(workspace), str(repo), rev, "dep-1", bundle_sha, "check"],
+        capture_output=True, text=True,
+    )
+    assert bad_src.returncode != 0
+    bad_host = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", installer_runner.HOST, str(repo), payload, "owned", "0"],
+        capture_output=True, text=True,
+    )
+    assert bad_host.returncode != 0
